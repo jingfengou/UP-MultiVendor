@@ -71,9 +71,9 @@ benchmark YAML
 | PDF 项目 | 实现位置 | 当前结论 |
 | --- | --- | --- |
 | 1. 权威、相关数据集及选择理由 | 独立验证仓 `results/recipes.md`、`verification/README.md`。 | 采用各模型作者配方对应的 COCO 2017 val2017（5,000 张）和 ImageNet-1K val（50,000 张）；指标为 bbox AP50:95、Top-1/Top-5。 |
-| 2. 完整评测集；子集须说明理由 | `verification/score_release.py`、`verification/score_coco.py`、`README.md` 的正式结果。 | 评分脚本检查预测覆盖和完整标签数；正式精度表采用完整验证集，不以单图发布回归代替全集结果。 |
+| 2. 完整评测集；子集须说明理由 | `verification/score_coco.py`、`README.md` 的正式结果。 | 评分脚本检查预测覆盖和完整标签数；正式精度表采用完整验证集，不以单图发布回归代替全集结果。 |
 | 3. 多平台配置与复现材料对齐 | 各平台 `results.json`、配置与权重 SHA256、`verification/README.md` 的运行命令。 | 数据、预处理、权重和环境均有归档；DETR 改版 UP 每卡验证 batch 为 2、作者源码为 8，尚未满足同配置对照，不能签为完全通过。 |
-| 4. 记录服务端评测效率，不能用 Offload 慢作理由 | 独立验证仓 `verification/bench_release_service.py`；训练 GPU-only 计时见 `results/epoch-efficiency.md`。 | YOLO26 发布包已在 A800 单卡完成 20 次预热、100 次串行 GPU 请求：模型加载 0.522 秒，均值 8.401 ms、P50 8.300 ms、P95 8.638 ms、119.03 张/秒；原始记录 `results/release-service-yolo26-a800.json`。训练计时另表统计，矩阵仍在运行。 |
+| 4. 记录服务端评测效率，不能用 Offload 慢作理由 | 当前公开仓库未提供独立的服务端基准脚本；训练效率记录见 [up-model-verify/results/resnet50-fair-efficiency.md](https://github.com/jingfengou/up-model-verify/blob/main/results/resnet50-fair-efficiency.md)，发布包的单图回归入口见 `tools/predict_image.py`。 | 新增性能数据时必须同时提交脚本、输入协议、环境版本、预热/重复次数和原始 JSON。 |
 
 ## 验收边界
 
