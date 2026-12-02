@@ -59,14 +59,15 @@ python tools/predict_image.py yolo26s-c500.ts --stdio
 
 ## 评分及仓库边界
 
-画图不读取标签。评分不加载模型，先冻结每张图片的预测（每行一个 `result` 对象，零框也保留），再在独立的 `up-model-verify` 仓运行：
+画图不读取标签。评分不加载模型，先冻结每张图片的预测，再在独立的 `up-model-verify` 仓运行。当前仓库提供的离线 COCO 评分入口是 `verification/score_coco.py`；发布包的完整 ImageNet/COCO 验收流程见 [up-model-verify/verification/README.md](https://github.com/jingfengou/up-model-verify/blob/main/verification/README.md)。
 
 ```sh
-python verification/score_release.py detect predictions.jsonl instances_val2017.json --coco-output boxes.json
-python verification/score_release.py classify predictions.jsonl imagenet-val-labels.json
+python verification/score_coco.py \
+  --annotations instances_val2017.json \
+  --predictions predictions.json
 ```
 
-前者核对图片覆盖，将 YOLO 的连续类别索引映射到 COCO ID；DETR 的原始 COCO ID 不再映射。然后用 `pycocotools` 对 5,000 张图评分。后者读取 50,000 条文件名到训练类别索引的映射。应固定**评测协议**的阈值与预处理；不要拿默认展示阈值的结果冒充原正式 AP。以上命令不是本轮重跑全集的证明。
+该脚本只负责对冻结的 COCO bbox 预测计分；完整验证还应核对图片覆盖、类别映射、预处理、权重 SHA-256 和环境。单图 CPU 回归不能代替完整验证集结果。
 
 主仓的训练与推理分别使用 UP `train` / `inference`；发布使用 `tools/package_yolo26.py`、`tools/package_detectors.py` 和 `tools/package_fair.py`，应用使用单一 `tools/predict_image.py` 与 `tools/render_yolo26.py`。评测脚本独立维护在 `up-model-verify`。不再保留第二套 YOLO26 官方 Trainer 或仅转发到通用发布/推理工具的旧入口；历史运行仍可从其归档源码快照回放。
 

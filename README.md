@@ -1,106 +1,176 @@
 # UP-MultiVendor
 
-在 NVIDIA 和沐曦上使用同一份视觉训练配方，让模型开发者能区分「换了设备」与「换了训练方法」。本项目公开固定配方、厂商接口和可复现实验记录，帮助社区复核跨硬件结果并接入新设备。项目保留[原版 UP](https://github.com/ModelTC/United-Perception/tree/52aaeb9ed27a490820696d7754d19f98cd6ecd11) 的 `BaseRunner`、注册组件和命令入口；厂商增量集中在设备、AMP、通信和专用算子，不维护两套训练循环。它是独立适配项目，不是原版 UP 的正式发布。
+> 基于 [United-Perception (UP)](https://github.com/ModelTC/United-Perception) 的统一视觉训练框架：模型、数据和训练配方走 UP 公共入口，设备差异通过运行时和算子接口隔离。
 
-**先做一次预测。** 在源码根目录，用交付包中的模型和样图运行以下命令（默认 CPU）。先装本机匹配的 Torch / TorchVision，以及 NumPy、OpenCV、Pillow。不需要训练 YAML、训练集、初始化权重或 Ultralytics。
+本仓库的目标是让同一份视觉训练配置在不同加速卡上运行，并能复现、解释硬件带来的结果差异。NVIDIA 和沐曦 C500 已有主要验证；昇腾 NPU、寒武纪 MLU 已提供接口模板，状态见[平台接入指南](docs/platform/ADDING_VENDOR.md)。完整精度表、权重和跨平台复验脚本在 [up-model-verify](https://github.com/jingfengou/up-model-verify)。
 
-```bash
-python tools/predict_image.py yolo26s-c500.ts 000000000139.jpg
-python tools/predict_image.py yolo26s-classify-c500.ts 000000000139.jpg
-```
+## 1. 整体框架
 
-同一入口也接受 FAIR ResNet50、YOLOX-S 和 DETR-R50。检测返回原图像素坐标、类别和分数；分类返回 Top-5。上面两条命令在交付样图上的 CPU 参考输出分别是 **16 个检测框**（阈值 0.25）和**分类首位索引 762**。见[五个模型文件名、常驻接口与离线评分](docs/platform/RELEASE.md)。
+\`\`\`text
+YAML / CLI
+    ↓
+setup_runtime(platform)
+    ├─ RuntimeBackend：设备、AMP、显存/RNG、通信、SyncBN
+    ↓
+UP BaseRunner：数据、模型、loss、优化器、保存、验证
+    ├─ 标准 Torch 运算 ─────────► 厂商 PyTorch
+    ├─ UP 专用运算 ─► NativeOps ► 厂商算子或共享 Torch
+    └─ 连续坐标 NMS ───────────► up/platform/ops.py
+    ↓
+checkpoint / metrics / inference output
+\`\`\`
 
-| 正式对比任务（五项） | 当前唯一维护的 benchmark 配方 |
+增加新平台时只实现适配层，不复制训练循环。普通卷积、矩阵乘法、autograd 和数据处理直接交给当前厂商 PyTorch。
+
+## 2. 目录导航
+
+| 位置 | 作用 |
 |---|---|
-| ResNet50 · FAIR | [resnet50_fair_native.yaml](configs/benchmarks/reference_aligned/resnet50_fair_native.yaml) |
-| YOLOX-S · Megvii 配方对齐、UP BaseRunner | [yolox_s_megvii_aligned.yaml](configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml) |
-| YOLO26s · COCO 检测 | [yolo26s_detect.yaml](configs/benchmarks/reference_aligned/yolo26s_detect.yaml) |
-| YOLO26s · ImageNet 分类 | [yolo26s_classify.yaml](configs/benchmarks/reference_aligned/yolo26s_classify.yaml) |
-| DETR-R50 | [detr_r50.yaml](configs/benchmarks/reference_aligned/detr_r50.yaml) |
+| up/commands | train、inference、to_onnx 命令 |
+| up/runner | 公共训练、验证、保存和恢复 |
+| up/runtime | RuntimeBackend、平台注册和运行时状态 |
+| up/platform | NativeOps、厂商绑定和检测 NMS |
+| up/extensions | 原 UP Python 包装及 C++/CUDA 源码 |
+| up/tasks | 分类、YOLOX、YOLO11、YOLO26、DETR |
+| configs/benchmarks | 正式对比用的完整 YAML |
+| scripts | 训练、验证、推理、ONNX 最短入口 |
+| tools | 发布、独立预测、归档和检查 |
+| docs | 架构、配置、平台接入和交接说明 |
 
-每项训练和验证共用一份 YAML。[YOLO11s](configs/benchmarks/three_vendor/yolo11s.yaml) 是额外示例，不计入五项。五项 NVIDIA 与沐曦 C500 的历史全集结果和作者基线在[独立验证仓](https://github.com/jingfengou/up-model-verify)；MLU、NPU 仅提供接入接口，尚未真机验收。新发布包的 CPU 回归不替代跨卡全集测评。
+阅读顺序：本文 → [架构](docs/platform/ARCHITECTURE.md) → [训练与配置](docs/platform/TRAINING.md) → [平台接入](docs/platform/ADDING_VENDOR.md) → [正式配方](docs/platform/REFERENCE_RECIPES.md)。
 
-## 架构
+## 3. Get started
 
-```text
-config → RuntimeBackend → 设备、AMP、通信、计算库策略
-UP 模型 → 标准 Torch 操作 → 厂商 Torch / 计算库
-        → UP 专用操作 → NativeOps → 厂商实现
-```
+### 3.1 安装
 
-ResNet/ViT 的模型计算保持原版。YOLO11s 使用官方 Ultralytics 结构和损失；YOLO26、DETR 通过注册组件接入固定版本的参考实现，由 UP `BaseRunner` 训练。普通 ReLU、卷积和矩阵乘法直接用 Torch，不逐层套包装。原版 43 个 C++/CUDA 文件保留：NVIDIA 用 CUDA 编译，沐曦用 MACA cuBridge 编译为各自的扩展。
+每种设备使用与驱动匹配的 PyTorch、TorchVision 和厂商插件。**先安装厂商 PyTorch，再安装本仓库**。
 
-## 安装与选择厂商
+| runtime.platform | Tensor 设备 | 通信 | 状态 |
+|---|---|---|---|
+| nvidia | cuda | NCCL | 已有验证 |
+| metax_cuda | cuda | NCCL | C500 已有主要验证 |
+| ascend_npu | npu | HCCL | 接口模板，待真机验收 |
+| cambricon_mlu | mlu | CNCL | 接口模板，待真机验收 |
 
-Python 3.10 及以上。每家使用独立环境，先安装该厂商提供的 Torch、匹配的 TorchVision、设备插件与驱动。然后在仓库根目录执行：
-
-```bash
+\`\`\`bash
+git clone https://github.com/jingfengou/UP-MultiVendor.git
+cd UP-MultiVendor
+# 厂商 Torch/TorchVision 应在此之前装好
 python -m pip install -r requirements.txt
+python -m pip install --no-deps -e .
+# 按任务选择
 python -m pip install --no-deps -r requirements/yolo11.txt
 python -m pip install --no-deps -r requirements/yolo26.txt
 python -m pip install -r requirements/export.txt
-python -m pip install --no-deps -e .
-```
+\`\`\`
 
-这些命令不会主动安装 NVIDIA Torch。普通安装不编译 GPU 扩展。**YOLOX 的 NVIDIA / 沐曦 GPU 训练需要原 IoU 扩展**；在对应厂商环境里选择一条编译命令：
+easy_setup.sh 只覆盖 CPU/NVIDIA 快速安装。GPU 原生扩展不会在普通 pip install 时自动编译；沐曦和 NVIDIA 分别使用：
 
-```bash
-UP_BUILD_PLATFORM=nvidia python setup.py build_ext --inplace
-# 无卡构建机还需显式设置 TORCH_CUDA_ARCH_LIST 为目标卡架构。
-
-# MACA Torch + cuBridge 环境；产物与 NVIDIA 扩展分开存放。
+\`\`\`bash
 UP_BUILD_PLATFORM=metax_cuda MAX_JOBS=2 python setup.py build_ext --inplace
-```
+UP_BUILD_PLATFORM=nvidia python setup.py build_ext --inplace
+\`\`\`
 
-沐曦 16 个专用操作已有 A100 / C500 同输入对照。15 项通过；RoIAlign 的 FP16 前向已对齐，反向部分结果超出容差。详见[算子验证及构建要求](docs/platform/ADDING_VENDOR.md#沐曦原生扩展)。
+### 3.2 smoke test
 
-config 中只修改厂商选择，数据和配方保持相同：
+\`\`\`bash
+python tools/predict_image.py yolo26s-c500.ts 000000000139.jpg
+python tools/predict_image.py yolo26s-classify-c500.ts 000000000139.jpg
+\`\`\`
 
-```yaml
-runtime:
-  platform: nvidia   # metax_cuda / ascend_npu / cambricon_mlu
-  fp16: false
-```
+该入口只需要推理 PyTorch、NumPy、OpenCV 和 Pillow，不需要训练 YAML、训练集或初始化权重。输入输出见[发布与独立推理](docs/platform/RELEASE.md)。
 
-切换时先进入该厂商环境，再启动新进程。`platform` 选择当前环境里的实现，不会把 NVIDIA Torch 换成沐曦 Torch。NPU/MLU 分别需要 `torch_npu` / `torch_mlu`。
+### 3.3 数据和配置
 
-## 训练、验证、推理、导出
+| 任务 | 配置 | 主要路径/依赖 |
+|---|---|---|
+| ResNet50 FAIR | configs/benchmarks/reference_aligned/resnet50_fair_native.yaml | UP_IMAGENET_ROOT、UP_FAIR_OUTPUT_ROOT |
+| YOLOX-S | configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml | 工作目录下 coco/ |
+| YOLO26s 检测 | configs/benchmarks/reference_aligned/yolo26s_detect.yaml | YOLO26_DETECT_SOURCE、OBJECTS365_WEIGHTS、COCO_YOLO_YAML |
+| YOLO26s 分类 | configs/benchmarks/reference_aligned/yolo26s_classify.yaml | YOLO26_CLASSIFY_SOURCE、ImageNet ImageFolder |
+| DETR-R50 | configs/benchmarks/reference_aligned/detr_r50.yaml | DETR_SOURCE、COCO_ROOT |
 
-先在对应 YAML 中设置数据路径。下面的 ResNet 配置是通用 smoke-test 示例；正式对比请使用上表中唯一的 benchmark 配方。启动器默认单卡，多卡使用 `--ng 2`。正式 YOLO26 训练也走 UP `BaseRunner`，配置和命令见 [YOLO26 使用指南](docs/platform/YOLO26.md)。
+YAML 同时决定训练和验证。重点字段是 runtime.platform、runtime.fp16、runtime.expected_world_size、dataset.train/test、net、trainer、saver 和 export。路径支持 \${ENV_NAME}；全局 batch = 每进程 batch × expected_world_size。正式任务使用独立可写输出目录和 YAML 中固定的外部源码版本。
 
-```bash
-# 训练；可在命令末尾覆盖厂商
-python -m up train --config configs/cls/resnet/res50.yaml \
-  --opts runtime.platform metax_cuda
+临时覆盖配置：
 
-# 验证：沿用训练后端，加载指定权重
-python -m up train --evaluate --config configs/cls/resnet/res50.yaml \
-  --opts runtime.platform metax_cuda saver.auto_resume false saver.resume_model /data/resnet50.pth
+\`\`\`bash
+bash scripts/train.sh 4 configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
+  --opts runtime.platform nvidia saver.save_dir /data/runs/resnet50/checkpoints \
+         saver.results_dir /data/runs/resnet50/results
+\`\`\`
 
-# 独立图片/目录推理：使用 inference 用途
-python -m up inference --config configs/cls/resnet/res50.yaml \
-  --ckpt /data/resnet50.pth --img_path /data/example.jpg --vis_dir /data/predictions \
-  --opts runtime.platform metax_cuda
+## 4. 训练、验证、推理、导出
 
-# ONNX：不读取训练集；固定 batch=1 和输入尺寸
-python -m up to_onnx --config configs/cls/resnet/res50.yaml \
-  --ckpt /data/resnet50.pth --save_prefix /data/resnet50.onnx \
+脚本第一个参数是进程数，第二个参数是 YAML：
+
+\`\`\`bash
+bash scripts/train.sh 4 configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
+  --opts runtime.platform nvidia
+
+bash scripts/evaluate.sh 4 configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
+  --opts runtime.platform nvidia saver.auto_resume false \
+         saver.resume_model /data/runs/resnet50/checkpoints/ckpt_best.pth
+
+bash scripts/inference.sh configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
+  /data/runs/resnet50/checkpoints/ckpt_best.pth /data/images \
+  --opts runtime.platform nvidia
+
+bash scripts/to_onnx.sh configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
+  /data/export/resnet50.onnx --ckpt /data/runs/resnet50/checkpoints/ckpt_best.pth \
   --input_size 3x224x224 --verify
-```
+\`\`\`
 
-也可使用 `scripts/train.sh`、`evaluate.sh`、`inference.sh`、`to_onnx.sh`。检测导出保留原始预测，NMS 在图外；输出含义见 [架构说明](docs/platform/ARCHITECTURE.md#onnx-输出)。
+等价 Python 入口是 python -m up train、python -m up inference 和 python -m up to_onnx。一次进程只选择一个 platform；切换设备请进入对应环境并启动新进程。YOLO26 和 DETR 仍由 UP BaseRunner 训练。
 
-## 训练配置
+## 5. 新显卡的通用适配接口
 
-benchmark 配方均由 UP 的统一训练、验证和推理入口执行；模型差异通过 YAML 选择已注册的网络、数据、增强、损失、优化器和评估组件。YOLOX-S 当前配方使用 UP 原生网络与 BaseRunner，按 Megvii 数据增强和配置对齐，不是“原版 UP 配方”，也不是 Megvii 原训练器。各任务的全局 batch、精度、随机种子和数据要求见 [训练指南](docs/platform/TRAINING.md) 与 [Reference Recipes](docs/platform/REFERENCE_RECIPES.md)。
+新平台实现三层：
 
-## 厂商扩展
+1. RuntimeBackend：设备、绑卡、AMP、显存/RNG、DNN 策略、SyncBN 和通信 backend。
+2. NativeOps：UP 专用操作的输入、输出、dtype、空输入、坐标和反向契约。
+3. up/platform/ops.py::nms：连续坐标检测 NMS；它和 NativeOps.naive_nms 是两个接口。
 
-设备、AMP、通信和计算库策略通过 `RuntimeBackend` 扩展；专用操作在 `up/platform/<vendor>/native_ops.py` 中绑定。标准 Torch 操作直接使用当前厂商环境。厂商不支持的接口明确报错，所需实现及注册方式见 [厂商接入指南](docs/platform/ADDING_VENDOR.md)。
+外部插件无需修改核心仓库：
 
-**开发交接（待真机验收）**：[寒武纪 MLU](up/platform/cambricon_mlu/) · [昇腾 NPU](up/platform/ascend_npu/)。各目录包含运行时、专用算子和检测 NMS 的实现入口及验收说明。
+\`\`\`python
+from up.runtime import register_backend
+from up.runtime.backend import RuntimeBackend
+from up.platform.native import NativeOps, register_native_ops
 
-[架构说明](docs/platform/ARCHITECTURE.md) · [训练指南](docs/platform/TRAINING.md) · [厂商接入](docs/platform/ADDING_VENDOR.md) · [接口浏览](docs/platform/HANDOFF.html)
+class Backend(RuntimeBackend):
+    pass
 
-原版 UP 保留其 [Apache-2.0 许可](LICENSE)。外部模型源码和依赖的来源、版本与各自许可见设计文档。
+class VendorOps(NativeOps):
+    pass
+
+register_backend("acme_accel", device_type="xpu",
+                dist_backend="acme_dist", extension="torch_acme",
+                backend_class=Backend)
+register_native_ops("acme_accel", VendorOps)
+\`\`\`
+
+将文件放在 /opt/up_plugins/acme_backend.py，并在命令前执行：
+
+\`\`\`bash
+export PLUGINPATH=/opt/up_plugins/acme_backend
+\`\`\`
+
+YAML 只需写 runtime.platform: acme_accel。漏掉 register_native_ops 会在第一次构建 NativeOps 时找不到工厂；只注册 RuntimeBackend 不算完整接入。自定义编译器或厂商内核由插件负责。完整模板和验收顺序见[平台接入指南](docs/platform/ADDING_VENDOR.md)。
+
+## 6. 验收与结果边界
+
+设备探针 → 单卡 FP32 → AMP/GradScaler → NativeOps.capabilities() → 多卡 DDP/SyncBN/resume → 分类与检测 smoke test → 正式 benchmark。记录设备、驱动、Torch/SDK、代码 commit、配置快照、权重 SHA-256、日志和指标。
+
+缺少能力时明确报错；不要静默回退到 CPU、另一家设备或关闭 AMP。单图 CPU 回归不能代替完整验证集，正式精度请看 [up-model-verify](https://github.com/jingfengou/up-model-verify)。
+
+## 7. 文档入口
+
+- [文档总览](docs/README.md)
+- [架构](docs/platform/ARCHITECTURE.md)
+- [训练与配置](docs/platform/TRAINING.md)
+- [平台接入](docs/platform/ADDING_VENDOR.md)
+- [正式配方](docs/platform/REFERENCE_RECIPES.md)
+- [四模型五任务交接](docs/platform/FOUR_MODEL_RUNBOOK.md)
+- [发布与独立推理](docs/platform/RELEASE.md)
+- [代码质量与验收映射](docs/platform/CODE_QUALITY_STANDARDS.md)
