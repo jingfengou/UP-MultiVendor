@@ -4,14 +4,14 @@
 
 ## 1. 适配边界
 
-\`\`\`text
+```text
 UP 模型 / 数据 / Runner
         │
         ├── 标准 Torch 运算 ─────► 厂商 PyTorch 后端
         ├── RuntimeBackend ──────► 设备、AMP、通信、显存与 RNG
         ├── NativeOps ───────────► UP 专用算子
         └── ops.py::nms ─────────► 连续坐标检测 NMS
-\`\`\`
+```
 
 能由厂商 PyTorch 正常执行的卷积、矩阵乘法、autograd 和普通张量操作，直接交给厂商后端。只有专用扩展或后处理确实不兼容时才增加适配。
 
@@ -32,12 +32,12 @@ UP 模型 / 数据 / Runner
 
 设备必须在模型和通信初始化前绑定；local_rank 是当前进程可见设备的逻辑编号。
 
-\`\`\`python
+```python
 from up.runtime.backend import RuntimeBackend
 
 class Backend(RuntimeBackend):
     pass  # API 兼容时为空；只在 SDK 差异处覆盖
-\`\`\`
+```
 
 ## 3. NativeOps
 
@@ -45,7 +45,7 @@ class Backend(RuntimeBackend):
 
 只实现实际模型会调用的操作。未实现操作保留 NotImplementedError，不能用空覆盖或 CPU 代算伪装成已支持。通用 Torch 实现可显式复用：
 
-\`\`\`python
+```python
 from up.platform.native import NativeOps as Contract
 from up.platform import torch_native
 
@@ -53,7 +53,7 @@ class NativeOps(Contract):
     naive_nms = staticmethod(torch_native.naive_nms)
     overlap = staticmethod(torch_native.overlap)
     sigmoid_focal = staticmethod(torch_native.sigmoid_focal)
-\`\`\`
+```
 
 可微操作要核对反向图、保存状态和 AMP dtype；NMS/索引操作要核对排序、阈值边界、空输入和返回索引。
 
@@ -72,7 +72,7 @@ up.platform.ops.nms(boxes, scores, threshold) 与 NativeOps.naive_nms(dets, thre
 
 把下面文件放入例如 /opt/up_plugins/acme_backend.py：
 
-\`\`\`python
+```python
 from up.runtime import register_backend
 from up.runtime.backend import RuntimeBackend
 from up.platform.native import NativeOps, register_native_ops
@@ -87,20 +87,20 @@ register_backend("acme_accel", device_type="xpu",
                 dist_backend="acme_dist", extension="torch_acme",
                 backend_class=Backend)
 register_native_ops("acme_accel", NativeOpsImpl)
-\`\`\`
+```
 
 在 setup_runtime 或 python -m up 之前加载：
 
-\`\`\`bash
+```bash
 export PLUGINPATH=/opt/up_plugins/acme_backend
-\`\`\`
+```
 
 PLUGINPATH 会在导入 up 时导入插件；两个注册调用必须发生在第一次选择平台之前。YAML 只需写：
 
-\`\`\`yaml
+```yaml
 runtime:
   platform: acme_accel
-\`\`\`
+```
 
 漏掉 register_native_ops 会在第一次构建 NativeOps 时找不到工厂；只注册 RuntimeBackend 不算完整接入。
 
@@ -120,7 +120,7 @@ runtime:
 
 最小探针：
 
-\`\`\`bash
+```bash
 PLATFORM=acme_accel
 PLUGINPATH=/opt/up_plugins/acme_backend python - <<'PY'
 import os
@@ -136,7 +136,7 @@ rt.module.synchronize()
 print(rt.device, rt.dist_backend, torch.__version__)
 print(rt.native_ops.capabilities())
 PY
-\`\`\`
+```
 
 ## 7. 当前平台状态
 
