@@ -1,0 +1,14 @@
+Two virtual environments are pre-installed in this docker container:
+1. pytorch: For training.
+2. pytorch_infer: For inference.
+
+By default, the container starts with the inference environment.
+To switch to the training environment, run the following command:
+source /torch/venv3/pytorch/bin/activate
+
+No module named 'petrel_client'
+init petrel failed
+[W1128 22:12:32.926207840 version.cpp:210] Torch MLU version: 1.33.1+torch2.11.0. Compiled at: Jun 25 2026 20:19:59. CNToolkit compile version: 4.7.1. CNNL compile version: 2.2.11. CNNLExtra compile version: 2.4.0. CNCL compile version: 1.30.6. MLU-OPS compile version: 1.11.1
+[W1128 22:12:32.926237920 version.cpp:220] Current runtime lib versions: CNRT: 7.7.2, CNNL: 2.2.14, CNNLExtra: 2.4.0, CNCL: 1.30.8, MLU-OPS: 1.12.0, Driver: 6.5.42
+CNNL benchmark: SDK unsupported; deterministic=False; CNNL and matmul TF32=False
+PASS: OTA overlap IoU/IoF/IoS, empty input, continuous NMS and recipe NMS with device indices

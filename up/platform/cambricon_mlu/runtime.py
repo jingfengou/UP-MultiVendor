@@ -22,3 +22,24 @@ class Backend(RuntimeBackend):
     #
     # Override sync_batch_norm(...) if the Torch ABI is incompatible. Keep
     # the caller's CNCL group, running statistics and input/affine gradients.
+
+    def configure_dnn(self, options=None, legacy_nocudnn=None):
+        """Apply the supported CNNL and MLU matmul policies."""
+        options = dict(options or {})
+        supported = {'deterministic', 'allow_tf32'}
+        if legacy_nocudnn or set(options) - supported:
+            raise NotImplementedError(
+                'MLU runtime supports CNNL deterministic and allow_tf32 policies')
+        if any(type(value) is not bool for value in options.values()):
+            raise ValueError('MLU runtime DNN options must be boolean')
+        if not options:
+            return
+
+        import torch
+
+        if 'deterministic' in options:
+            torch.backends.cnnl.deterministic = options['deterministic']
+        if 'allow_tf32' in options:
+            enabled = options['allow_tf32']
+            torch.backends.cnnl.allow_tf32 = enabled
+            torch.backends.mlu.matmul.allow_tf32 = enabled
