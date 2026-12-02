@@ -6,7 +6,7 @@
 
 ## 1. 整体框架
 
-\`\`\`text
+```text
 YAML / CLI
     ↓
 setup_runtime(platform)
@@ -18,7 +18,7 @@ UP BaseRunner：数据、模型、loss、优化器、保存、验证
     └─ 连续坐标 NMS ───────────► up/platform/ops.py
     ↓
 checkpoint / metrics / inference output
-\`\`\`
+```
 
 增加新平台时只实现适配层，不复制训练循环。普通卷积、矩阵乘法、autograd 和数据处理直接交给当前厂商 PyTorch。
 
@@ -52,7 +52,7 @@ checkpoint / metrics / inference output
 | ascend_npu | npu | HCCL | 接口模板，待真机验收 |
 | cambricon_mlu | mlu | CNCL | 接口模板，待真机验收 |
 
-\`\`\`bash
+```bash
 git clone https://github.com/jingfengou/UP-MultiVendor.git
 cd UP-MultiVendor
 # 厂商 Torch/TorchVision 应在此之前装好
@@ -62,21 +62,21 @@ python -m pip install --no-deps -e .
 python -m pip install --no-deps -r requirements/yolo11.txt
 python -m pip install --no-deps -r requirements/yolo26.txt
 python -m pip install -r requirements/export.txt
-\`\`\`
+```
 
 easy_setup.sh 只覆盖 CPU/NVIDIA 快速安装。GPU 原生扩展不会在普通 pip install 时自动编译；沐曦和 NVIDIA 分别使用：
 
-\`\`\`bash
+```bash
 UP_BUILD_PLATFORM=metax_cuda MAX_JOBS=2 python setup.py build_ext --inplace
 UP_BUILD_PLATFORM=nvidia python setup.py build_ext --inplace
-\`\`\`
+```
 
 ### 3.2 smoke test
 
-\`\`\`bash
+```bash
 python tools/predict_image.py yolo26s-c500.ts 000000000139.jpg
 python tools/predict_image.py yolo26s-classify-c500.ts 000000000139.jpg
-\`\`\`
+```
 
 该入口只需要推理 PyTorch、NumPy、OpenCV 和 Pillow，不需要训练 YAML、训练集或初始化权重。输入输出见[发布与独立推理](docs/platform/RELEASE.md)。
 
@@ -94,17 +94,17 @@ YAML 同时决定训练和验证。重点字段是 runtime.platform、runtime.fp
 
 临时覆盖配置：
 
-\`\`\`bash
+```bash
 bash scripts/train.sh 4 configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
   --opts runtime.platform nvidia saver.save_dir /data/runs/resnet50/checkpoints \
          saver.results_dir /data/runs/resnet50/results
-\`\`\`
+```
 
 ## 4. 训练、验证、推理、导出
 
 脚本第一个参数是进程数，第二个参数是 YAML：
 
-\`\`\`bash
+```bash
 bash scripts/train.sh 4 configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
   --opts runtime.platform nvidia
 
@@ -119,7 +119,7 @@ bash scripts/inference.sh configs/benchmarks/reference_aligned/resnet50_fair_nat
 bash scripts/to_onnx.sh configs/benchmarks/reference_aligned/resnet50_fair_native.yaml \
   /data/export/resnet50.onnx --ckpt /data/runs/resnet50/checkpoints/ckpt_best.pth \
   --input_size 3x224x224 --verify
-\`\`\`
+```
 
 等价 Python 入口是 python -m up train、python -m up inference 和 python -m up to_onnx。一次进程只选择一个 platform；切换设备请进入对应环境并启动新进程。YOLO26 和 DETR 仍由 UP BaseRunner 训练。
 
@@ -133,7 +133,7 @@ bash scripts/to_onnx.sh configs/benchmarks/reference_aligned/resnet50_fair_nativ
 
 外部插件无需修改核心仓库：
 
-\`\`\`python
+```python
 from up.runtime import register_backend
 from up.runtime.backend import RuntimeBackend
 from up.platform.native import NativeOps, register_native_ops
@@ -148,13 +148,13 @@ register_backend("acme_accel", device_type="xpu",
                 dist_backend="acme_dist", extension="torch_acme",
                 backend_class=Backend)
 register_native_ops("acme_accel", VendorOps)
-\`\`\`
+```
 
 将文件放在 /opt/up_plugins/acme_backend.py，并在命令前执行：
 
-\`\`\`bash
+```bash
 export PLUGINPATH=/opt/up_plugins/acme_backend
-\`\`\`
+```
 
 YAML 只需写 runtime.platform: acme_accel。漏掉 register_native_ops 会在第一次构建 NativeOps 时找不到工厂；只注册 RuntimeBackend 不算完整接入。自定义编译器或厂商内核由插件负责。完整模板和验收顺序见[平台接入指南](docs/platform/ADDING_VENDOR.md)。
 
