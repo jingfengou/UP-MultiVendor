@@ -1,15 +1,8 @@
 # 架构
 
-基于 [UP 52aaeb9](https://github.com/ModelTC/United-Perception/tree/52aaeb9ed27a490820696d7754d19f98cd6ecd11)，提供 ResNet50、ViT-B/16、YOLOX-S、YOLO11s、DETR-R50 的训练、验证、推理与 ONNX 导出。
+基于 [UP 52aaeb9](https://github.com/ModelTC/United-Perception/tree/52aaeb9ed27a490820696d7754d19f98cd6ecd11)，保留模型、数据和训练接口，并增加多平台运行时与专用算子适配。主要实验覆盖 ResNet50、YOLOX-S、YOLO26s 检测与分类、DETR R50。
 
-```text
-config / CLI → setup_runtime(platform, purpose)
-                 ├─ 设备、AMP、通信、计算库策略
-                 └─ NativeOps：当前厂商专用操作
-UP 模型
-  ├─ nn / functional / Tensor / autograd → 厂商 Torch
-  └─ 原专用函数 / .apply() → NativeOps → 厂商实现
-```
+![UP 原有框架与多平台适配层](../images/accelerator-adapter.svg)
 
 平台配置选择当前环境里的实现，不替换已安装的 Torch。同一进程初始化后不切换厂商或用途。标准 Torch 操作直接使用厂商设备后端，专用 CUDA 扩展单独适配。
 
@@ -29,7 +22,8 @@ UP 模型
 | `up/extensions/python/` | 保留原函数和 `.apply()` 入口 |
 | `up/extensions/csrc/` | 原 C++/CUDA 源码；NVIDIA 用 CUDA、沐曦用 cuBridge 显式编译 |
 | `up/runner/`、`up/apis/` | 训练编排、验证和独立推理 |
-| `up/tasks/det/plugins/yolo11/` | 官方计算与 UP 数据、训练、推理的连接 |
+| `up/tasks/det/plugins/yolo11/` | YOLO11 模型、数据、训练与推理组件 |
+| `up/tasks/det/plugins/yolo26/`、`up/tasks/det/plugins/detr/` | 外部模型与 UP 注册组件的连接，使用公共 `BaseRunner` |
 | `up/utils/general/toonnx_helper.py` | ONNX 导出及可选数值核对 |
 
 ### 训练与验证
@@ -40,7 +34,7 @@ UP 模型
 4. 执行前向、损失、反向和优化器更新，硬件差异由运行时或专用操作处理。
 5. 验证临时进入 `eval/no_grad`，结束后恢复子模块状态。`train --evaluate` 仍使用训练用途。
 
-YOLO11 的增强、损失、EMA 和参数分组复用固定版本的 Ultralytics。专用 Runner 处理学习率、DDP、检查点和 COCO 结果汇总。配方与命令见 [训练指南](TRAINING.md)。
+ResNet50、YOLOX、YOLO26 与 DETR 使用公共 `BaseRunner`。YOLO11 的增强、损失、EMA 和参数分组复用固定版本的 Ultralytics。专用 Runner 处理学习率、DDP、检查点和 COCO 结果汇总。配方与命令见 [训练指南](TRAINING.md)。
 
 ### 独立推理
 
@@ -60,7 +54,7 @@ YOLO11 的增强、损失、EMA 和参数分组复用固定版本的 Ultralytics
 ### 来源与许可
 
 - UP 和保留的 NVIDIA 扩展沿用 [Apache-2.0](../../LICENSE)。
-- YOLO11 使用 `ultralytics==8.3.225`，遵循其 [AGPL-3.0 许可](https://github.com/ultralytics/ultralytics/blob/v8.3.225/LICENSE)。
+- YOLO11 使用 `ultralytics==8.3.225`，YOLO26 使用[配方中固定的 Ultralytics 源码](REFERENCE_RECIPES.md)。对应许可证保存在各版本的上游仓库中，例如 [YOLO11 的 LICENSE](https://github.com/ultralytics/ultralytics/blob/v8.3.225/LICENSE)。
 - DETR 源码固定为 `29901c51d7fe8712168b8d0d64351170bc0f83e0`，许可证见 [official/LICENSE](../../up/tasks/det/plugins/detr/official/LICENSE)。
 
 [训练指南](TRAINING.md) · [厂商接入](ADDING_VENDOR.md)
