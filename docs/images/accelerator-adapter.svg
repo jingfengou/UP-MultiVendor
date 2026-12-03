@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="694" viewBox="0 0 1120 694" role="img" aria-labelledby="title desc">
+  <title id="title">UP-MultiVendor：UP 原有能力与多平台适配层</title>
+  <desc id="desc">上层沿用 UP 的数据、模型、Runner、推理和导出。新增 RuntimeBackend、NativeOps 和检测 NMS 接口连接厂商 PyTorch 与加速卡。标准 Torch 运算直接使用厂商 PyTorch。新平台通过注册接口接入。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#70849a"/></marker>
+  </defs>
+  <rect width="1120" height="694" rx="20" fill="#f7f9fc"/>
+  <g font-family="Noto Sans CJK SC, Microsoft YaHei, sans-serif">
+    <text x="40" y="46" font-size="26" font-weight="700" fill="#142b45">一套 UP 代码，多种显卡平台</text>
+    <rect x="756" y="26" width="12" height="12" rx="3" fill="#3e72bc"/>
+    <text x="776" y="38" font-size="14" fill="#45586f">UP 原有能力</text>
+    <rect x="898" y="26" width="12" height="12" rx="3" fill="#13867c"/>
+    <text x="918" y="38" font-size="14" fill="#45586f">本项目适配层</text>
+
+    <rect x="40" y="76" width="956" height="164" rx="14" fill="#eaf1fc" stroke="#b5cbea"/>
+    <text x="62" y="108" font-size="19" font-weight="700" fill="#244f8d">UP 统一任务层</text>
+    <text x="260" y="108" font-size="16" fill="#506680">分类 / 检测 / 分割 · YAML 选择任务和模型</text>
+    <rect x="62" y="130" width="212" height="86" rx="10" fill="#fff"/>
+    <text x="168" y="163" font-size="19" font-weight="700" text-anchor="middle" fill="#243c58">配置与数据</text>
+    <text x="168" y="191" font-size="15" text-anchor="middle" fill="#51677f">数据集 · 增强 · 采样</text>
+    <rect x="294" y="130" width="212" height="86" rx="10" fill="#fff"/>
+    <text x="400" y="163" font-size="19" font-weight="700" text-anchor="middle" fill="#243c58">模型与损失</text>
+    <text x="400" y="191" font-size="15" text-anchor="middle" fill="#51677f">网络 · loss · 优化器</text>
+    <rect x="526" y="130" width="212" height="86" rx="10" fill="#fff"/>
+    <text x="632" y="163" font-size="19" font-weight="700" text-anchor="middle" fill="#243c58">公共 Runner</text>
+    <text x="632" y="191" font-size="15" text-anchor="middle" fill="#51677f">训练 · 验证 · 保存恢复</text>
+    <rect x="758" y="130" width="216" height="86" rx="10" fill="#fff"/>
+    <text x="866" y="163" font-size="19" font-weight="700" text-anchor="middle" fill="#243c58">推理与导出</text>
+    <text x="866" y="191" font-size="15" text-anchor="middle" fill="#51677f">图片 / 目录 · ONNX</text>
+
+    <path d="M518 240V277" stroke="#70849a" stroke-width="2" marker-end="url(#arrow)"/>
+    <rect x="40" y="286" width="956" height="204" rx="14" fill="#e8f6f2" stroke="#96ccbf"/>
+    <text x="62" y="319" font-size="19" font-weight="700" fill="#096b62">本项目新增：统一平台适配</text>
+    <text x="660" y="319" font-size="16" fill="#356b63">平台注册 · runtime.platform</text>
+    <rect x="62" y="341" width="292" height="124" rx="10" fill="#fff"/>
+    <text x="208" y="374" font-size="21" font-weight="700" text-anchor="middle" fill="#096b62">RuntimeBackend</text>
+    <text x="208" y="403" font-size="16" text-anchor="middle" fill="#45665f">设备 · AMP · 显存 / RNG</text>
+    <text x="208" y="431" font-size="16" text-anchor="middle" fill="#45665f">通信后端 · SyncBN</text>
+    <rect x="372" y="341" width="292" height="124" rx="10" fill="#fff"/>
+    <text x="518" y="374" font-size="21" font-weight="700" text-anchor="middle" fill="#096b62">NativeOps</text>
+    <text x="518" y="403" font-size="16" text-anchor="middle" fill="#45665f">RoIAlign · DeformConv 等</text>
+    <text x="518" y="431" font-size="16" text-anchor="middle" fill="#45665f">通用 Torch / 厂商原生算子</text>
+    <rect x="682" y="341" width="292" height="124" rx="10" fill="#fff"/>
+    <text x="828" y="374" font-size="21" font-weight="700" text-anchor="middle" fill="#096b62">检测 NMS</text>
+    <text x="828" y="403" font-size="16" text-anchor="middle" fill="#45665f">统一连续坐标与索引规则</text>
+    <text x="828" y="431" font-size="16" text-anchor="middle" fill="#45665f">通用实现 / 厂商内核</text>
+
+    <path d="M518 490V527" stroke="#70849a" stroke-width="2" marker-end="url(#arrow)"/>
+    <path d="M996 164H1054V574H996" fill="none" stroke="#a1adbb" stroke-width="2" stroke-dasharray="6 5" marker-end="url(#arrow)"/>
+    <rect x="1012" y="251" width="86" height="113" rx="9" fill="#f7f9fc"/>
+    <text x="1055" y="278" font-size="15" text-anchor="middle" fill="#667a8e">标准</text>
+    <text x="1055" y="302" font-size="15" text-anchor="middle" fill="#667a8e">Torch</text>
+    <text x="1055" y="326" font-size="15" text-anchor="middle" fill="#667a8e">运算</text>
+    <text x="1055" y="350" font-size="15" text-anchor="middle" fill="#667a8e">直接执行</text>
+
+    <rect x="40" y="536" width="956" height="136" rx="14" fill="#edf0f5" stroke="#c5cfda"/>
+    <text x="62" y="567" font-size="19" font-weight="700" fill="#3c526a">厂商环境：PyTorch + 驱动 / SDK + 加速卡</text>
+    <rect x="62" y="588" width="166" height="62" rx="9" fill="#fff"/>
+    <text x="145" y="614" font-size="18" font-weight="700" text-anchor="middle" fill="#31485f">NVIDIA</text>
+    <text x="145" y="637" font-size="14" text-anchor="middle" fill="#697c8f">cuda / NCCL</text>
+    <rect x="248" y="588" width="166" height="62" rx="9" fill="#fff"/>
+    <text x="331" y="614" font-size="18" font-weight="700" text-anchor="middle" fill="#31485f">沐曦 C500</text>
+    <text x="331" y="637" font-size="14" text-anchor="middle" fill="#697c8f">cuda / MACA</text>
+    <rect x="434" y="588" width="166" height="62" rx="9" fill="#fff"/>
+    <text x="517" y="614" font-size="18" font-weight="700" text-anchor="middle" fill="#31485f">寒武纪 MLU590</text>
+    <text x="517" y="637" font-size="14" text-anchor="middle" fill="#697c8f">mlu / CNCL</text>
+    <rect x="620" y="588" width="166" height="62" rx="9" fill="#fff"/>
+    <text x="703" y="614" font-size="18" font-weight="700" text-anchor="middle" fill="#31485f">昇腾 NPU</text>
+    <text x="703" y="637" font-size="14" text-anchor="middle" fill="#697c8f">npu / HCCL</text>
+    <rect x="806" y="588" width="168" height="62" rx="9" fill="#fff" stroke="#91a5b9" stroke-dasharray="5 4"/>
+    <text x="890" y="614" font-size="18" font-weight="700" text-anchor="middle" fill="#31485f">新的显卡平台</text>
+    <text x="890" y="637" font-size="14" text-anchor="middle" fill="#697c8f">实现并注册适配接口</text>
+  </g>
+</svg>

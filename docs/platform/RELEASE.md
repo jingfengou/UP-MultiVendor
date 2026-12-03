@@ -1,73 +1,98 @@
-# 五项正式模型的独立推理
+# 模型发布与独立推理
 
-训练使用 UP `BaseRunner`，由 YAML 选择厂商与组件。发布者核对归档 checkpoint 的 SHA-256，严格装载评测实际使用的普通或 EMA 权重，并对照原模型。应用只需要可信模型包、图片与匹配的推理环境，不读训练 YAML、数据集或初始化权重。不要加载来源不明的 TorchScript。
+模型包包含计算图、权重和预处理参数。使用时只需要模型包、图片和 PyTorch 推理环境；训练 YAML、训练数据与初始化权重在发布阶段使用。
 
-交付目录自带 `predict_image.py` 和样图。将下表任一文件名代入 `python predict_image.py 模型文件 000000000139.jpg` 即可在 CPU 上输出 JSON。在源码仓运行时，脚本路径是 `tools/predict_image.py`。`--stdio` 可在同一进程中连续预测。
+## 1. 使用模型包
 
-| 交付文件 | 归档评测口径 | JSON 中 `class_id` 的含义 |
-| --- | --- | --- |
-| `yolo26s-c500.ts` | RGB，按 stride 补边，端到端头 | COCO80 连续索引，0 起始 |
-| `yolo26s-classify-c500.ts` | RGB，中心裁剪 | ImageNet 训练索引 |
-| `resnet50-fair-c500.ts` | RGB，双三次缩放后中心裁剪、归一化 | ImageNet 训练索引 |
-| `yolox-s-c500.ts` | OpenCV BGR、左上对齐补边到 640、不除以 255、分类别 NMS；归档筛选阈值 0.01 | COCO80 连续索引，0 起始 |
-| `detr-r50-c500.ts` | RGB、短边 800、长边上限 1333；`--confidence 0` 保留全部 100 个查询，不做 NMS | `class_id_space=coco_category_id`：91 槽原始 COCO ID，不能再次按 COCO80 重映射 |
+在源码根目录运行：
 
-发布者在训练环境中运行 `python -m tools.package_detectors ARCHIVE IMAGE OUTPUT.ts`；DETR 加 `--source PINNED_DETR`。该工具只处理已核验的两种归档，拒绝摘要不符或不完整的权重。预测者不需要这个工具。CPU 样例不能证明新镜像可用、全集精度或设备吞吐；部署到厂商 GPU 前须单独验收。
-
-| 谁决定 | 内容 |
-|---|---|
-| 环境维护者 | 为所选设备安装配套 Torch / TorchVision；推理还需 NumPy、OpenCV、Pillow，不安装训练插件。 |
-| 发布者 | 模型包携带计算图、权重、任务格式版本、输入尺寸、类别顺序和检测 stride。版本固定预处理与输出语义，不接受请求覆盖。交付包中的 `label` 是训练配置的索引字符串，不是已核实的自然语言类名。 |
-| 应用启动 | 选择模型包和设备（`--device cpu` 或对应运行时的 `cuda:0`）。每个 worker 加载一次。 |
-| 单次请求 | 传入图片；检测可覆盖 `confidence`。原图左上角为坐标原点，`xyxy` 为像素，不是 COCO 的 `xywh`。类别采用上表对应的约定。 |
-
-提供[推理镜像构建文件](../../deploy/yolo26/Dockerfile)。使用团队批准且已带匹配 Torch 与 TorchVision 的 Linux 基础镜像；`TORCH_IMAGE` 使用不可变 digest。构建阶段将三项应用依赖安装到 `/opt/up-predict`，不要求运行账户有可写 HOME；最终镜像沿用厂商默认用户和 Torch，不安装 CUDA/MACA、不拉训练代码或模型。镜像构建文件不等于已验收的镜像 digest。
-
-```sh
-docker build -f deploy/yolo26/Dockerfile --build-arg TORCH_IMAGE="$TORCH_IMAGE" -t up-yolo26-predict .
-docker run --rm -v "$PWD:/inputs:ro" up-yolo26-predict /inputs/yolo26s-c500.ts /inputs/000000000139.jpg
+```bash
+python tools/predict_image.py yolo26s-c500.ts 000000000139.jpg > prediction.json
+python tools/render_yolo26.py 000000000139.jpg prediction.json marked.jpg
+python tools/predict_image.py yolo26s-classify-c500.ts 000000000139.jpg
 ```
 
-CPU 导出检测模型时，网格、锚点及位置编码必须跟随输入张量的设备，不能把示例张量所在的 CPU 固化到图中。早期 v4 检测包在 CPU 可用，但不适用于 GPU；GPU 部署请使用 v4.1 的三份检测包。分类包不变。
+独立交付目录自带 `predict_image.py` 和样图，将脚本路径改为 `python predict_image.py` 即可。默认使用 CPU；在对应厂商环境中，`--device cuda:0` 选择 NVIDIA 或 C500 的第一张可见卡。
 
-C500 容器需要读取设备文件。以下命令保留镜像默认账户，补充宿主机设备所属组。`GPU_ID` 是已获分配的空闲物理卡号，不能占用其他任务的卡。`PREDICT_IMAGE` 指向本机验收过的推理镜像 ID 或不可变 digest。
+| 模型包 | 预处理与输出 | JSON 的 `class_id` |
+| --- | --- | --- |
+| `yolo26s-c500.ts` | RGB，按 stride 补边，端到端检测头 | COCO80 连续索引，0 起始 |
+| `yolo26s-classify-c500.ts` | RGB，中心裁剪 | ImageNet 训练索引 |
+| `resnet50-fair-c500.ts` | RGB，双三次缩放、中心裁剪、归一化 | ImageNet 训练索引 |
+| `yolox-s-c500.ts` | OpenCV BGR，左上补边到 640，不除以 255，分类别 NMS；归档筛选阈值 0.01 | COCO80 连续索引，0 起始 |
+| `detr-r50-c500.ts` | RGB，短边 800、长边上限 1333；`--confidence 0` 保留 100 个查询 | 原始 COCO 类别 ID，`class_id_space=coco_category_id` |
 
-```sh
+检测框 `xyxy` 使用原图像素坐标。检测可用 `--confidence` 调整输出阈值；类别顺序与预处理由模型包确定。`label` 保存训练配置的类别索引字符串。GPU 推理使用 v4.1 检测包，分类包版本保持原交付设置。
+
+## 2. 常驻调用
+
+Python 应用在启动时加载一次模型：
+
+```python
+from tools.predict_image import Predictor
+
+model = Predictor("yolo26s-c500.ts", device="cpu")
+result = model.predict("000000000139.jpg")
+```
+
+独立交付目录的导入路径为 `from predict_image import Predictor`。也可以通过标准输入输出逐行请求：
+
+```bash
+python tools/predict_image.py yolo26s-c500.ts --stdio
+```
+
+请求示例：`{"id":"sample-1","image":"000000000139.jpg","confidence":0.25}`。响应包含相同的 `id` 和 `result`；分类请求只传图片。单条请求失败返回 `error`，进程继续处理下一条。
+
+## 3. 推理容器
+
+[Dockerfile](../../deploy/yolo26/Dockerfile)在已有 Torch / TorchVision 的厂商镜像上安装 NumPy、OpenCV 和 Pillow。`TORCH_IMAGE` 填写所用基础镜像的 digest：
+
+```bash
+docker build -f deploy/yolo26/Dockerfile \
+  --build-arg TORCH_IMAGE="$TORCH_IMAGE" -t up-yolo26-predict .
+docker run --rm -v "$PWD:/inputs:ro" up-yolo26-predict \
+  /inputs/yolo26s-c500.ts /inputs/000000000139.jpg
+```
+
+C500 容器挂载设备节点，`GPU_ID` 指定宿主机物理卡号，`PREDICT_IMAGE` 为上一步构建的镜像：
+
+```bash
 docker run --rm --network none --device /dev/dri --device /dev/mxcd \
   --group-add "$(stat -c %g /dev/mxcd)" -e CUDA_VISIBLE_DEVICES="$GPU_ID" \
   -e CUDA_DEVICE_ORDER=PCI_BUS_ID -v "$PWD:/inputs:ro" "$PREDICT_IMAGE" \
   /inputs/yolo26s-c500.ts /inputs/000000000139.jpg --device cuda:0
 ```
 
-## 一张图与常驻调用
+## 4. 导出模型包
 
-从源码根目录运行，以同目录的交付样图为例：
+在训练环境中，从归档记录取得 checkpoint、有效配置、固定参考源码和 checkpoint SHA-256。打包工具加载评估使用的普通或 EMA 权重，并写入模型 metadata。
 
-```sh
-python tools/predict_image.py yolo26s-c500.ts 000000000139.jpg > prediction.json
-python tools/render_yolo26.py 000000000139.jpg prediction.json marked.jpg
-python tools/predict_image.py yolo26s-classify-c500.ts 000000000139.jpg
+YOLO26s 分类：
+
+```bash
+python tools/package_yolo26.py \
+  --task classify --checkpoint ckpt_best.pth --sha256 "$VERIFIED_SHA" \
+  --config test-best.yaml --source "$YOLO26_CLASSIFY_SOURCE" \
+  --output yolo26s-classify.ts
 ```
 
-在源码根目录用 `from tools.predict_image import Predictor`，在独立交付目录用 `from predict_image import Predictor`。应用启动时建立 `model = Predictor(package, device="cpu")`，随后逐请求调用 `model.predict(image)`。独立进程可用标准输入输出，不必将 UP 导入调用方：
+检测改为 `--task detect`，使用对应检测配置和 `YOLO26_DETECT_SOURCE`。YOLOX-S / DETR 使用已核验的任务归档：
 
-```sh
-python tools/predict_image.py yolo26s-c500.ts --stdio
+```bash
+python -m tools.package_detectors "$ARCHIVE" "$IMAGE" "$OUTPUT_TS"
+# DETR 另加 --source "$DETR_SOURCE"
 ```
 
-每行一个 JSON：`{"id":"sample-1","image":"000000000139.jpg","confidence":0.25}`；响应为 `{"id":"sample-1","result":{...}}`。分类请求不传 `confidence`。坏图片等请求错误返回 `error`，下一条请求仍可处理。该入口用于共享文件系统的可信本地客户端，不是公网文件服务，也不代表已通过指定工具联调。
+ResNet50 使用 `tools/package_fair.py`；运行 `python tools/package_fair.py --help` 查看归档与输出参数。
 
-## 评分及仓库边界
+## 5. 评分
 
-画图不读取标签。评分不加载模型，先冻结每张图片的预测（每行一个 `result` 对象，零框也保留），再在独立的 `up-model-verify` 仓运行：
+在 [up-model-verify](https://github.com/jingfengou/up-model-verify) 仓库中对冻结预测离线计分。COCO 入口接收标准 bbox JSON 数组：
 
-```sh
-python verification/score_release.py detect predictions.jsonl instances_val2017.json --coco-output boxes.json
-python verification/score_release.py classify predictions.jsonl imagenet-val-labels.json
+```bash
+python verification/score_coco.py \
+  --annotations instances_val2017.json \
+  --predictions predictions.json
 ```
 
-前者核对图片覆盖，将 YOLO 的连续类别索引映射到 COCO ID；DETR 的原始 COCO ID 不再映射。然后用 `pycocotools` 对 5,000 张图评分。后者读取 50,000 条文件名到训练类别索引的映射。应固定**评测协议**的阈值与预处理；不要拿默认展示阈值的结果冒充原正式 AP。以上命令不是本轮重跑全集的证明。
-
-主仓的训练与推理分别使用 UP `train` / `inference`；发布使用 `tools/package_yolo26.py`、`tools/package_detectors.py` 和 `tools/package_fair.py`，应用使用单一 `tools/predict_image.py` 与 `tools/render_yolo26.py`。评测脚本独立维护在 `up-model-verify`。不再保留第二套 YOLO26 官方 Trainer 或仅转发到通用发布/推理工具的旧入口；历史运行仍可从其归档源码快照回放。
-
-发布示例：`python tools/package_yolo26.py --task classify --checkpoint ckpt_best.pth --sha256 "$VERIFIED_SHA" --config test-best.yaml --source "$YOLO26_CLASSIFY_SOURCE" --output yolo26s-classify.ts`。检测使用 `--task detect` 和对应的已归档配置、源码与摘要。输入为可信训练归档；命令不会覆盖已有模型包。
+评测范围是标注中的全部 5,000 张图片。权重复验、分类评估和预测格式见[验证说明](https://github.com/jingfengou/up-model-verify/blob/main/verification/README.md)。
