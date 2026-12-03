@@ -1,182 +1,169 @@
-# 厂商接入指南
+# 新显卡接入
 
-`RuntimeBackend` 提供设备与执行服务，`NativeOps` 提供专用操作。标准 Torch 操作直接复用厂商实现；不兼容部分在厂商后端处理，不复制模型或 Runner。
+新平台接入后，训练、验证和推理继续使用 UP 的公共入口，通过 `runtime.platform` 选择设备。适配分为运行时、专用算子和平台注册三部分。
 
-寒武纪和昇腾的开发入口与平台验收项见 [寒武纪 MLU](../../up/platform/cambricon_mlu/) 和 [昇腾 NPU](../../up/platform/ascend_npu/)。两家目录按 `runtime.py`、`native_ops.py`、`nms.py` 分工。
+| 位置 | 需要适配的内容 |
+| --- | --- |
+| [RuntimeBackend](../../up/runtime/backend.py) | 设备、AMP、显存、随机数、计算库选项和 SyncBN |
+| [NativeOps](../../up/platform/native.py) | 模型使用的 UP 专用算子 |
+| [检测 NMS](../../up/platform/ops.py) | 连续坐标 NMS 的平台路由 |
+| 平台插件 | 注册平台名称、设备类型、通信后端和算子实现 |
 
-四模型正式任务使用 [训练与评测交接指南](FOUR_MODEL_RUNBOOK.md) 中的五份配置和启动命令。
+## 1. 准备厂商环境
 
-## 厂商接入
+安装与驱动匹配的 PyTorch、TorchVision、SDK 和设备插件。厂商 PyTorch 负责 Tensor、卷积、矩阵乘法、autograd 和分布式通信；UP 适配层使用这些能力。没有 PyTorch 设备后端的平台，需要先完成设备注册、存储、拷贝、算子派发、stream 和 autograd 接入。
 
-### 1. 准备环境
+在厂商环境中安装 UP：
 
-| 平台配置 | 设备 API | 配套库 |
-|---|---|---|
-| `nvidia` | `torch.cuda` | NVIDIA Torch / TorchVision、CUDA、cuDNN、cuBLAS、NCCL |
-| `metax_cuda` | 厂商 Torch 的 `torch.cuda` 兼容 API | MACA Torch / TorchVision、mcDNN、mcBLAS、mcCL 兼容通信接口 |
-| `ascend_npu` | `torch.npu` | Torch、torch_npu、CANN、HCCL |
-| `cambricon_mlu` | `torch.mlu` | Torch、torch_mlu、CNNL、CNRT、CNCL |
+```bash
+python -m pip install -r requirements.txt
+python -m pip install --no-deps -e .
+```
 
-先安装匹配的厂商 Torch、SDK 和驱动，再安装 UP。C500 使用 cuda 名称不表示使用 NVIDIA 二进制。插件只导入当前厂商 SDK，不修改其他环境。
+专用内核由各平台单独构建。仓库的 `UP_BUILD_PLATFORM` 支持 `nvidia` 和 `metax_cuda`；其他平台的编译器、源码和构建命令放在各自适配包中。
 
-### 2. 适配运行时
+## 2. 实现 RuntimeBackend
 
-父类位于 `up/runtime/backend.py::RuntimeBackend`。设备 API 兼容时直接复用；不兼容时继承父类，只覆盖差异。
+继承 [up/runtime/backend.py](../../up/runtime/backend.py) 中的 `RuntimeBackend`。父类按注册信息导入设备插件，取得 `torch.<device_type>`，选择通信后端。API 兼容时可直接继承；有差异时覆盖对应方法。
 
-| 方法 / 属性 | 接口职责 | NVIDIA 参考 |
-|---|---|---|
-| `set_device(local_rank)` | 绑定当前进程；不可用或越界报错 | `torch.cuda.set_device` |
-| `device` | 返回当前进程的 `torch.device` | `torch.device('cuda', current_device())` |
-| `module` | 设备、同步、内存和 RNG 服务 | `torch.cuda` |
-| `amp` | autocast、GradScaler 及其状态保存与加载 | `torch.cuda.amp` |
-| `memory_available(device, needed_memory, reserve_bytes)` | 输入 byte 数，返回容量是否满足要求 | 总容量减已分配量与保留量 |
-| `configure_dnn(options, legacy_nocudnn)` | 映射显式计算库策略；不支持时报错 | cuDNN 与 matmul TF32 开关 |
-| `sync_batch_norm(input, weight, bias, mean, variance, eps, momentum, group)` | 归一化、状态更新、反向和指定组通信 | Torch SyncBatchNorm |
+| 方法 / 属性 | 需要满足的接口 |
+| --- | --- |
+| `__init__(platform, *, purpose="training")` | 调用父类；需要时将 `module` 换成兼容厂商 SDK 的 adapter；`purpose` 为 `training` 或 `inference` |
+| `set_device(local_rank)` | 绑定当前进程可见的逻辑卡，在模型和通信初始化前调用 |
+| `device` | 返回当前进程的 `torch.device` |
+| `module` | 提供下表中的设备、内存、同步和随机数服务 |
+| `amp` | 提供 `autocast(enabled=...)` 和 `GradScaler(enabled=...)` |
+| `memory_available(device, needed_memory, reserve_bytes)` | 按总显存、已分配显存和预留量判断容量，返回 `bool`；输入单位为 byte |
+| `configure_dnn(options=None, legacy_nocudnn=None)` | 将 `enabled`、`benchmark`、`deterministic`、`allow_tf32` 映射到本平台计算库 |
+| `sync_batch_norm(input, weight, bias, mean, variance, eps, momentum, group)` | 返回归一化结果，更新运行统计，保留输入/仿射参数梯度及指定进程组 |
 
-`module` 应提供以下服务，内存单位为 byte：
+`module` 和 `amp` 需要提供的函数：
 
-- 设备：`is_available`、`device_count`、`current_device`、`set_device`、`get_device_properties`、`get_device_name`。
-- 内存与同步：`memory_allocated`、`max_memory_allocated`、`reset_peak_memory_stats`、`empty_cache`、`synchronize`。
-- 随机状态：`manual_seed`、`get_rng_state`、`set_rng_state`。状态只在同厂商环境保存与加载。
-- AMP：`autocast(enabled=...)` 与 GradScaler 的 scale / step / update / state_dict / load_state_dict。
+| 服务 | 函数 |
+| --- | --- |
+| 设备 | `is_available()`、`device_count()`、`current_device()`、`set_device(index)`、`get_device_properties(index).total_memory`、`get_device_name(device)` |
+| 显存 | `memory_allocated(device=None)`、`max_memory_allocated(device=None)`、`reset_peak_memory_stats()`、`empty_cache()`；显存值单位为 byte |
+| 同步 | `synchronize()`，等待当前设备完成执行 |
+| 随机数 | `manual_seed(seed)`、`get_rng_state()`、`set_rng_state(state)`；保存和恢复本平台 RNG 状态 |
+| AMP | `autocast(enabled=...)`；GradScaler 的 `scale`、`step`、`update`、`state_dict`、`load_state_dict`，包括溢出跳步和恢复状态 |
 
-NPU / MLU 的显式 DNN 选项目前需要厂商映射；不支持的选项直接报错。不能把空函数或关闭 AMP 当作兼容实现。
+通信沿用 `torch.distributed`，平台注册时填写厂商已注册的 backend 名称。`RuntimeBackend.native_ops` 的创建和缓存由公共代码完成。
 
-`runtime.platform=cambricon_mlu` 或 `ascend_npu` 会直接选中各自 `runtime.py` 的 `Backend` 类。公共启动器和子进程按同一配置选后端，在通信初始化前绑定逻辑卡号。独立分发的后端可由 `PLUGINPATH` 加载，在 `setup_runtime()` 前调用 `up.runtime.register_backend(..., backend_class=自定义类, replace=True)` 覆盖已有厂商。
+当前父类的显式 DNN 策略实现面向 CUDA 兼容环境。MLU/NPU 使用默认策略时可在 YAML 设 `runtime.dnn: {}`；需要复现带显式 DNN 选项的配方时，在各自 `configure_dnn` 中实现对应策略。现有运行时示例：[MLU](../../up/platform/cambricon_mlu/runtime.py)、[NPU](../../up/platform/ascend_npu/runtime.py)。
 
-### 3. 绑定专用操作
+## 3. 实现专用算子
 
-契约位于 `up/platform/native.py::NativeOps`；实现位于 `up/platform/<vendor>/native_ops.py`。方法 docstring 列出参数、dtype、布局、坐标、空输入和梯度要求。NVIDIA 参考位于 `up/platform/nvidia/native_ops.py` 与 `up/extensions/csrc/`。
+继承 [NativeOps](../../up/platform/native.py)，按目标模型需要实现下列方法。父类的 docstring 给出完整签名、输入输出、dtype、坐标、空输入和反向要求；[NVIDIA 实现](../../up/platform/nvidia/native_ops.py)与[原内核](../../up/extensions/csrc/)可作为参考。
 
-| 操作 | 沐曦 C500 | 昇腾 / 寒武纪 |
-|---|---|---|
-| `naive_nms`、`overlap`、`sigmoid_focal` | cuBridge 编译原内核 | 显式复用共享 Torch |
-| `roi_align`、`psroi_align`、`psroi_pool`、`deform_conv` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
-| `softmax_focal`、`cross_focal` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
-| `bev_iou`、`iou3d`、`nms3d`、`nms3d_normal` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
-| `points_in_boxes`、`roiaware`、`roipoint` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
+| 操作 | 方法 | 主要语义 |
+| --- | --- | --- |
+| 区域采样与可变形卷积 | `roi_align`、`psroi_align`、`psroi_pool`、`deform_conv` | 区域坐标、采样方式和特征梯度；DCNv1 还包含 offset、weight 梯度 |
+| 二维框 | `naive_nms`、`overlap` | 原 UP 的坐标偏移、排序和索引规则；无反向 |
+| Focal loss | `sigmoid_focal`、`softmax_focal`、`cross_focal` | 标签编码、归一化、输出及 logits 梯度 |
+| 三维框 | `bev_iou`、`iou3d`、`nms3d`、`nms3d_normal` | 旋转框重叠和索引；`iou3d` 保留原有高度、体积梯度 |
+| 点云 | `points_in_boxes`、`roiaware`、`roipoint` | 点与框的归属、采样和池化；`roiaware` 提供特征反向 |
 
-只为实际使用的操作补适配；接口存在不等于当前模型会调用它。完整签名及源码位置可在 [接口浏览页](HANDOFF.html) 展开。
+可以显式复用 [torch_native.py](../../up/platform/torch_native.py) 中的 `naive_nms`、`overlap`、`sigmoid_focal`，其余方法使用厂商算子或自写内核。未使用的方法继续继承父类；`capabilities()` 可以查看各方法是否已经绑定。
+
+### 连续坐标 NMS
+
+YOLOX、YOLO11 的检测后处理调用 [up.platform.ops.nms](../../up/platform/ops.py)：
 
 ```python
-from up.platform.native import NativeOps as Contract
-from up.platform import torch_native
+nms(boxes, scores, threshold)
+```
 
-class NativeOps(Contract):
+输入为 `boxes[N, 4]`（xyxy）和同设备的 `scores[N]`，输出为同设备 `int64` 原框索引。按分数降序保留框，IoU 大于阈值时抑制，没有 `+1` 坐标偏移和反向。
+
+新注册的平台默认走共享的 `torch_native.continuous_nms`。需要专用内核时，在平台目录实现 `nms.py`，并在 `up/platform/ops.py::nms` 中接入该平台分支，参考 [C500](../../up/platform/metax_cuda/nms.py) 和 [MLU](../../up/platform/cambricon_mlu/nms.py)。`register_native_ops` 注册的是带 `offset` 参数的 `NativeOps.naive_nms` 等方法，不改变连续坐标 NMS 的路由。
+
+## 4. 注册并加载平台
+
+外部插件可以直接使用现有注册接口。将下面内容保存为 `/opt/up_plugins/acme_backend.py`，把平台名、设备类型、通信 backend 和扩展名替换为厂商实际提供的值：
+
+```python
+from up.platform import torch_native
+from up.platform.native import NativeOps, register_native_ops
+from up.runtime import register_backend
+from up.runtime.backend import RuntimeBackend
+
+
+class Backend(RuntimeBackend):
+    # 设备 API 兼容时直接继承；SDK 差异在此覆盖。
+    pass
+
+
+class VendorOps(NativeOps):
     naive_nms = staticmethod(torch_native.naive_nms)
     overlap = staticmethod(torch_native.overlap)
     sigmoid_focal = staticmethod(torch_native.sigmoid_focal)
+
+
+register_backend(
+    "acme_accel",
+    device_type="xpu",
+    dist_backend="acme_dist",
+    extension="torch_acme",
+    backend_class=Backend,
+)
+register_native_ops("acme_accel", VendorOps)
 ```
 
-上面的共享 Torch 示例用于接入新厂商。SDK 或自写内核在同一类覆盖同名方法。可微操作必须提供实际反向及所需状态；NMS 等不可微操作不用伪造梯度。新内核放在本厂商目录；复用原源码时分别编译，不能覆盖 NVIDIA 扩展。
-
-### 沐曦原生扩展
-
-```text
-原 UP 函数 / .apply()
-  → metax_cuda.NativeOps
-  → 原 Python 包装（参数、反向、ONNX）
-  → up.platform.metax_cuda._C
-  → cuBridge 编译的 UP C++/CUDA 内核 → MACA
-```
-
-在 MACA Torch 与配套 SDK 环境中执行：
+运行前设置插件路径，路径末尾不带 `.py`：
 
 ```bash
-UP_BUILD_PLATFORM=metax_cuda MAX_JOBS=2 python setup.py build_ext --inplace
-python -m up train --config configs/det/yolox/yolox_small.yaml \
-  --opts runtime.platform metax_cuda
+export PLUGINPATH=/opt/up_plugins/acme_backend
 ```
 
-- 构建读取 `up/extensions/csrc/`，不修改原内核算法；NVIDIA 仍生成 `up.extensions._C`。
-- 沐曦仅在编译 `roi_align/roi_align_kernel.cu` 时使用 `--fmad=false`，避免 FP16 乘加融合引起不同的中间舍入。其他源文件与 NVIDIA 的编译参数不变。升级后重新执行上面的构建命令即可。
-- 构建时核对 Torch 厂商，沐曦必须提供 cuBridge。临时文件放在本次构建目录，支持普通用户容器。普通 Python 安装不自动编译。
-- `NativeOps` 的 16 项绑定在 `up/platform/metax_cuda/native_ops.py`，完整签名见父类。旧包装内部分 `_nvidia_*` 名称保留以兼容原代码；实际二进制由 `up/extensions/ext.py` 按厂商加载。
-- C500 的训练、验证和推理在首次绑定设备时检查完整二进制；未编译、版本不完整或加载失败会直接报错，不回退到旧 Torch 专用算子实现。`box_overlap`、`sigmoid_focal_loss` 兼容入口也进入 C500 原生接口。
-- 所有 C500 运行环境先执行上述构建。ResNet50 / ViT 的标准卷积、BN、矩阵乘法仍由厂商 Torch 执行，UP 的 16 项专用操作和连续坐标 NMS 则使用这份独立二进制。
-- 保留原支持范围：RoIAlign 的 MAX 分支未导出，RoIPointPool3d 无反向；原 NMS 内核的 CPU 掩码选择步骤也保持原样。
+UP 在导入时加载插件。两个注册调用发生在 `setup_runtime()` 选择平台之前，随后在配置中填写：
 
-已用 A100（Torch `2.10.0+cu126`）和 C500（MACA Torch `2.10.0+metax3.8.1.0`、SDK `3.8.1.3`）对照相同输入与上游梯度，覆盖 16 项接口、29 组用例，训练与推理各重复 3 次。浮点容差为 `rtol=1e-4, atol=1e-5`，索引精确比较。
+```yaml
+runtime:
+  platform: acme_accel
+```
 
-| 操作 | 跨卡最大绝对差：前向 / 梯度 | 结果 |
-|---|---|---|
-| `roi_align` | FP16：`0` / `4.88e-4`；FP32/FP64：最大 `5.96e-8` / `0` | 前向通过；FP32/FP64 反向通过；FP16 反向超差 |
-| `psroi_align` | `2.98e-8` / `0` | 通过 |
-| `psroi_pool` | `0` / `0` | 通过 |
-| `deform_conv` | `1.91e-6` / `1.91e-6` | 通过 |
-| `naive_nms` | 索引一致 / 无反向 | 通过 |
-| `sigmoid_focal` | `5.96e-8` / `1.49e-8` | 通过 |
-| `softmax_focal` | `1.19e-7` / `0` | 通过 |
-| `cross_focal` | `0` / `1.86e-9` | 通过 |
-| `overlap` | `0` / 无反向 | 通过 |
-| `bev_iou` | `0` / 无反向 | 通过 |
-| `iou3d` | `0` / `0` | 通过原有高度、体积梯度 |
-| `nms3d` | 索引一致 / 无反向 | 通过 |
-| `nms3d_normal` | 索引一致 / 无反向 | 通过 |
-| `points_in_boxes` | 索引一致 / 无反向 | 通过 |
-| `roiaware` | `0` / `0` | max、avg 通过 |
-| `roipoint` | `0` / 无反向 | 通过 |
+`platform` 是平台名称，`device_type` 是厂商 PyTorch 注册的 Tensor 设备名；例如沐曦的配置名称是 `metax_cuda`，设备名是 `cuda`。
 
-RoIAlign 另外检查了 26 组 FP16 输入，包括两种对齐方式、固定/自适应采样、边界、小框及重叠框：使用新构建的完整扩展，经 UP 训练和推理入口各重复 3 次，前向均与 A100 相同。8 组 FP32/FP64 控制用例的前向也通过原容差。
+如果适配代码随 UP 发布，将运行时、专用算子和 NMS 分别放入 `up/platform/<vendor>/runtime.py`、`native_ops.py`、`nms.py`，在 [运行时注册表](../../up/runtime/backend.py) 的 `_PLATFORMS`、`_backend_classes` 和 [算子注册表](../../up/platform/native.py) 的 `_FACTORIES` 添加对应项。平台目录的 README 记录环境和构建方法。
 
-FP16 反向仍使用原生 `atomicAdd` 并行累加。多个线程写入同一像素时，加法顺序会变；半精度舍入使两家各自重复运行和跨卡对比都可能超差。本次扩展用例跨卡梯度最大差 `0.01953125`。独立 FP64 参考检查没有发现某一家始终更准确，因此保留并行反向，不改为串行计算，也不放宽容差。需要已验证的更高精度路径时可显式选择 FP32。
+## 5. 验证新平台
 
-在 C500 上对四种 RoIAlign 工作量做交替计时，关闭乘加融合后的前向耗时中位数变化为 `-0.24%` 至 `+1.39%`，未观察到明显降速。这是算子计时，不是整网训练测速。DeformConv 也有原生反向波动，既有重复检查最大 `2.38e-6`，在原容差内。16 项接口的检查范围还包括连续布局、RoIAlign 与 overlap 空输入、DCN groups=1/2、NMS offset=0/1；新增形状或变体按父类契约验证。
-
-移植保留了内核计算公式，补了两处设备适配：PSRoIPool 在输入设备直接分配连续 int32 工作区；RoIAlign FP64 反向使用 256 线程块，避免原 1024 线程块在 A100 上因寄存器不足无法启动。FP16/FP32 线程块大小保持原样。
-
-YOLOX、YOLO11 的普通检测 NMS 入口是 `up/platform/ops.py::nms(boxes, scores, threshold)`：
-
-- NVIDIA 调用 TorchVision 的 GPU NMS。
-- C500 调用 `up/platform/metax_cuda/nms.py`，用当前厂商 Torch 排序，再由 `up/extensions/csrc/nms/continuous_nms.cu` 在 GPU 上计算重叠和完成筛选。按上面的 `UP_BUILD_PLATFORM=metax_cuda` 命令重新编译后使用。
-- 昇腾和寒武纪分别路由到各自目录的 `nms.py`。现有绑定使用共享 Torch 实现，厂商可在此替换为符合契约的内核。
-
-输入为连续坐标 `boxes[N,4]` 和同设备、同 dtype 的 `scores[N]`，输出为同设备的 int64 原框索引。按分数降序保留框，IoU **大于**阈值时抑制，无 `+1` 坐标偏移，也无反向。C500 保留原厂商排序对同分框的处理，支持 FP16、FP32、FP64；缺少已编译扩展时明确报错。这个入口与上表带 `offset` 的旧 `naive_nms` 分开。
-
-这些专用内核不替换 ResNet50 的 Torch 卷积和 BN。
-
-### 4. 增加模型或操作
-
-- Torch 已支持的操作：复用，核对新形状、dtype、前向和反向。
-- 已有平台接口：复用调用；未支持的变体再补厂商实现。
-- 通用 Torch 可组合的操作：维护一份共享实现，各厂商显式绑定。
-- 专用内核：先定义统一契约和参考结果，再实现厂商内核。
-
-接入时核对前向、反向和状态，然后运行训练、训练内验证、保存加载、独立推理与多卡通信。保持原算子容差，缺失能力明确报错，不新增静默 CPU 代算。没有 PyTorch 设备后端的厂商还需完成设备注册、Tensor 存储、拷贝、派发、stream 与 autograd 桥接。
-
-### 5. 寒武纪与昇腾验收
-
-在匹配的厂商环境以及仓库根目录执行。将 `PLATFORM` 改为本次验收的平台。
+先检查设备、梯度、同步和算子绑定：
 
 ```bash
-PLATFORM=cambricon_mlu  # 或 ascend_npu
-PLATFORM="$PLATFORM" python - <<'PY'
+export PLATFORM=acme_accel
+python - <<'PY'
 import os
 import torch
 from up.runtime import setup_runtime
 
-rt = setup_runtime({'runtime': {'platform': os.environ['PLATFORM']}})
+rt = setup_runtime({"runtime": {"platform": os.environ["PLATFORM"]}})
 rt.set_device(0)
-value = torch.ones(2, device=rt.device, requires_grad=True)
-value.square().sum().backward()
+x = torch.ones(2, device=rt.device, requires_grad=True)
+x.square().sum().backward()
 rt.module.synchronize()
-torch.testing.assert_close(value.grad.cpu(), torch.full((2,), 2.0))
-print(type(rt).__module__, rt.device, rt.dist_backend, torch.__version__)
+torch.testing.assert_close(x.grad.cpu(), torch.full((2,), 2.0))
+print(rt.device, rt.dist_backend, torch.__version__)
 print(rt.native_ops.capabilities())
 PY
 ```
 
-`capabilities()` 记录算子绑定情况。随后在配好数据和独立输出目录的 YAML 上验证公共训练入口。下方的 `res50.yaml` 和 `yolox_small.yaml` 是验证平台设备、算子和公共 Runner 的通用 smoke-test 配置，不是当前正式精度对比配方；跨厂商 benchmark 应使用[四模型训练与评测交接](FOUR_MODEL_RUNBOOK.md)表格中的唯一主 YAML：
+准备好 [ImageNet / COCO 数据](TRAINING.md#2-数据与源码) 后，使用公共入口验证分类和检测。分类示例读取当前目录的 `images/train`、`images/val` 和 `images/meta/{train,val}.txt`，检测示例读取 `coco/train2017`、`coco/val2017` 和 `coco/annotations`；可以用 `images/`、`coco/` 数据链接指向本机数据目录。
 
 ```bash
-python -m up train --ng 1 --config configs/cls/resnet/res50.yaml \
+bash scripts/train.sh 1 configs/cls/resnet/res50.yaml \
   --opts runtime.platform "$PLATFORM"
-python -m up train --ng 1 --config configs/det/yolox/yolox_small.yaml \
+bash scripts/train.sh 1 configs/det/yolox/yolox_small.yaml \
   --opts runtime.platform "$PLATFORM"
 ```
 
-1. 固定初始化、输入和随机种子，记录 ResNet50 与 YOLOX-S 的单卡 FP32 前后向和优化器更新。YOLOX-S 验证 OTA `overlap`、常规 NMS 及输出索引所在设备。
-2. 按目标训练配置验证 AMP 溢出跳步、恢复 scaler，并用 `--ng 2` 检查双卡 DDP、集合通信及配置用到的 SyncBN。
-3. 用同一份 checkpoint 测试恢复训练、完整验证和独立推理。比较精度时保持官方配方与全局 batch 一致，记录提交、设备型号、Torch/SDK/驱动版本和实测结果。
+这两份配置用于平台测试。检查单卡 FP32 前后向、优化器更新、AMP/GradScaler、算子边界输入和梯度、checkpoint 保存恢复，再用两卡检查 DDP、通信和 SyncBN。最后使用[正式配置](REFERENCE_RECIPES.md)跑完整任务，将源码 commit、环境、配置、权重和指标保存到 [up-model-verify](https://github.com/jingfengou/up-model-verify)。
 
-[架构说明](ARCHITECTURE.md) · [训练指南](TRAINING.md)
+## 已有平台
+
+| 平台 | 配置名称 | 环境与实现 |
+| --- | --- | --- |
+| NVIDIA | `nvidia` | [NativeOps](../../up/platform/nvidia/native_ops.py)，CUDA / NCCL |
+| 沐曦 C500 | `metax_cuda` | [构建、实现与算子对照](../../up/platform/metax_cuda/README.md)，MACA |
+| 寒武纪 MLU590 | `cambricon_mlu` | [MLU 接入](../../up/platform/cambricon_mlu/README.md)，torch_mlu / Neuware / CNCL |
+| 昇腾 NPU | `ascend_npu` | [NPU 接入](../../up/platform/ascend_npu/README.md)，torch_npu / CANN / HCCL |
