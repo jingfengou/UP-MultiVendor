@@ -71,7 +71,7 @@ python -c 'import torch; from up.platform.metax_cuda import _C; print(torch.__ve
 bash scripts/main_experiment.sh prepare yolox-s
 ```
 
-**复用已挂载的 COCO**。YOLOX-S 的 `accuracy` 训练直接读取挂载目录。跳过 `prepare`，先检查输入文件。
+**复用已挂载的 COCO**。跳过 `prepare`，先检查输入文件。
 
 ```bash
 ls -d /work/up-bench/data/coco/{train2017,val2017}
@@ -81,15 +81,17 @@ ls /work/up-bench/data/coco/annotations/instances_{train2017,val2017}.json
 上述两种方式任选其一，然后从仓库根目录训练。
 
 ```bash
-bash scripts/main_experiment.sh run yolox-s accuracy
+ln -sT /work/up-bench/data/coco coco
+CONFIG=configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml
+bash scripts/train.sh 4 "$CONFIG" --opts runtime.platform "$PLATFORM"
 ```
 
-输出的 `Run directory` 对应该次实验目录。最佳权重在该目录下的 `outputs/checkpoints/ckpt_best.pth`。其他任务可选 `resnet50`、`detr`、`yolo26-det` 或 `yolo26-cls`。在可写的 `up-bench` 中对所选任务执行 `install` 和 `prepare`，YOLO26 检测还要写入标签和 `coco.yaml`。分类任务下载 ImageNet 前需要在 Hugging Face 获得 ILSVRC/imagenet-1k 访问权限，并在容器内执行 `hf auth login`。[各任务的数据与初始权重](MAIN_EXPERIMENTS.md)
+最佳权重保存在仓库根目录下的 `outputs/checkpoints/ckpt_best.pth`。其他任务可选 `resnet50`、`detr`、`yolo26-det` 或 `yolo26-cls`。在可写的 `up-bench` 中对所选任务执行 `install` 和 `prepare`，YOLO26 检测还要写入标签和 `coco.yaml`。分类任务下载 ImageNet 前需要在 Hugging Face 获得 ILSVRC/imagenet-1k 访问权限，并在容器内执行 `hf auth login`。[各任务的数据与初始权重](MAIN_EXPERIMENTS.md)
 
 ## 5. 用已有权重预测或验证
 
 ```bash
-CHECKPOINT=/models/yolox-s.pth  # 或上一步训练产生的 ckpt_best.pth
+CHECKPOINT=outputs/checkpoints/ckpt_best.pth  # 使用挂载的权重时改为 /models/yolox-s.pth
 CONFIG=configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml
 INPUT=/work/up-bench/data/coco/val2017/000000397133.jpg
 bash scripts/inference.sh "$CONFIG" "$CHECKPOINT" "$INPUT" \
