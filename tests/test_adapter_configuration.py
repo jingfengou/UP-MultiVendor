@@ -15,7 +15,7 @@ from tools import prepare_training_init
 from up.models import model_helper
 from up.platform.cambricon_mlu.runtime import Backend as MluBackend
 from up.runtime import backend
-from up.tasks.det.plugins.detr.data.data_builder import DetrDataset, DetrLoader
+from up.tasks.det.plugins.detr.data import data_builder as detr_data
 from up.tasks.det.plugins.detr.utils import source_helper as detr_source
 from up.tasks.det.plugins.yolo11.runner import Yolo11Runner
 from up.tasks.det.plugins.yolo26.data.data_builder import YOLO26Loader
@@ -92,17 +92,14 @@ class AdapterConfigurationTest(unittest.TestCase):
 
     def test_detr_distributed_coco_keeps_first_record_per_image(self):
         coco = SimpleNamespace(params=SimpleNamespace(imgIds=[]))
-        dataset = DetrDataset(None)
+        dataset = detr_data.DetrDataset(None)
         dataset.gather_on_cpu = True
         local = np.array([[[30, 10]]])
         dataset.evaluator = SimpleNamespace(
             img_ids=[3, 1], eval_imgs={"bbox": [local]}, coco_eval={"bbox": coco}
         )
         records = [([3, 1], local), ([2, 3], np.array([[[20, 33]]]))]
-        with patch(
-            "up.tasks.det.plugins.detr.data.data_builder.all_gather",
-            return_value=records,
-        ):
+        with patch.object(detr_data, "all_gather", return_value=records):
             dataset.finish_evaluation()
         self.assertEqual(coco.params.imgIds, [1, 2, 3])
         self.assertEqual(coco.evalImgs, [10, 20, 30])
@@ -203,7 +200,10 @@ class AdapterConfigurationTest(unittest.TestCase):
         batches = Batches([("im1", "gt1"), ("im2", "gt2")])
         for loader, expected in [
             (YOLO26Loader(batches, batches.dataset), list(batches)),
-            (DetrLoader(batches), [{"samples": x, "targets": y} for x, y in batches]),
+            (
+                detr_data.DetrLoader(batches),
+                [{"samples": x, "targets": y} for x, y in batches],
+            ),
         ]:
             with self.subTest(loader=type(loader).__name__):
                 for iteration in (0, 2, 4):
