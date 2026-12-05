@@ -14,6 +14,8 @@ from .source_helper import load_source
 
 @INFERENCER_REGISTRY.register("official_detr")
 class DetrInference(BaseInference):
+    class_id_space = "coco_category_id"
+
     def resume(self):
         checkpoint = self.saver.load_checkpoint(self.ckpt)
         ema = checkpoint.get("ema") or {}

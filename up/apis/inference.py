@@ -1,4 +1,8 @@
+import json
 import os
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -10,6 +14,7 @@ from torch.nn.modules.utils import _pair
 from up.data.data_utils import get_image_size
 from up.data.datasets.transforms import build_transformer
 from up.runtime import setup_runtime
+from up.utils.env.dist_helper import env, gather_pk
 from up.utils.general.cfg_helper import merge_opts_into_cfg, validate_model_coordinates
 from up.utils.general.global_flag import ALIGNED_FLAG
 from up.utils.general.log_helper import default_logger as logger
@@ -46,8 +51,21 @@ def predict(config, checkpoint, image, *, platform=None):
     return build_inferencer(cfg).predict_image(os.fspath(image))
 
 
+@contextmanager
+def prediction_file(path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as folder:
+        draft = Path(folder) / "predictions.jsonl"
+        with draft.open("w", encoding="utf-8") as stream:
+            yield stream
+        draft.replace(path)
+
+
 @INFERENCER_REGISTRY.register("base")
-class BaseInference(object):
+class BaseInference:
+    class_id_space = "foreground_1based"
+
     def __init__(self, config, visualizer=None, work_dir="./"):
         self.args = config.get("args", {})
         opts = self.args.get("opts", [])
@@ -63,7 +81,11 @@ class BaseInference(object):
         self.class_names = self.vis_cfg.get("class_names")
         self.visualizer = None
         self.work_dir = work_dir
-        self.vis_dir = self.args.get("vis_dir", "vis_dir")
+        self.output_path = self.args.get("output")
+        self.vis_dir = self.args.get("vis_dir") or (
+            None if self.output_path else "vis_dir"
+        )
+        self.batch_size = self.args.get("batch_size", 1)
         self.ckpt = self.args["ckpt"]
         self.image_path = self.args.get("image_path")
         self.task_type = get_task_from_cfg(config)
@@ -134,7 +156,7 @@ class BaseInference(object):
         )
 
     def iterate_image(self, image_dir):
-        EXTS = ["jpg", "jpeg", "png", "svg", "bmp"]
+        EXTS = ["jpg", "jpeg", "png", "bmp", "webp", "tif", "tiff", "svg"]
 
         for root, subdirs, subfiles in os.walk(image_dir):
             subdirs.sort()
@@ -160,14 +182,9 @@ class BaseInference(object):
         for b_ix in range(batch_size):
             img_info = image_info[b_ix]
             scale_h, scale_w = _pair(img_info[2])
-            keep_ix = np.where(bboxes[:, 0] == b_ix)[0]
-
-            # resize bbox
-            img_bboxes = bboxes[keep_ix]
-            img_bboxes[:, 1] /= scale_w
-            img_bboxes[:, 2] /= scale_h
-            img_bboxes[:, 3] /= scale_w
-            img_bboxes[:, 4] /= scale_h
+            img_bboxes = bboxes[(bboxes[:, 0] == b_ix) & (bboxes[:, 6] > 0)]
+            img_bboxes[:, [1, 3]] = (img_bboxes[:, [1, 3]] - img_info[6]) / scale_w
+            img_bboxes[:, [2, 4]] = (img_bboxes[:, [2, 4]] - img_info[7]) / scale_h
             img_bboxes = img_bboxes[:, 1:]
 
             img_output = {
@@ -237,48 +254,136 @@ class BaseInference(object):
         return data
 
     @torch.no_grad()
-    def predict_image(self, filename):
-        """Return one image's task output without rendering or computing metrics."""
-        output = self.detector(self.fetch([os.fspath(filename)]))
+    def predict_batch(self, filenames):
+        """Run one forward pass on a nonempty sequence of image paths."""
+        paths = [os.fspath(name) for name in filenames]
+        if not paths:
+            raise ValueError("An inference batch needs at least one image")
+        output = self.detector(self.fetch(paths))
         return self.map_back(output) if self.task_type == "det" else output
 
+    def predict_image(self, filename):
+        return self.predict_batch([filename])
+
+    def image_key(self, filename):
+        if os.path.isdir(self.image_path):
+            return Path(filename).relative_to(self.image_path).as_posix()
+        return Path(filename).name
+
+    def classification_scores(self, output):
+        return output["scores"]
+
+    def export_class_id(self, label):
+        return int(label)
+
+    def prediction_records(self, filenames, output):
+        names = [self.image_key(path) for path in filenames]
+        if self.task_type == "cls":
+            scores = self.classification_scores(output)
+            indices = scores.topk(min(5, scores.size(1)), dim=1).indices.tolist()
+            return [
+                {"file_name": name, "topk_idx": row}
+                for name, row in zip(names, indices, strict=True)
+            ]
+        if self.task_type != "det":
+            raise ValueError("Prediction files support detection and classification")
+        offset = (
+            ALIGNED_FLAG.offset if self.class_id_space == "foreground_1based" else 0
+        )
+        records = []
+        for name, item in zip(names, output, strict=True):
+            detections = [
+                {
+                    "bbox": [
+                        float(x),
+                        float(y),
+                        float(x2 - x + offset),
+                        float(y2 - y + offset),
+                    ],
+                    "score": float(score),
+                    "class_id": self.export_class_id(label),
+                }
+                for x, y, x2, y2, score, label in item["dt_bboxes"]
+            ]
+            records.append(
+                {
+                    "file_name": name,
+                    "class_id_space": self.class_id_space,
+                    "detections": detections,
+                }
+            )
+        return records
+
     def predict(self):
-        """Render predictions for the file or directory selected by the CLI."""
+        """Predict from images, optionally writing JSONL or visualizations."""
         if not self.image_path or not os.path.exists(self.image_path):
             raise ValueError(f"Invalid image path: {self.image_path}")
-        os.makedirs(self.vis_dir, exist_ok=True)
-        if self.task_type == "det" and self.visualizer is None:
+        if self.batch_size < 1:
+            raise ValueError("--batch-size must be positive")
+        files = (
+            list(self.iterate_image(self.image_path))
+            if os.path.isdir(self.image_path)
+            else [self.image_path]
+        )
+        if not files:
+            raise ValueError(f"No images in {self.image_path}")
+        if self.output_path and Path(self.output_path).exists():
+            target_path = Path(self.output_path).resolve()
+            if any(target_path == Path(f).resolve() for f in files):
+                raise ValueError("Prediction output would overwrite an input image")
+        if self.vis_dir:
+            os.makedirs(self.vis_dir, exist_ok=True)
+        if self.vis_dir and self.task_type == "det" and self.visualizer is None:
             options = {**self.vis_cfg.get("kwargs", {}), "vis_dir": self.vis_dir}
             self.visualizer = VISUALIZER_REGISTRY.build(
                 {**self.vis_cfg, "kwargs": options}
             )
-        if os.path.isdir(self.image_path):
-            list_imgs = self.iterate_image(self.image_path)
-        else:
-            list_imgs = [self.image_path]
-        for img_idx, filename in enumerate(list_imgs):
-            logger.info("predicting {}:{}".format(img_idx, filename))
-            output = self.predict_image(filename)
-            if self.task_type == "det":
-                self.vis(output)
-            elif self.task_type == "cls":
-                self.vis_cls(output)
-            elif self.task_type == "seg":
-                self.vis_seg(output)
-            else:
-                raise ValueError(f"Unsupported inference task: {self.task_type}")
+        target = (
+            prediction_file(self.output_path)
+            if self.output_path and env.is_master()
+            else nullcontext()
+        )
+        rank, world = env.rank, env.world_size
+        with target as stream:
+            for start in range(0, len(files), self.batch_size * world):
+                first = start + rank * self.batch_size
+                batch = files[first : first + self.batch_size]
+                records = []
+                if batch:
+                    output = self.predict_batch(batch)
+                    if self.output_path:
+                        records = self.prediction_records(batch, output)
+                    if self.vis_dir:
+                        {"det": self.vis, "cls": self.vis_cls, "seg": self.vis_seg}[
+                            self.task_type
+                        ](output)
+                if self.output_path:
+                    for group in gather_pk(records):
+                        for record in group:
+                            stream.write(json.dumps(record, allow_nan=False) + "\n")
+
+    def visual_path(self, filename):
+        path = Path(self.vis_dir) / self.image_key(filename)
+        if path.resolve() == Path(filename).resolve():
+            raise ValueError(
+                "Choose a visualization directory separate from the input images"
+            )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return path
 
     def vis(self, outputs):
         for img_idx, output in enumerate(outputs):
             img = output["image"]
             if self.color_mode != "RGB":
-                cvt_color_vis = getattr(cv2, "COLOR_{}2RGB".format(self.color_mode))
+                cvt_color_vis = getattr(cv2, f"COLOR_{self.color_mode}2RGB")
                 img = cv2.cvtColor(img, cvt_color_vis)
             boxes = output["dt_bboxes"]
-            filename = os.path.basename(output["image_info"][-1])
+            path = self.visual_path(output["image_info"][-1])
+            self.visualizer.vis_dir = str(path.parent)
+            filename = path.name
             if self.vis_type == "plt":
                 filename = filename.rsplit(".", 1)[0]
-            logger.info("visualizing {}".format(filename))
+            logger.info(f"visualizing {filename}")
 
             classes = boxes[:, -1].astype(np.int32)
             boxes = boxes[:, :-1]
@@ -292,20 +397,18 @@ class BaseInference(object):
         for b_ix in range(batch_size):
             img = origin_images[b_ix]
             pred = str(preds[b_ix])
-            filename = os.path.basename(image_info[b_ix][-1])
+            filename = self.visual_path(image_info[b_ix][-1])
             draw = ImageDraw.Draw(img)
             draw.text((100, 100), pred, (255, 255, 255))
-            logger.info("visualizing {}".format(filename))
-            output_name = os.path.basename(filename)
-            output_name = os.path.join(self.vis_dir, "{}".format(output_name))
-            img.save(output_name)
+            logger.info(f"visualizing {filename}")
+            img.save(filename)
 
     def vis_seg(self, outputs):
         image_info = outputs["image_info"]
         batch_size = len(image_info)
         blob_preds = outputs["blob_pred"]
         for b_ix in range(batch_size):
-            filename = os.path.basename(image_info[b_ix][-1])
+            filename = self.visual_path(image_info[b_ix][-1])
             preds = blob_preds[b_ix]
             pred = preds.reshape(1, preds.shape[0], preds.shape[1], preds.shape[2])
             pred = pred.max(1)[1]
@@ -314,7 +417,5 @@ class BaseInference(object):
             pred = cv2.applyColorMap(cv2.convertScaleAbs(pred), cv2.COLORMAP_JET)
             img = Image.fromarray(np.uint8(pred))
             img = img.convert("RGB")
-            logger.info("visualizing {}".format(filename))
-            output_name = os.path.basename(filename)
-            output_name = os.path.join(self.vis_dir, "{}".format(output_name))
-            img.save(output_name)
+            logger.info(f"visualizing {filename}")
+            img.save(filename)

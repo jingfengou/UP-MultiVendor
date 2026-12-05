@@ -29,6 +29,7 @@ jobs:
           python -m up --help
           python -m up train --help
           python -m up inference --help
+          python -m up eval --help
           python -m up to_onnx --help
           python tools/prepare_training_init.py --help
           python tools/package_yolo26.py --help

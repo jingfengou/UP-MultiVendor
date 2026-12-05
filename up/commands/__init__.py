@@ -1,4 +1,4 @@
-# 瘦身版只公开训练/验证和独立推理，避免导入已移除任务的命令依赖。
+from .eval import Eval  # noqa
 from .train import Train  # noqa
 from .inference import Inference  # noqa
 from .to_onnx import ToOnnx  # noqa

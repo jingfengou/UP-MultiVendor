@@ -1,6 +1,6 @@
 # 主实验复现指南
 
-| 模型（官方源码） · `TASK`（训练 YAML） | 数据集 / 指标 | 卡数 × 每卡 batch · 训练配置 | 官方精度 | 改版 UP · NVIDIA | 改版 UP · C500 | 作者源码复跑 |
+| 模型（官方源码） · 训练 YAML | 数据集 / 指标 | 卡数 × 每卡 batch · 训练配置 | 官方精度 | 改版 UP · NVIDIA | 改版 UP · C500 | 作者源码复跑 |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | [FAIR ResNet50](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73) · [`resnet50`](../../configs/benchmarks/reference_aligned/resnet50_fair_native.yaml) | ImageNet-1K / 单中心裁剪 Top-1 | 4×64 · 90 轮，FP32，Nesterov SGD，LR 0.1 | 75.5% | 75.448%（A800） | 75.432%（−0.021%） | 75.746% |
 | [YOLOX-S](https://github.com/Megvii-BaseDetection/YOLOX/tree/419778480ab6ec0590e5d3831b3afb3b46ab2aa3) · [`yolox-s`](../../configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml) | COCO 2017 / AP50:95 | 4×16 · 300 轮，AMP，Nesterov SGD，目标 LR 0.01 | 40.5 AP | 39.336 AP（A800） | 39.406 AP（+0.177%） | 40.630 AP |
@@ -78,80 +78,195 @@ docker run --rm -it --device=/dev/dri --device=/dev/mxcd --group-add video --shm
 
 **其他已接入的显卡**：用厂商镜像和设备参数启动四卡容器，挂载 `-v "$PWD:/work"`，设置 `-w /work/UP-MultiVendor`，用 `-e PLATFORM=平台注册名` 选择后端。[新显卡接入指南](ADDING_VENDOR.md)
 
-## 2. 安装并激活环境
+## 2. 安装 UP，选择训练 YAML
+
+在仓库根目录执行。NVIDIA 使用对应 CUDA 版本的 Torch，C500 使用镜像自带的 Torch。
 
 ```bash
-set -euo pipefail
-export TASK=yolox-s  # 换任务时填写表中 TASK
-export UP_BENCH_ROOT=/work/up-bench
-VENV="/work/venvs/$PLATFORM-$TASK"
-
-# 上述 Ubuntu 24.04 镜像使用以下系统包
-apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y \
-  git curl unzip util-linux build-essential libgl1 libglib2.0-0t64 python3.12-dev python3.12-venv ca-certificates
+apt-get update && apt-get install -y git curl unzip build-essential libgl1 libglib2.0-0t64 python3.12-dev python3.12-venv ca-certificates
+UP_ROOT="$PWD"
+BENCH="$UP_ROOT/../up-bench"
+mkdir -p "$BENCH"/{data,src,weights,runs}
+VENV="$UP_ROOT/.venv-$PLATFORM"
 ```
 
-| 显卡 | 创建环境 |
+| 平台 | 创建并激活环境 |
 | --- | --- |
-| NVIDIA A800 / A100 | `/usr/bin/python3.12 -m venv "$VENV"` |
-| 沐曦 C500 | `/opt/conda/bin/python3 -m venv --system-site-packages "$VENV"` |
-| 其他已接入平台 | `python3 -m venv --system-site-packages "$VENV"`（使用已安装厂商 Torch、TorchVision 和适配插件的 Python） |
+| NVIDIA | `python3.12 -m venv "$VENV" && source "$VENV/bin/activate"`，然后执行 `python -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cu126` |
+| C500 | `/opt/conda/bin/python3 -m venv --system-site-packages "$VENV" && source "$VENV/bin/activate"` |
+| 其他平台 | 激活装有厂商 Torch、TorchVision 和适配插件的环境。 |
 
 ```bash
-source "$VENV/bin/activate"
-bash scripts/main_experiment.sh install "$TASK"
+python -m pip install -r requirements/runtime.txt 'numpy==1.26.4' packaging ninja wheel 'setuptools<81'
+python -m pip install --no-build-isolation --no-deps -e .
+# NVIDIA 和 C500 编译仓库自带的算子
+if [[ $PLATFORM == nvidia || $PLATFORM == metax_cuda ]]; then
+  UP_BUILD_PLATFORM="$PLATFORM" MAX_JOBS=2 python setup.py build_ext --inplace
+fi
+
+CONFIG="$UP_ROOT/configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml"  # 换成页首表中所选 YAML
+RUN=$(mktemp -d "$BENCH/runs/$(basename "$CONFIG" .yaml).XXXXXX")
+cd "$RUN"
+export UP_FAIR_OUTPUT_ROOT="$RUN/outputs" DEFAULT_TASKS=cls:det
 ```
 
-`install` 按任务安装依赖。全部任务用 [runtime.txt](../../requirements/runtime.txt)，分类另用 [imagenet-data.txt](../../requirements/imagenet-data.txt)，YOLO26 另用 [yolo26.txt](../../requirements/yolo26.txt)。
+## 3. 按所选模型准备输入
 
-## 3. 准备数据，选择精度或效率任务
+### COCO 2017
+
+三个检测模型共用 COCO 图片。将 `COCO_ROOT` 设为包含 `train2017/`、`val2017/` 和 `annotations/` 的目录。[COCO 2017 官方下载页](https://cocodataset.org/#download)
 
 ```bash
-# ImageNet-1K 任务先用有数据集访问权限的账号执行 hf auth login
-bash scripts/main_experiment.sh prepare "$TASK"
+export COCO_ROOT="$BENCH/data/coco"
+ln -s "$COCO_ROOT" "$RUN/coco"  # YOLOX-S 的 YAML 使用相对路径 coco/
 ```
 
-按需运行对应实验。五项任务共用[启动脚本](../../scripts/main_experiment.sh)。
+### ImageNet-1K
+
+ResNet50 和 YOLO26s 分类读取 `train/<类别>/`、`val/<类别>/`。ResNet50 还会读取 `meta/train.txt` 和 `meta/val.txt`。[ImageNet-1K 下载页](https://huggingface.co/datasets/ILSVRC/imagenet-1k)
 
 ```bash
-bash scripts/main_experiment.sh run "$TASK" accuracy    # 完整训练并评测最佳权重
-bash scripts/main_experiment.sh run "$TASK" efficiency  # 四卡前十轮计时
+export IMAGENET_ROOT="$BENCH/data/imagenet" UP_IMAGENET_ROOT="$BENCH/data/imagenet"
 ```
 
-`prepare` 准备数据、权重、标签和计时工具。宿主机 `up-reproduction/up-bench/data/` 下，分类用 `imagenet/{train,val}/`，检测用 `coco/{images,annotations}/`。
-
-两种模式共用页首 `TASK` 对应的训练 YAML。`efficiency` 叠加[四卡十轮计时配置](../../configs/benchmarks/efficiency.yaml)，沿用完整训练的学习率和增强计划。新平台计时需支持设备内核 profiler 事件。
-
-### 复用源码包
-
-在能访问 GitHub 的 Linux 机器上，从本仓的完整 `main` 克隆运行。选择需要的任务，`prepare-sources` 只下载该任务的固定版本源码及验证工具。
+首次下载时，使用有 ImageNet-1K 访问权限的 Hugging Face 账号。
 
 ```bash
-UP_BENCH_ROOT="$PWD/up-bench" bash scripts/main_experiment.sh prepare-sources yolo26-cls
-git bundle create up-main.bundle refs/heads/main
-tar czf up-sources.tar.gz -C up-bench downloads/sources
+python -m pip install -r "$UP_ROOT/requirements/imagenet-data.txt"
+hf auth login
+hf download ILSVRC/imagenet-1k --repo-type dataset --revision 49e2ee26f3810fb5a7536bbf732a7b07389a47b5 \
+  --include 'data/train-*.parquet' 'data/validation-*.parquet' --local-dir "$BENCH/downloads/ilsvrc"
+python "$UP_ROOT/scripts/prepare_imagenet.py" "$BENCH/downloads/ilsvrc/data" "$IMAGENET_ROOT"
 ```
 
-将两个文件复制到训练机的 `up-work` 目录，执行下列命令，再按首页安装和运行。脚本在解包前校验每份源码的 SHA-256。数据、权重和 Python 依赖仍按各任务准备。
+### DETR 和 YOLO26 的模型源码
+
+训练和推理都要指定所选模型的源码目录。按一行设置 `REPO`、`REV` 和 `SRC`。
+
+| 模型 | Shell 变量 |
+| --- | --- |
+| DETR R50 | `REPO=facebookresearch/detr REV=29901c51d7fe8712168b8d0d64351170bc0f83e0` · `export DETR_SOURCE="$BENCH/src/detr"; SRC="$DETR_SOURCE"` |
+| YOLO26s 检测 | `REPO=ultralytics/ultralytics REV=557e95b99c24c5b0d4eb5973d5d54a20a799566a` · `export YOLO26_DETECT_SOURCE="$BENCH/src/yolo26-det"; SRC="$YOLO26_DETECT_SOURCE"` |
+| YOLO26s 分类 | `REPO=ultralytics/ultralytics REV=f2d3aed634a5b0e4828024718d4a61ab2f83fb19` · `export YOLO26_CLASSIFY_SOURCE="$BENCH/src/yolo26-cls"; SRC="$YOLO26_CLASSIFY_SOURCE"` |
+
+首次获取源码时执行以下命令。离线训练机可直接复制同一提交的源码树到 `SRC`。UP 在构建模型时按训练 YAML 校验源码内容。
 
 ```bash
-git clone -b main up-main.bundle UP-MultiVendor
-mkdir -p up-bench && tar xzf up-sources.tar.gz -C up-bench
+git init -q "$SRC"
+git -C "$SRC" fetch --depth 1 "https://github.com/$REPO.git" "$REV" &&
+  git -C "$SRC" checkout --detach FETCH_HEAD
 ```
 
-已有固定提交的干净 Git 工作树也可直接使用。在 `prepare`、训练和推理前导出相同的 `DETR_SOURCE`、`YOLO26_DETECT_SOURCE` 或 `YOLO26_CLASSIFY_SOURCE`。
-
-## 4. 查看结果
-
-在终端打印的 `Run directory` 下查看结果。
-
-**效率**　`efficiency.json` 中，`mean_card_s` 对应表 1，`raw_card_s_by_epoch` 为每轮卡秒，`per_rank_s` 为逐轮逐卡秒数。`efficiency-*/gpu-timing/` 保存原始计时，`experiment.yaml`、`efficiency-*/recipe.yaml` 和 `environment.txt` 保存配置与环境。
-
-**精度**　脚本用同一份 YAML [训练](../../scripts/train.sh)并[评测](../../scripts/evaluate.sh)最佳权重。已有 checkpoint 可单独复测，将 `CHECKPOINT` 换为实际文件路径。
+**DETR R50** 训练使用 TorchVision 的 ImageNet-1K V1 骨干初始化。首次运行前可将权重写入 Torch 缓存。
 
 ```bash
-CHECKPOINT=/path/to/outputs/checkpoints/ckpt_best.pth
-bash scripts/main_experiment.sh evaluate "$TASK" "$CHECKPOINT"
+export TORCH_HOME="$BENCH/torch"
+python -c 'from torchvision.models import ResNet50_Weights as W; W.IMAGENET1K_V1.get_state_dict(progress=True, check_hash=True)'
+```
+
+**两项 YOLO26** 安装所选版本的 Ultralytics。训练时，其 AMP 检查从当前目录读取 `yolo11n.pt`。YOLO26s 分类还需设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8` 并导出该变量。
+
+```bash
+python -c 'from importlib.metadata import version; print("torch=="+version("torch")); print("torchvision=="+version("torchvision"))' > "$VIRTUAL_ENV/vendor-torch.txt"
+python -m pip install -c "$VIRTUAL_ENV/vendor-torch.txt" -r "$UP_ROOT/requirements/runtime.txt" -r "$UP_ROOT/requirements/yolo26.txt" -e "$SRC"
+export YOLO_AUTOINSTALL=false YOLO_CONFIG_DIR="$RUN/yolo-settings"
+curl -fL --retry 3 https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt -o "$RUN/yolo11n.pt"
+```
+
+**YOLO26s 检测** 还需 YOLO 格式的标签、标注列表、数据 YAML 和 Objects365v1 初始权重。在可写的 COCO 数据目录准备这些文件。已有这些文件时，直接导出 `COCO_YOLO_YAML` 和 `OBJECTS365_WEIGHTS` 指向实际路径。
+
+```bash
+export COCO_YOLO_YAML="$COCO_ROOT/coco.yaml" OBJECTS365_WEIGHTS="$BENCH/weights/yolo26s-objv1-150.pt"
+mkdir -p "$COCO_ROOT/images" "$BENCH/downloads"
+for split in train2017 val2017; do
+  [[ -d "$COCO_ROOT/images/$split" ]] || ln -s "../$split" "$COCO_ROOT/images/$split"
+done
+curl -fL --retry 3 https://github.com/ultralytics/assets/releases/download/v0.0.0/coco2017labels-segments.zip -o "$BENCH/downloads/labels.zip"
+unzip -nq "$BENCH/downloads/labels.zip" 'coco/labels/*' coco/train2017.txt coco/val2017.txt -d "$BENCH/downloads"
+cp -rn "$BENCH/downloads/coco/"{labels,train2017.txt,val2017.txt} "$COCO_ROOT/"
+python - <<'PY'
+import os
+from pathlib import Path
+import yaml
+src = Path(os.environ["YOLO26_DETECT_SOURCE"]) / "ultralytics/cfg/datasets/coco.yaml"
+data = yaml.safe_load(src.read_text())
+data["path"] = str(Path(os.environ["COCO_ROOT"]).resolve())
+data.pop("download", None)
+Path(os.environ["COCO_YOLO_YAML"]).write_text(yaml.safe_dump(data, sort_keys=False))
+PY
+curl -fL --retry 3 https://github.com/ultralytics/assets/releases/download/v8.4.0/yolo26s-objv1-150.pt -o "$OBJECTS365_WEIGHTS"
+echo "9d879c1bf2f79703d0b6175220fb113c6d8b700d61d30fcf4e37a664911933f0  $OBJECTS365_WEIGHTS" | sha256sum -c -
+```
+
+## 4. 训练、推理与评分
+
+五项主实验都用四卡训练。每卡 batch、轮数、优化器和学习率由所选 YAML 决定。
+
+```bash
+cd "$RUN"
+set -o pipefail
+python -m up train --config "$CONFIG" --ng 4 --launch pytorch \
+  --opts runtime.platform "$PLATFORM" saver.save_dir "$RUN/outputs/checkpoints" \
+  saver.results_dir "$RUN/outputs/results" 2>&1 | tee train.log
+```
+
+单图推理使用同一份 YAML 的 `inference` 段。将 `IMAGE` 换成实际图片，`CHECKPOINT` 也可直接指向该模型已有的 UP 权重。
+
+```bash
+CHECKPOINT="$RUN/outputs/checkpoints/ckpt_best.pth"
+IMAGE=/path/to/image.jpg
+python -m up inference --config "$CONFIG" --ng 1 --launch pytorch \
+  --ckpt "$CHECKPOINT" --img_path "$IMAGE" --vis_dir "$RUN/predictions" --opts runtime.platform "$PLATFORM"
+```
+
+批量推理时，按任务选择一组图片目录、标注和评测器。YOLO26s 检测使用置信度阈值 0.001 导出用于评分的候选框。
+
+```bash
+# 目标检测 / COCO 2017
+IMAGES="$COCO_ROOT/val2017"; ANNOTATIONS="$COCO_ROOT/annotations/instances_val2017.json"; EVALUATOR=coco
+# 图像分类 / ImageNet-1K
+# IMAGES="$IMAGENET_ROOT/val"; ANNOTATIONS="$IMAGENET_ROOT/meta/val.txt"; EVALUATOR=imagenet
+opts=(runtime.platform "$PLATFORM")
+if [[ $(basename "$CONFIG") == yolo26s_detect.yaml ]]; then opts+=(dataset.recipe.conf 0.001); fi
+python -m up inference --config "$CONFIG" --ckpt "$CHECKPOINT" --img_path "$IMAGES" \
+  --batch-size 8 --output "$RUN/predictions/val.jsonl" --opts "${opts[@]}"
+python -m up eval "$EVALUATOR" --predictions "$RUN/predictions/val.jsonl" --annotations "$ANNOTATIONS"
+```
+
+### 效率计时与离线 COCO AP
+
+计时沿用完整训练的学习率和增强计划，只运行前十轮。将 `VERIFY` 指向[计时工具的固定版本](https://github.com/jingfengou/up-model-verify/tree/b056c2a01f0a9a0be87eb46b01dac16a5f6c9e2c)。在新实验目录完成第 2、3 节后，按[四卡十轮配置](../../configs/benchmarks/efficiency.yaml)运行。
+
+```bash
+VERIFY="$BENCH/src/up-model-verify"
+git init -q "$VERIFY"
+git -C "$VERIFY" fetch --depth 1 https://github.com/jingfengou/up-model-verify.git b056c2a01f0a9a0be87eb46b01dac16a5f6c9e2c &&
+  git -C "$VERIFY" checkout --detach FETCH_HEAD
+
+(
+  set -e
+  export PYTHONPATH="$VERIFY/verification${PYTHONPATH:+:$PYTHONPATH}"
+  export PLUGINPATH="${PLUGINPATH:+$PLUGINPATH:}experiment_hooks"
+  python -m up train --config "$CONFIG" --ng 4 --launch pytorch \
+    --opts runtime.platform "$PLATFORM" trainer.run_epochs 10 hooks.verify_kernel_time-type verify_kernel_time
+  python - <<'PY'
+import json
+from pathlib import Path
+from summarize_fair_epochs import timing_summary
+traces = Path("gpu-timing")
+steps = json.loads((traces / "epoch-01-r0.json").read_text())["steps"]
+Path("efficiency.json").write_text(json.dumps(timing_summary(traces, steps, 10, 4), indent=2))
+PY
+)
+```
+
+`efficiency.json` 中的 `mean_card_s` 对应表 1，`raw_card_s_by_epoch` 和 `per_rank_s` 分别记录逐轮及逐卡用时。
+
+YOLO26s 检测的 NVIDIA 主表取自原实验归档的 `predictions.json`。在该实验的目录中，用当时的评分工具复核该项结果。
+
+```bash
+python "$VERIFY/verification/score_coco.py" --annotations "$COCO_ROOT/annotations/instances_val2017.json" \
+  --predictions "$RUN/eval/results/predictions.json" | tee offline-ap.log
 ```
 
 | 任务 | 文件 | 与主表对照的指标 |

@@ -13,6 +13,8 @@ from .source_helper import load_source
 
 @INFERENCER_REGISTRY.register("official_yolo26")
 class YOLO26Inference(BaseInference):
+    class_id_space = "coco_category_id"
+
     def build_data(self):
         source = self.config["official"]
         load_source(source["source"], source["package_sha256"])
@@ -22,23 +24,35 @@ class YOLO26Inference(BaseInference):
         self.recipe = self.config["dataset"]["recipe"]
         self.image_size = self.recipe["imgsz"]
         self.task = self.recipe["task"]
-        self.transform = (
-            classify_transforms(self.image_size)
-            if self.task == "classify"
-            else LetterBox((self.image_size, self.image_size), auto=True, stride=32)
-        )
+        if self.task == "classify":
+            self.transform = classify_transforms(self.image_size)
+        else:
+            from ultralytics.data.converter import coco80_to_coco91_class
+
+            self.category_ids = coco80_to_coco91_class()
+            self.transform = LetterBox(
+                (self.image_size, self.image_size), auto=True, stride=32
+            )
+            self.square_transform = LetterBox(
+                (self.image_size, self.image_size), auto=False, stride=32
+            )
+
+    def export_class_id(self, label):
+        return self.category_ids[int(label)]
 
     def fetch(self, filenames):
-        tensors, originals = [], []
-        for filename in filenames:
-            image = Image.open(filename).convert("RGB")
-            originals.append(image)
+        tensors = []
+        originals = [Image.open(filename).convert("RGB") for filename in filenames]
+        transform = self.transform
+        if self.task == "detect" and len({image.size for image in originals}) > 1:
+            transform = self.square_transform
+        for image in originals:
             if self.task == "classify":
                 tensor = self.transform(image)
             else:
                 # Official preprocessing starts with BGR and flips before transfer.
                 bgr = np.asarray(image)[:, :, ::-1]
-                transformed = self.transform(image=bgr)
+                transformed = transform(image=bgr)
                 tensor = torch.from_numpy(
                     np.ascontiguousarray(transformed[:, :, ::-1].transpose(2, 0, 1))
                 )
@@ -88,17 +102,17 @@ class YOLO26Inference(BaseInference):
             )
         return results
 
-    def vis_cls(self, output):
-        from pathlib import Path
+    def classification_scores(self, output):
+        scores = output["official_predictions"]
+        return scores[0] if isinstance(scores, tuple) else scores
 
+    def vis_cls(self, output):
         from PIL import ImageDraw
 
-        predictions = output["official_predictions"]
-        if isinstance(predictions, tuple):
-            predictions = predictions[0]
+        predictions = self.classification_scores(output)
         for image, filename, scores in zip(
             output["origin_image"], output["filenames"], predictions
         ):
             index = int(scores.argmax())
             ImageDraw.Draw(image).text((10, 10), str(index), fill=(255, 255, 255))
-            image.save(Path(self.vis_dir) / Path(filename).name)
+            image.save(self.visual_path(filename))

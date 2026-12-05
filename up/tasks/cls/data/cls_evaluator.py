@@ -5,6 +5,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
+from up.apis.evaluation import score_imagenet
 from up.data.image_reader import build_image_reader
 from up.data.metrics.base_evaluator import Evaluator, Metric
 from up.utils.general.log_helper import default_logger as logger
@@ -16,6 +17,8 @@ __all__ = ["ImageNetEvaluator"]
 
 @EVALUATOR_REGISTRY.register("imagenet")
 class ImageNetEvaluator(Evaluator):
+    score_predictions = staticmethod(score_imagenet)
+
     def __init__(
         self,
         topk=[1, 5],
@@ -344,6 +347,9 @@ class ImageNetEvaluator(Evaluator):
 
 @EVALUATOR_REGISTRY.register("imagenet_lt")
 class ImageNetLTEvaluator(ImageNetEvaluator):
+    # Long-tail scoring needs per-class training frequencies and full scores.
+    score_predictions = None
+
     def __init__(
         self,
         topk=[1, 5],

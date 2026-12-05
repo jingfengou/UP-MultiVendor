@@ -17,6 +17,9 @@ flowchart TD
     metric --> best["验证指标与最佳权重选择"]
     ckpt --> native["原生推理接口"]
     cfg -->|inference| native
+    native --> predictions["逐图预测 JSONL"]
+    predictions --> offline["eval 离线评分"]
+    labels["验证集标注"] --> offline
     ckpt --> package["模型打包工具"]
     package --> service["Predictor 图像推理"]
     service --> records["逐图 JSON 响应"]
@@ -36,11 +39,11 @@ flowchart TD
 
 ## 图像推理
 
-`scripts/inference.sh` 调用 `load_yaml(..., for_inference=True)`。主实验 YAML 的 `inference` 段复用模型和验证预处理，只展开这一段引用的环境变量。其他配方可继续使用原有的整份配置。
+`python -m up inference` 调用 `load_yaml(..., for_inference=True)`。主实验 YAML 的 `inference` 段复用模型和验证预处理，只展开这一段引用的环境变量。其他配方可继续使用原有的整份配置。
 
 | 输入 | 调用方式 | 返回 |
 | --- | --- | --- |
-| 任务 YAML、checkpoint、单张图片 | 由 `runtime.inferencer.type` 选取实现，调用 `predict_image(path)` | 检测返回逐图记录列表，`dt_bboxes` 每行为 `[x1, y1, x2, y2, score, class_id]`。分类返回模型输出字典，原生分类读取 `preds`，YOLO26 读取 `official_predictions`。CLI 的 `predict()` 另外负责渲染。[原生接口](../up/apis/inference.py) |
+| 任务 YAML、checkpoint、一张或一批图片 | `predict_image(path)`、`predict_batch(paths)` | 每批执行一次模型前向。检测返回逐图的 `dt_bboxes`（原图 xyxy、分数、类别），分类返回模型输出字典。CLI 的 `--output` 写预测，`--vis_dir` 写可视化。[推理接口](../up/apis/inference.py) |
 | 带 `up.json` 的 TorchScript 包、单张图片 | `Predictor(package, device).predict(path, confidence=...)` | 返回可序列化的字典。检测用 `detections`，分类用 `top5`。类别名称、预处理尺寸从模型包读取。置信度阈值只用于检测。[发布包接口](../tools/predict_image.py) |
 
 在仓库根目录运行，`PACKAGE` 指向发布包，`IMAGE` 指向输入图片。
@@ -65,12 +68,15 @@ python tools/predict_image.py "$PACKAGE" "$IMAGE" --device cpu
 | `restore_evaluation_dtype()` | 修改过模型精度的适配器在此恢复 dtype。该清理也在批次失败时执行。 |
 | `evaluate(res_file, results=None)` | 主进程产生 `Metric`。DETR 的比较键是 `bbox.AP`，YOLO26 使用官方 `fitness`。[DETR 实现](../up/tasks/det/plugins/detr/data/data_builder.py) · [YOLO26 实现](../up/tasks/det/plugins/yolo26/data/data_builder.py) |
 
-## 独立验证 checkpoint
+## 离线评分
 
-在与训练相同的平台环境中，选择任务与权重。脚本使用该任务的验证配方和四卡设置，运行目录中的 `eval.log` 记录汇总指标。
+`inference --output` 的 JSONL 每张图一行。目录输入保留相对路径 `file_name`，没有检测框的图片也写一行。评分按文件名与标注配对，检查重复和遗漏。
 
-```bash
-bash scripts/main_experiment.sh evaluate "$TASK" "$CHECKPOINT"
-```
+`python -m up eval --help` 列出已加载的离线评测器。接入新数据集时，可复用格式和指标匹配的评测器。自定义指标在 `EVALUATOR_REGISTRY` 注册类，并实现静态方法 `score_predictions(predictions, annotations)`，返回指标字典。新任务如有不同的预测字段，在对应的推理器中实现 `prediction_records(filenames, output)`。
 
-YOLO26 检测在 NVIDIA 上还会用验证仓的 `score_coco.py` 对保存的 `predictions.json` 计算 COCO AP。[主实验配方与指标](platform/MAIN_EXPERIMENTS.md)
+| 评分 API | 预测字段 | 标注与指标 |
+| --- | --- | --- |
+| `score_coco(predictions, annotations)` | `detections` 含原图像素 `bbox=[x,y,w,h]`、`score`、`class_id`。`class_id_space` 标明 COCO 类别 ID 或 UP 从 1 开始的前景索引。 | COCO instances JSON，返回 `bbox.AP` 等指标（0–1）。 |
+| `score_imagenet(predictions, annotations)` | `topk_idx` 是按分数降序排列的五个类别索引。 | `val.txt` 每行包含相对路径和类别索引，返回 `top1`、`top5`（百分比）。 |
+
+[评分实现](../up/apis/evaluation.py) · [命令示例](platform/MAIN_EXPERIMENTS.md#4-训练推理与评分)

@@ -202,6 +202,18 @@ if type(count) is not int or count < 1:
 print(count)
 PY
 )
+if [[ $action == evaluate ]]; then
+  metric=coco; images="$COCO_ROOT/val2017"; annotations="$COCO_ROOT/annotations/instances_val2017.json"
+  opts=(runtime.platform "$PLATFORM")
+  case "$task" in
+    resnet50|yolo26-cls) metric=imagenet; images="$IMAGENET_ROOT/val"; annotations="$IMAGENET_ROOT/meta/val.txt" ;;
+    yolo26-det) opts+=(dataset.recipe.conf 0.001) ;;
+  esac
+  python -m up inference --ng "$devices" --config "$cfg" --ckpt "$best" --img_path "$images" \
+    --batch-size 8 --output predictions.jsonl --opts "${opts[@]}"
+  python -m up eval "$metric" --predictions predictions.jsonl --annotations "$annotations" | tee eval.log
+  exit
+fi
 if [[ $action == run ]]; then
   bash "$up/scripts/train.sh" "$devices" "$cfg" --opts runtime.platform "$PLATFORM" \
     saver.save_dir "$run/outputs/checkpoints" saver.results_dir "$run/outputs/results" 2>&1 | tee train.log
@@ -209,7 +221,8 @@ if [[ $action == run ]]; then
   test -s "$best"
 fi
 export UP_FAIR_OUTPUT_ROOT="$run/eval"
-bash "$up/scripts/evaluate.sh" "$devices" "$cfg" --opts runtime.platform "$PLATFORM" \
+# Reproduce the training recipe's original checkpoint selection and validation metrics.
+python -m up train --evaluate --ng "$devices" --launch pytorch --config "$cfg" --opts runtime.platform "$PLATFORM" \
   saver.auto_resume false saver.resume_model "$best" \
   saver.save_dir "$run/eval/checkpoints" saver.results_dir "$run/eval/results" 2>&1 | tee eval.log
 if [[ $task == yolo26-det && $PLATFORM == nvidia ]]; then

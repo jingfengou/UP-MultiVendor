@@ -9,6 +9,7 @@ import os
 # from pycocotools.coco import COCO
 from pycocotools.cocoeval import COCOeval
 
+from up.apis.evaluation import score_coco
 from up.data.metrics.base_evaluator import Evaluator, Metric
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.petrel_helper import PetrelCOCO as COCO
@@ -24,6 +25,8 @@ __all__ = ["CocoEvaluator"]
 @EVALUATOR_REGISTRY.register("COCO")
 class CocoEvaluator(Evaluator):
     """Evaluator for coco"""
+
+    score_predictions = staticmethod(score_coco)
 
     def __init__(self, gt_file, iou_types=["bbox"], cmp_key=None):
         """
