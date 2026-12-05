@@ -55,7 +55,7 @@ NVIDIA 的 19.5 是 CUDA Core FP32 峰值，严格 FP32 矩阵乘也用这条路
 
 ```bash
 mkdir -p up-reproduction && cd up-reproduction
-git clone https://github.com/jingfengou/UP-MultiVendor.git
+git clone --branch feat/mlu590-adapter https://github.com/jingfengou/UP-MultiVendor.git
 ```
 
 **NVIDIA A800 / A100**（宿主机需支持 CUDA 12.6，并安装 NVIDIA Container Toolkit）
@@ -99,8 +99,8 @@ VENV="$UP_ROOT/.venv-$PLATFORM"
 ```bash
 python -m pip install -r requirements/runtime.txt 'numpy==1.26.4' packaging ninja wheel 'setuptools<81'
 python -m pip install --no-build-isolation --no-deps -e .
-# NVIDIA 和 C500 编译仓库自带的算子
-if [[ $PLATFORM == nvidia || $PLATFORM == metax_cuda ]]; then
+# NVIDIA、沐曦和寒武纪编译各自的专用算子
+if [[ $PLATFORM == nvidia || $PLATFORM == metax_cuda || $PLATFORM == cambricon_mlu ]]; then
   UP_BUILD_PLATFORM="$PLATFORM" MAX_JOBS=2 python setup.py build_ext --inplace
 fi
 

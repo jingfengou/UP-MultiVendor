@@ -56,8 +56,8 @@ python -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://down
 ```bash
 python -m pip install -r requirements/runtime.txt 'numpy==1.26.4' packaging ninja wheel 'setuptools<81'
 python -m pip install --no-build-isolation --no-deps -e .
-# NVIDIA 和沐曦编译仓库内的专用算子
-if [[ $PLATFORM == nvidia || $PLATFORM == metax_cuda ]]; then
+# NVIDIA、沐曦和寒武纪编译各自的专用算子
+if [[ $PLATFORM == nvidia || $PLATFORM == metax_cuda || $PLATFORM == cambricon_mlu ]]; then
   UP_BUILD_PLATFORM="$PLATFORM" MAX_JOBS=2 python setup.py build_ext --inplace
 fi
 ```
