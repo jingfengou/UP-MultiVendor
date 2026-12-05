@@ -7,6 +7,7 @@ from up.platform import torch_native
 from up.platform.native import NativeOps as NativeOpsContract
 
 from . import (
+    cpp_focal,
     cpp_ops,
     focal_ops,
     geometry_ops,
@@ -19,7 +20,7 @@ class NativeOps(NativeOpsContract):
 
     naive_nms = staticmethod(cpp_ops.naive_nms)
     overlap = staticmethod(cpp_ops.overlap)
-    sigmoid_focal = staticmethod(torch_native.sigmoid_focal)
+    sigmoid_focal = staticmethod(cpp_ops.sigmoid_focal)
 
     def capabilities(self):
         references = {
@@ -51,8 +52,8 @@ class NativeOps(NativeOpsContract):
     psroi_align = staticmethod(region_ops.psroi_align)
     psroi_pool = staticmethod(region_ops.psroi_pool)
     deform_conv = staticmethod(region_ops.deform_conv)
-    softmax_focal = staticmethod(focal_ops.softmax_focal)
-    cross_focal = staticmethod(focal_ops.cross_focal)
+    softmax_focal = staticmethod(cpp_focal.softmax_focal)
+    cross_focal = staticmethod(cpp_focal.cross_focal)
 
     bev_iou = staticmethod(geometry_ops.bev_iou)
     iou3d = staticmethod(geometry_ops.iou3d)

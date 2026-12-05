@@ -1,0 +1,234 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <math.h>
+#include <stdint.h>
+
+namespace {
+
+constexpr int kTasks = 32;
+
+template <typename T, typename Label, bool Backward>
+__mlu_global__ void focal_kernel(
+    const T* logits, const Label* labels, const float* normalizer, float host_weight,
+    const float* upstream, float* loss, T* gradient, int64_t size, int classes,
+    int64_t logit_row, int64_t logit_col, int64_t label_stride,
+    int64_t grad_row, int64_t grad_col, float gamma, float alpha, bool reduce) {
+  const float weight = normalizer ? normalizer[0] : host_weight;
+  const float denominator = weight < 1.0f ? 1.0f : weight;
+  const int64_t per_task = (size + taskDim - 1) / taskDim;
+  const int64_t end = (taskId + 1) * per_task < size ? (taskId + 1) * per_task : size;
+  float total = 0.0f;
+  for (int64_t i = taskId * per_task; i < end; ++i) {
+    const int64_t row = i / classes;
+    const int col = i % classes;
+    const Label label = labels[row * label_stride];
+    float value = 0.0f;
+    if (label >= 0) {
+      const bool positive = label == col + 1;
+      const float sign = positive ? 1.0f : -1.0f;
+      const float z = sign * static_cast<float>(logits[row * logit_row + col * logit_col]);
+      const float exp_neg_abs = expf(-fabsf(z));
+      const float reciprocal = 1.0f / (1.0f + exp_neg_abs);
+      const float pt = z >= 0 ? reciprocal : exp_neg_abs * reciprocal;
+      const float opposite = z >= 0 ? exp_neg_abs * reciprocal : reciprocal;
+      const float bce = log1pf(exp_neg_abs) + fmaxf(-z, 0.0f);
+      const float focal = gamma == 2.0f ? opposite * opposite : powf(opposite, gamma);
+      const float scaled = (positive ? alpha : 1.0f - alpha) * focal / denominator;
+      if constexpr (Backward) {
+        const float grad_output = reduce ? upstream[0] : upstream[row * grad_row + col * grad_col];
+        const float focal_derivative = gamma == 0.0f ? 0.0f : gamma * pt * bce;
+        value = -sign * scaled * (opposite + focal_derivative) * grad_output;
+      } else {
+        value = scaled * bce;
+      }
+    }
+    if constexpr (Backward) {
+      gradient[i] = static_cast<T>(value);
+    } else if (reduce) {
+      total += value;
+    } else {
+      loss[i] = value;
+    }
+  }
+  if constexpr (!Backward) {
+    if (reduce) {
+      loss[taskId] = total;
+    }
+  }
+}
+
+constexpr int kFocalTile = 1024;
+
+template <typename T, typename Label, bool Backward>
+__mlu_global__ void focal_dense_gamma_two(
+    const T* logits, const Label* labels, const float* normalizer, float host_weight,
+    const float* upstream, float* loss, T* gradient, int64_t size, int classes,
+    int64_t label_stride, float alpha, bool reduce) {
+  __nram__ T raw[kFocalTile];
+  __nram__ float z[kFocalTile], sign[kFocalTile], weight[kFocalTile];
+  __nram__ float bce[kFocalTile], q[kFocalTile], temporary[kFocalTile], zero[kFocalTile];
+  __nram__ float mask[kFocalTile];
+  const float w = normalizer ? normalizer[0] : host_weight;
+  const float denominator = w < 1.0f ? 1.0f : w;
+  const float positive_weight = alpha / denominator;
+  const float negative_weight = (1.0f - alpha) / denominator;
+  float total = 0.0f;
+  __bang_write_value(zero, kFocalTile, 0.0f);
+
+  for (int64_t start = static_cast<int64_t>(taskId) * kFocalTile;
+       start < size; start += static_cast<int64_t>(taskDim) * kFocalTile) {
+    const int count = size - start < kFocalTile ? size - start : kFocalTile;
+    const int length = (count + 63) / 64 * 64;
+    if constexpr (sizeof(T) == sizeof(float)) {
+      __memcpy(z, logits + start, count * sizeof(float), GDRAM2NRAM);
+    } else {
+      __memcpy(raw, logits + start, count * sizeof(T), GDRAM2NRAM);
+      __bang_half2float(z, reinterpret_cast<half*>(raw), length);
+    }
+    int col = start % classes;
+    int64_t row = start / classes;
+    for (int i = 0; i < count;) {
+      const Label label = labels[row * label_stride];
+      const int remaining = classes - col < count - i ? classes - col : count - i;
+      const int end = i + remaining;
+      const int positive = label > col && label <= col + remaining ? i + label - col - 1 : -1;
+      const float negative = label < 0 ? 0.0f : negative_weight;
+      for (; i < end; ++i) {
+        sign[i] = i == positive ? 1.0f : -1.0f;
+        weight[i] = i == positive ? positive_weight : negative;
+      }
+      col = 0;
+      ++row;
+    }
+    for (int i = count; i < length; ++i) {
+      z[i] = 0.0f;
+      sign[i] = -1.0f;
+      weight[i] = 0.0f;
+    }
+
+    __bang_mul(z, z, sign, length);
+    __bang_abs(temporary, z, length);
+    __bang_mul_scalar(temporary, temporary, -1.4426950409f, length);
+    __bang_pow2(q, temporary, length);
+    __bang_add_scalar(temporary, q, 1.0f, length);
+    __bang_log2(bce, temporary, length);
+    __bang_mul_scalar(bce, bce, 0.6931471806f, length);
+
+    __bang_recip(temporary, temporary, length);
+    __bang_mul(q, q, temporary, length);
+    __bang_sub(temporary, temporary, q, length);
+    __bang_lt(mask, z, zero, length);
+    __bang_mul(temporary, temporary, mask, length);
+    __bang_add(q, q, temporary, length);
+
+    __bang_mul_scalar(z, z, -1.0f, length);
+    __bang_maximum(temporary, z, zero, length);
+    __bang_add(bce, bce, temporary, length);
+
+    if constexpr (Backward) {
+      __bang_mul_scalar(temporary, q, -1.0f, length);
+      __bang_add_scalar(temporary, temporary, 1.0f, length);
+      __bang_mul(bce, bce, temporary, length);
+      __bang_mul_scalar(bce, bce, 2.0f, length);
+      __bang_add(bce, bce, q, length);
+      __bang_mul(weight, weight, sign, length);
+      __bang_mul_scalar(weight, weight, -1.0f, length);
+    }
+
+    __bang_mul(q, q, q, length);
+    __bang_mul(bce, bce, q, length);
+    __bang_mul(bce, bce, weight, length);
+    if constexpr (Backward) {
+      if (reduce) {
+        __bang_mul_scalar(bce, bce, upstream[0], length);
+      } else {
+        __memcpy(temporary, upstream + start, count * sizeof(float), GDRAM2NRAM);
+        __bang_mul(bce, bce, temporary, length);
+      }
+      if constexpr (sizeof(T) == sizeof(float)) {
+        __memcpy(gradient + start, bce, count * sizeof(T), NRAM2GDRAM);
+      } else {
+        __bang_float2half_rn(reinterpret_cast<half*>(raw), bce, length);
+        __memcpy(gradient + start, raw, count * sizeof(T), NRAM2GDRAM);
+      }
+    } else if (reduce) {
+      total += __bang_sum(bce, length);
+    } else {
+      __memcpy(loss + start, bce, count * sizeof(float), NRAM2GDRAM);
+    }
+  }
+  if constexpr (!Backward) {
+    if (reduce) {
+      loss[taskId] = total;
+    }
+  }
+}
+
+__mlu_global__ void sum_partials(const float* partial, float* output) {
+  __nram__ float values[kTasks];
+  __memcpy(values, partial, sizeof(values), GDRAM2NRAM);
+  float sum = 0.0f;
+  for (int i = 0; i < kTasks; ++i) {
+    sum += values[i];
+  }
+  output[0] = sum;
+}
+
+template <typename T, typename Label>
+void focal_dispatch(
+    const void* logits, const void* labels, const float* normalizer, float host_weight,
+    const float* upstream, float* partial, float* loss, void* gradient, int64_t size,
+    int classes, int64_t logit_row, int64_t logit_col, int64_t label_stride,
+    int64_t grad_row, int64_t grad_col, float gamma, float alpha, bool reduce,
+    cnrtQueue_t queue) {
+  const cnrtDim3_t parallel = {kTasks, 1, 1};
+  const auto* x = static_cast<const T*>(logits);
+  const auto* y = static_cast<const Label*>(labels);
+  const bool dense_gamma_two = gamma == 2.0f && size >= 512 &&
+      logit_row == classes && logit_col == 1;
+  if (upstream != nullptr) {
+    if (dense_gamma_two && (reduce || (grad_row == classes && grad_col == 1))) {
+      focal_dense_gamma_two<T, Label, true><<<parallel, cnrtFuncTypeBlock, queue>>>(
+          x, y, normalizer, host_weight, upstream, nullptr, static_cast<T*>(gradient),
+          size, classes, label_stride, alpha, reduce);
+    } else {
+      focal_kernel<T, Label, true><<<parallel, cnrtFuncTypeBlock, queue>>>(
+          x, y, normalizer, host_weight, upstream, nullptr, static_cast<T*>(gradient),
+          size, classes, logit_row, logit_col, label_stride, grad_row, grad_col,
+          gamma, alpha, reduce);
+    }
+    return;
+  }
+  if (dense_gamma_two) {
+    focal_dense_gamma_two<T, Label, false><<<parallel, cnrtFuncTypeBlock, queue>>>(
+        x, y, normalizer, host_weight, nullptr, reduce ? partial : loss, nullptr,
+        size, classes, label_stride, alpha, reduce);
+  } else {
+    focal_kernel<T, Label, false><<<parallel, cnrtFuncTypeBlock, queue>>>(
+        x, y, normalizer, host_weight, nullptr, reduce ? partial : loss, nullptr,
+        size, classes, logit_row, logit_col, label_stride, 0, 0, gamma, alpha, reduce);
+  }
+  if (reduce) {
+    const cnrtDim3_t serial = {1, 1, 1};
+    sum_partials<<<serial, cnrtFuncTypeBlock, queue>>>(partial, loss);
+  }
+}
+
+}  // namespace
+
+void launch_focal(
+    const void* logits, const void* labels, bool half_logits, bool long_labels,
+    const float* normalizer, float host_weight, const float* upstream,
+    float* partial, float* loss, void* gradient, int64_t size, int classes,
+    int64_t logit_row, int64_t logit_col, int64_t label_stride, int64_t grad_row,
+    int64_t grad_col, float gamma, float alpha, bool reduce, cnrtQueue_t queue) {
+  auto dispatch = &focal_dispatch<float, int32_t>;
+  if (half_logits) {
+    dispatch = long_labels ? &focal_dispatch<half, int64_t> : &focal_dispatch<half, int32_t>;
+  } else if (long_labels) {
+    dispatch = &focal_dispatch<float, int64_t>;
+  }
+  dispatch(logits, labels, normalizer, host_weight, upstream, partial, loss, gradient,
+           size, classes, logit_row, logit_col, label_stride, grad_row, grad_col,
+           gamma, alpha, reduce, queue);
+}

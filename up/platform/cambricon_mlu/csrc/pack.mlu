@@ -1,0 +1,48 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <stdint.h>
+
+namespace up::mlu {
+
+struct StridedShape {
+  int64_t size[5];
+  int64_t stride[5];
+  int rank;
+};
+
+template <typename Input, typename Output>
+__mlu_global__ void pack_kernel(const Input* input, Output* output, int64_t count,
+                                StridedShape shape) {
+  for (int64_t i = taskId; i < count; i += taskDim) {
+    int64_t offset = 0;
+    int64_t index = i;
+    for (int axis = shape.rank - 1; axis >= 0; --axis) {
+      offset += index % shape.size[axis] * shape.stride[axis];
+      index /= shape.size[axis];
+    }
+    output[i] = static_cast<Output>(input[offset]);
+  }
+}
+
+void launch_pack(const void* source, void* destination, int64_t count, StridedShape shape,
+                 int bytes, bool cast_to_float, bool cast_to_half, cnrtQueue_t queue) {
+  const cnrtDim3_t launch = {32, 1, 1};
+  if (cast_to_float) {
+    pack_kernel<<<launch, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const half*>(source), static_cast<float*>(destination), count, shape);
+  } else if (cast_to_half) {
+    pack_kernel<<<launch, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const float*>(source), static_cast<half*>(destination), count, shape);
+  } else if (bytes == 8) {
+    pack_kernel<<<launch, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const uint64_t*>(source), static_cast<uint64_t*>(destination), count, shape);
+  } else if (bytes == 4) {
+    pack_kernel<<<launch, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const uint32_t*>(source), static_cast<uint32_t*>(destination), count, shape);
+  } else {
+    pack_kernel<<<launch, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const uint16_t*>(source), static_cast<uint16_t*>(destination), count, shape);
+  }
+}
+
+}  // namespace up::mlu

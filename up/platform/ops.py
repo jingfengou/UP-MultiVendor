@@ -16,9 +16,9 @@ def box_overlap(b1, b2, mode="IoU"):
 def sigmoid_focal_loss(
     preds, targets, weight_pos, gamma, alpha, num_classes, reduction
 ):
-    """Use C500's native forward/backward even through the compatibility entry."""
+    """Dispatch sigmoid focal loss and its training gradient together."""
     runtime = get_runtime()
-    if runtime.platform == "metax_cuda":
+    if runtime.platform in ("metax_cuda", "cambricon_mlu"):
         return runtime.native_ops.sigmoid_focal(
             preds, targets, weight_pos, gamma, alpha, num_classes, reduction
         )

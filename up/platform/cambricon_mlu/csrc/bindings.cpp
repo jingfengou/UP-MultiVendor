@@ -1,3 +1,5 @@
+#include "sdk.h"
+
 #include <ATen/ATen.h>
 #include <c10/core/DeviceGuard.h>
 #include <cnrt.h>
@@ -13,6 +15,13 @@ void launch_nms(
     const void* boxes, bool half_precision, uint32_t* masks, int64_t* output,
     int* count, int size, int64_t row_stride, int64_t column_stride,
     float threshold, int offset, cnrtQueue_t queue);
+
+void launch_focal(
+    const void* logits, const void* labels, bool half_logits, bool long_labels,
+    const float* normalizer, float host_weight, const float* upstream,
+    float* partial, float* loss, void* gradient, int64_t size, int classes,
+    int64_t logit_row, int64_t logit_col, int64_t label_stride, int64_t grad_row,
+    int64_t grad_col, float gamma, float alpha, bool reduce, cnrtQueue_t queue);
 
 namespace {
 
@@ -78,9 +87,65 @@ at::Tensor naive_nms(const at::Tensor& dets, float threshold, int offset) {
   return keep.narrow(0, 0, kept);
 }
 
+at::Tensor focal(
+    const at::Tensor& logits, const at::Tensor& labels, const at::Tensor& weight,
+    float gamma, float alpha, bool reduce, const std::optional<at::Tensor>& upstream) {
+  TORCH_CHECK(logits.device().type() == c10::DeviceType::PrivateUse1 &&
+                  logits.device() == labels.device(),
+              "native focal requires logits and labels on the same MLU");
+  TORCH_CHECK(logits.dim() == 2 && logits.size(1) > 0 && logits.size(1) <= INT32_MAX &&
+                  labels.dim() == 1 && labels.size(0) == logits.size(0),
+              "native focal requires logits [N,C] and labels [N]");
+  TORCH_CHECK(logits.scalar_type() == at::kFloat || logits.scalar_type() == at::kHalf,
+              "native focal supports float32 and float16 logits");
+  TORCH_CHECK(labels.scalar_type() == at::kInt || labels.scalar_type() == at::kLong,
+              "native focal requires int32 or int64 labels");
+  TORCH_CHECK(weight.numel() == 1 && weight.scalar_type() == at::kFloat &&
+                  (weight.device() == logits.device() || weight.device().is_cpu()),
+              "native focal requires a float32 scalar normalizer on CPU or MLU");
+  const bool backward = upstream.has_value();
+  const c10::DeviceGuard guard(logits.device());
+  auto output = backward ? at::empty(logits.sizes(), logits.options())
+                         : at::empty(reduce ? at::IntArrayRef({1}) : logits.sizes(),
+                                     logits.options().dtype(at::kFloat));
+  if (backward) {
+    TORCH_CHECK(upstream->device() == logits.device() && upstream->scalar_type() == at::kFloat &&
+                    (reduce ? upstream->sizes() == at::IntArrayRef({1})
+                            : upstream->sizes() == logits.sizes()),
+                "invalid native focal output gradient");
+  }
+  if (output.numel() == 0) {
+    return output;
+  }
+
+  at::Tensor partial;
+  if (!backward && reduce) {
+    partial = at::empty({32}, output.options());
+  }
+  const bool host_weight = weight.device().is_cpu();
+  const int64_t grad_row = backward && !reduce ? upstream->stride(0) : 0;
+  const int64_t grad_col = backward && !reduce ? upstream->stride(1) : 0;
+  launch_focal(
+      logits.const_data_ptr(), labels.const_data_ptr(), logits.scalar_type() == at::kHalf,
+      labels.scalar_type() == at::kLong, host_weight ? nullptr : weight.const_data_ptr<float>(),
+      host_weight ? *weight.const_data_ptr<float>() : 0.0f,
+      backward ? upstream->const_data_ptr<float>() : nullptr,
+      partial.defined() ? partial.mutable_data_ptr<float>() : nullptr,
+      backward ? nullptr : output.mutable_data_ptr<float>(),
+      backward ? output.mutable_data_ptr() : nullptr,
+      logits.numel(), logits.size(1), logits.stride(0), logits.stride(1),
+      labels.stride(0), grad_row, grad_col, gamma, alpha, reduce,
+      torch_mlu::getCurrentMLUStream(logits.get_device()).stream());
+  const auto status = cnrtGetLastError();
+  TORCH_CHECK(status == cnrtSuccess, "native focal launch failed, CNRT error ", status);
+  return output;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
+  up::mlu::bind_focal_extra(module);
   module.def("naive_nms", &naive_nms, pybind11::call_guard<pybind11::gil_scoped_release>());
+  module.def("focal", &focal, pybind11::call_guard<pybind11::gil_scoped_release>());
   module.def("overlap", &overlap, pybind11::call_guard<pybind11::gil_scoped_release>());
 }

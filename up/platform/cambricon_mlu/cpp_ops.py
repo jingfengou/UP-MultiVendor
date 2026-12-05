@@ -5,6 +5,8 @@ from importlib import import_module
 from os import getenv
 
 import torch
+from torch.autograd import Function
+from torch.autograd.function import once_differentiable
 
 from up.platform import torch_native
 
@@ -13,6 +15,9 @@ _VERIFIED = frozenset(
     {
         "overlap",
         "naive_nms",
+        "sigmoid_focal",
+        "softmax_focal",
+        "cross_focal",
     }
 )
 
@@ -33,6 +38,20 @@ def _mlu_fp32(first, *rest):
         and all(
             item.device == first.device and item.dtype == first.dtype for item in rest
         )
+    )
+
+
+def _focal_inputs(preds, targets, weight):
+    return (
+        _mlu_fp32(preds)
+        and targets.device == preds.device
+        and targets.dtype in (torch.int32, torch.int64)
+        and targets.shape == preds.shape[:1]
+        and preds.ndim == 2
+        and preds.shape[1] > 0
+        and weight.numel() == 1
+        and weight.dtype == torch.float32
+        and (weight.device == preds.device or weight.device.type == "cpu")
     )
 
 
@@ -73,3 +92,36 @@ def naive_nms(dets, thresh, *, offset):
     ):
         return torch_native.naive_nms(dets, thresh, offset=offset)
     return _extension().naive_nms(dets, thresh, offset)
+
+
+class _SigmoidFocal(Function):
+    @staticmethod
+    def forward(ctx, preds, targets, weight_pos, gamma, alpha, reduce):
+        ctx.save_for_backward(preds, targets, weight_pos)
+        ctx.parameters = gamma, alpha, reduce
+        return _extension().focal(
+            preds, targets, weight_pos, gamma, alpha, reduce, None
+        )
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad_output):
+        grad = _extension().focal(*ctx.saved_tensors, *ctx.parameters, grad_output)
+        return grad, None, None, None, None, None
+
+
+def sigmoid_focal(preds, targets, weight_pos, gamma, alpha, num_classes, reduction):
+    """Use the compiled loss and first-order gradient for supported inputs."""
+    if not _enabled("sigmoid_focal") or not _focal_inputs(preds, targets, weight_pos):
+        return torch_native.sigmoid_focal(
+            preds, targets, weight_pos, gamma, alpha, num_classes, reduction
+        )
+    if (
+        preds.ndim != 2
+        or preds.shape[-1] != num_classes
+        or reduction not in ("none", "sum", "mean")
+    ):
+        raise ValueError("Invalid focal input, class count or reduction")
+    return _SigmoidFocal.apply(
+        preds, targets, weight_pos, gamma, alpha, reduction != "none"
+    )

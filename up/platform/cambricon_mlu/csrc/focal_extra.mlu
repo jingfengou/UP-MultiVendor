@@ -1,0 +1,240 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <math.h>
+#include <stdint.h>
+
+namespace up::mlu {
+namespace {
+
+constexpr int kTasks = 32;
+constexpr int kMaxClasses = 4096;
+constexpr int kTile = 1024;
+constexpr float kLogFloor = -87.33654475f;
+
+__mlu_func__ float pow_gamma(float x, float gamma) {
+  return gamma == 2.0f ? x * x : gamma == 0.0f ? 1.0f : powf(x, gamma);
+}
+
+__mlu_global__ void reduce(const float* partial, float* total) {
+  __nram__ float values[64];
+  __memcpy(values, partial, kTasks * sizeof(float), GDRAM2NRAM);
+  float sum = 0.0f;
+  for (int i = 0; i < kTasks; ++i) sum += values[i];
+  total[0] = sum;
+}
+
+template <typename T, typename Label, bool Backward>
+__mlu_global__ void softmax(
+    const T* values, const Label* labels, const float* weight, float host_weight,
+    const float* upstream, float* partial, T* gradient, int rows, int classes,
+    float gamma, float alpha) {
+  __nram__ T raw[kMaxClasses];
+  __nram__ float data[kMaxClasses], exponents[kMaxClasses];
+  const float denominator = fmaxf(weight ? weight[0] : host_weight, 1.0f);
+  const int length = (classes + 63) / 64 * 64;
+  float loss = 0.0f;
+  for (int row = taskId; row < rows; row += taskDim) {
+    const int64_t start = static_cast<int64_t>(row) * classes;
+    const Label label = labels[row];
+    if (label < 0 || label >= classes) {
+      if constexpr (Backward) {
+        __bang_write_value(raw, length, static_cast<T>(0.0f));
+        __memcpy(gradient + start, raw, classes * sizeof(T), NRAM2GDRAM);
+      }
+      if (label >= classes) loss = NAN;
+      continue;
+    }
+    if constexpr (sizeof(T) == sizeof(float)) {
+      __memcpy(data, values + start, classes * sizeof(float), GDRAM2NRAM);
+    } else {
+      __memcpy(raw, values + start, classes * sizeof(T), GDRAM2NRAM);
+      __bang_half2float(data, reinterpret_cast<half*>(raw), length);
+    }
+    for (int i = classes; i < length; ++i) data[i] = -INFINITY;
+    float max_logit = data[0];
+    for (int i = 1; i < classes; ++i) max_logit = fmaxf(max_logit, data[i]);
+    __bang_add_scalar(exponents, data, -max_logit, length);
+    __bang_mul_scalar(exponents, exponents, 1.4426950409f, length);
+    __bang_pow2(exponents, exponents, length);
+    const float normalizer = __bang_sum(exponents, length);
+    const float logp = (data[label] - max_logit) - logf(normalizer);
+    const float p = exponents[label] / normalizer;
+    const float q = fmaxf(1.0f - p, 0.0f);
+    const float alpha_t = (label == 0 ? 1.0f - alpha : alpha) / denominator;
+    const float focal = pow_gamma(q, gamma);
+    if constexpr (Backward) {
+      const float focus_gradient = gamma == 0.0f || q == 0.0f ? 0.0f :
+          gamma * pow_gamma(q, gamma - 1.0f) * p * fmaxf(logp, kLogFloor);
+      const float scale = -alpha_t * (focal - focus_gradient) * upstream[0];
+      __bang_mul_scalar(exponents, exponents, -scale / normalizer, length);
+      exponents[label] += scale;
+      if constexpr (sizeof(T) == sizeof(float)) {
+        __memcpy(gradient + start, exponents, classes * sizeof(T), NRAM2GDRAM);
+      } else {
+        __bang_float2half_rn(reinterpret_cast<half*>(raw), exponents, length);
+        __memcpy(gradient + start, raw, classes * sizeof(T), NRAM2GDRAM);
+      }
+    } else {
+      loss -= alpha_t * focal * fmaxf(logp, kLogFloor);
+    }
+  }
+  if constexpr (!Backward) partial[taskId] = loss;
+}
+
+template <typename T, typename Label, bool Backward>
+__mlu_global__ void cross(
+    const T* values, const Label* labels, const float* weight, float host_weight,
+    const int* table, int table_size, const float* upstream, float* partial,
+    T* gradient, int rows, int classes, float gamma, float alpha) {
+  __nram__ int map[kMaxClasses];
+  __nram__ T raw[kTile];
+  __nram__ float logits[kTile], z[kTile], sign[kTile], coefficients[kTile];
+  __nram__ float ce[kTile], q[kTile], tmp[kTile], mask[kTile], zero[kTile];
+  __memcpy(map, table, table_size * sizeof(int), GDRAM2NRAM);
+  __bang_write_value(zero, kTile, 0.0f);
+  const float denom = fmaxf(weight ? weight[0] : host_weight, 1.0f);
+  const int64_t elements = static_cast<int64_t>(rows) * classes;
+  float total = 0.0f;
+  for (int64_t start = static_cast<int64_t>(taskId) * kTile;
+       start < elements; start += taskDim * kTile) {
+    const int count = elements - start < kTile ? elements - start : kTile;
+    const int length = (count + 63) / 64 * 64;
+    if constexpr (sizeof(T) == sizeof(float)) {
+      __memcpy(logits, values + start, count * sizeof(T), GDRAM2NRAM);
+    } else {
+      __memcpy(raw, values + start, count * sizeof(T), GDRAM2NRAM);
+      __bang_half2float(logits, reinterpret_cast<half*>(raw), length);
+    }
+    const float negative = (1.0f - alpha) / denom;
+    const float positive = alpha / denom;
+    __bang_write_value(sign, length, -1.0f);
+    __bang_write_value(coefficients, length, negative);
+    int col = start % classes;
+    int64_t row = start / classes;
+    for (int i = 0; i < count;) {
+      const Label label = labels[row++];
+      const int span = classes - col < count - i ? classes - col : count - i;
+      if (label == -1) {
+        for (int j = i; j < i + span; ++j) coefficients[j] = 0.0f;
+      } else {
+        int offset = 1;
+        for (int entry = 0; entry < map[0] && offset < table_size; ++entry) {
+          const int width = map[offset];
+          if (width < 1 || width >= table_size - offset) break;
+          const int category = map[offset + 1] - 1;
+          if (category >= col && category < col + span) {
+            for (int j = offset + 2; j <= offset + width; ++j) {
+              if (map[j] == label) coefficients[i + category - col] = 0.0f;
+            }
+          }
+          offset += width + 1;
+        }
+        if (label > col && label <= col + span) {
+          const int position = i + label - col - 1;
+          sign[position] = 1.0f;
+          coefficients[position] = positive;
+        }
+      }
+      i += span;
+      col = 0;
+    }
+    for (int i = count; i < length; ++i) {
+      logits[i] = 0.0f;
+      coefficients[i] = 0.0f;
+    }
+
+    __bang_mul(z, logits, sign, length);
+    __bang_abs(tmp, z, length);
+    __bang_mul_scalar(tmp, tmp, -1.4426950409f, length);
+    __bang_pow2(q, tmp, length);
+    __bang_add_scalar(tmp, q, 1.0f, length);
+    __bang_log2(ce, tmp, length);
+    __bang_mul_scalar(ce, ce, 0.6931471806f, length);
+    __bang_recip(tmp, tmp, length);
+    __bang_mul(q, q, tmp, length);
+    __bang_sub(tmp, tmp, q, length);
+    __bang_lt(mask, z, zero, length);
+    __bang_mul(tmp, tmp, mask, length);
+    __bang_add(q, q, tmp, length);
+    __bang_mul_scalar(z, z, -1.0f, length);
+    __bang_maximum(tmp, z, zero, length);
+    __bang_add(ce, ce, tmp, length);
+
+    __bang_add_scalar(tmp, ce, kLogFloor, length);
+    __bang_maximum(tmp, tmp, zero, length);
+    __bang_gt(mask, sign, zero, length);
+    __bang_mul(tmp, tmp, mask, length);
+    __bang_sub(ce, ce, tmp, length);
+    if constexpr (Backward) {
+      __bang_mul_scalar(tmp, q, -1.0f, length);
+      __bang_add_scalar(tmp, tmp, 1.0f, length);
+      __bang_mul(ce, ce, tmp, length);
+      __bang_mul_scalar(ce, ce, gamma, length);
+      __bang_add(ce, ce, q, length);
+      __bang_mul(ce, ce, sign, length);
+      __bang_mul_scalar(ce, ce, -upstream[0], length);
+    }
+    if (gamma == 2.0f) {
+      __bang_mul(q, q, q, length);
+    } else {
+      for (int i = 0; i < length; ++i) q[i] = pow_gamma(q[i], gamma);
+    }
+    __bang_mul(ce, ce, q, length);
+    __bang_mul(ce, ce, coefficients, length);
+    if constexpr (Backward) {
+      if constexpr (sizeof(T) == sizeof(float)) {
+        __memcpy(gradient + start, ce, count * sizeof(T), NRAM2GDRAM);
+      } else {
+        __bang_float2half_rn(reinterpret_cast<half*>(raw), ce, length);
+        __memcpy(gradient + start, raw, count * sizeof(T), NRAM2GDRAM);
+      }
+    } else {
+      total += __bang_sum(ce, length);
+    }
+  }
+  if constexpr (!Backward) partial[taskId] = total;
+}
+
+template <typename T, typename Label>
+void dispatch(const void* x, const void* y, const float* normalizer, float host_weight,
+              const int* table, int table_size, const float* upstream, float* partial,
+              float* output, void* grad, int rows, int cols, float gamma, float alpha,
+              cnrtQueue_t queue) {
+  const cnrtDim3_t parallel{kTasks, 1, 1};
+  const auto* data = static_cast<const T*>(x);
+  const auto* labels = static_cast<const Label*>(y);
+  auto* dx = static_cast<T*>(grad);
+  if (upstream) {
+    if (table) {
+      cross<T, Label, true><<<parallel, cnrtFuncTypeBlock, queue>>>(
+          data, labels, normalizer, host_weight, table, table_size, upstream, nullptr, dx, rows, cols, gamma, alpha);
+    } else {
+      softmax<T, Label, true><<<parallel, cnrtFuncTypeBlock, queue>>>(
+          data, labels, normalizer, host_weight, upstream, nullptr, dx, rows, cols, gamma, alpha);
+    }
+    return;
+  }
+  if (table) {
+    cross<T, Label, false><<<parallel, cnrtFuncTypeBlock, queue>>>(
+        data, labels, normalizer, host_weight, table, table_size, nullptr, partial, nullptr, rows, cols, gamma, alpha);
+  } else {
+    softmax<T, Label, false><<<parallel, cnrtFuncTypeBlock, queue>>>(
+        data, labels, normalizer, host_weight, nullptr, partial, nullptr, rows, cols, gamma, alpha);
+  }
+  const cnrtDim3_t serial{1, 1, 1};
+  reduce<<<serial, cnrtFuncTypeBlock, queue>>>(partial, output);
+}
+
+}  // namespace
+
+void launch_focal_extra(
+    const void* x, const void* y, bool half_precision, bool long_labels, const float* normalizer, float host_weight,
+    const int* table, int table_size, const float* upstream, float* partial, float* output,
+    void* grad, int rows, int cols, float gamma, float alpha, cnrtQueue_t queue) {
+  auto run = long_labels ? &dispatch<float, int64_t> : &dispatch<float, int32_t>;
+  if (half_precision) run = long_labels ? &dispatch<half, int64_t> : &dispatch<half, int32_t>;
+  run(x, y, normalizer, host_weight, table, table_size, upstream,
+      partial, output, grad, rows, cols, gamma, alpha, queue);
+}
+
+}  // namespace up::mlu
