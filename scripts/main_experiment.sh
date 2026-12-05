@@ -3,17 +3,27 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: main_experiment.sh {install|prepare|prepare-sources|prepare-inference|config} TASK | run TASK [accuracy|efficiency] | evaluate TASK CHECKPOINT' >&2
+  echo 'Usage: main_experiment.sh {install|prepare|prepare-sources|prepare-inference|config} TASK | run TASK [accuracy|efficiency] --ng COUNT | evaluate TASK CHECKPOINT --ng COUNT' >&2
   exit 2
 }
-[[ $# == 2 || ( $# == 3 && ( $1 == evaluate || $1 == run ) ) ]] || usage
-[[ $1 != evaluate || $# == 3 ]] || usage
+[[ $# -ge 2 ]] || usage
 action=$1
 task=$2
+shift 2
 mode=accuracy
-if [[ $action == run ]]; then
-  mode=${3:-accuracy}
-  [[ $mode == accuracy || $mode == efficiency ]] || usage
+if [[ $action == run || $action == evaluate ]]; then
+  if [[ $action == evaluate ]]; then
+    [[ $# == 3 ]] || usage
+    checkpoint=$1
+    shift
+  elif [[ ${1:-} == accuracy || ${1:-} == efficiency ]]; then
+    mode=$1
+    shift
+  fi
+  [[ $# == 2 && $1 == --ng && $2 =~ ^[1-9][0-9]*$ ]] || usage
+  devices=$2
+else
+  [[ $# == 0 ]] || usage
 fi
 up=$(cd "$(dirname "$0")/.." && pwd -P)
 cfg="$up/configs/benchmarks/reference_aligned"
@@ -152,7 +162,7 @@ case "$action" in
   prepare-inference) exec 9>"$work/.prepare.lock"; flock 9; prepare_model_source; install_model_deps; exit ;;
   prepare) exec 9>"$work/.prepare.lock"; flock 9; prepare; exit ;;
   run) ;;
-  evaluate) best=$(realpath "$3"); test -s "$best" ;;
+  evaluate) best=$(realpath "$checkpoint"); test -s "$best" ;;
   *) usage ;;
 esac
 mkdir -p "$work/runs/$PLATFORM"
@@ -171,15 +181,19 @@ git -c safe.directory="$up" -C "$up" rev-parse HEAD > up-commit.txt
 python -m pip freeze > environment.txt
 if [[ $action == run && $mode == efficiency ]]; then
   if [[ ! -f "$verify/run.py" ]]; then echo "Run prepare $task to fetch the timing tools" >&2; exit 1; fi
-  python - "$up/configs/benchmarks/efficiency.yaml" "$cfg" "$PLATFORM" <<'PY'
+  python - "$up/configs/benchmarks/efficiency.yaml" "$cfg" "$PLATFORM" "$devices" <<'PY'
 import sys
 from pathlib import Path
 import yaml
 
-profile, recipe, platform = sys.argv[1:]
+profile, recipe, platform, count = sys.argv[1:]
+devices = int(count)
+expected = yaml.safe_load(Path(recipe).read_text()).get("runtime", {}).get("expected_world_size")
+if expected is not None and expected != devices:
+    sys.exit(f"This recipe requires {expected} processes; requested {devices}")
 job = yaml.safe_load(Path(profile).read_text())
 mounts = {p.name: str(p.resolve(strict=True)) for p in Path.cwd().iterdir() if p.is_symlink()}
-job.update(recipe=recipe, platform=platform, output=".", mounts=mounts)
+job.update(recipe=recipe, platform=platform, gpus=devices, output=".", mounts=mounts)
 Path("experiment.yaml").write_text(yaml.safe_dump(job, sort_keys=False))
 PY
   python "$verify/run.py" experiment.yaml --up-root "$up" 2>&1 | tee train.log
@@ -189,19 +203,6 @@ PY
   echo "Efficiency: $run/efficiency.json"
   exit 0
 fi
-# Train and evaluate with the device count requested by the same recipe.
-devices=$(python - "$cfg" <<'PY'
-import sys
-
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as recipe:
-    count = yaml.safe_load(recipe)["runtime"]["expected_world_size"]
-if type(count) is not int or count < 1:
-    raise ValueError("runtime.expected_world_size must be a positive integer")
-print(count)
-PY
-)
 if [[ $action == evaluate ]]; then
   metric=coco; images="$COCO_ROOT/val2017"; annotations="$COCO_ROOT/annotations/instances_val2017.json"
   opts=(runtime.platform "$PLATFORM")
