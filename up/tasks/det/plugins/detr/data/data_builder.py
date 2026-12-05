@@ -1,8 +1,10 @@
 """Official COCO dataset/sampler under UP data and evaluation interfaces."""
 
+import copy
 import importlib
 from argparse import Namespace
 
+import numpy as np
 import torch
 from torch.utils.data import (
     DataLoader,
@@ -12,7 +14,7 @@ from torch.utils.data import (
 )
 
 from up.data.metrics.base_evaluator import Metric
-from up.utils.env.dist_helper import env
+from up.utils.env.dist_helper import all_gather, env
 from up.utils.general.registry_factory import DATA_BUILDER_REGISTY
 
 from ..models.detr import OfficialDetr
@@ -36,6 +38,7 @@ class DetrDataset(torch.utils.data.Dataset):
         (detector,) = (
             module for module in model.modules() if isinstance(module, OfficialDetr)
         )
+        self.gather_on_cpu = device.type == "mlu" and env.distributed
         self.criterion = detector.criterion
         self.evaluator = CocoEvaluator(self.official.coco, ["bbox"])
 
@@ -56,7 +59,21 @@ class DetrDataset(torch.utils.data.Dataset):
         return []
 
     def finish_evaluation(self):
-        self.evaluator.synchronize_between_processes()
+        if not self.gather_on_cpu:
+            self.evaluator.synchronize_between_processes()
+            return
+        # Meta's distributed COCO collector moves pickled records to CUDA.
+        # Gather the same per-image records on Gloo and keep the first copy of each ID.
+        evaluator = self.evaluator
+        records = all_gather(
+            (evaluator.img_ids, np.concatenate(evaluator.eval_imgs["bbox"], axis=2))
+        )
+        ids, images = zip(*records)
+        ids, first = np.unique(np.concatenate(ids), return_index=True)
+        coco = evaluator.coco_eval["bbox"]
+        coco.evalImgs = list(np.concatenate(images, axis=2)[..., first].flatten())
+        coco.params.imgIds = list(ids)
+        coco._paramsEval = copy.deepcopy(coco.params)
 
     def evaluate(self, res_file, results=None):
         self.evaluator.accumulate()

@@ -7,13 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 import torch
 
 from tools import prepare_training_init
 from up.models import model_helper
 from up.platform.cambricon_mlu.runtime import Backend as MluBackend
 from up.runtime import backend
-from up.tasks.det.plugins.detr.data.data_builder import DetrLoader
+from up.tasks.det.plugins.detr.data.data_builder import DetrDataset, DetrLoader
 from up.tasks.det.plugins.detr.utils import source_helper as detr_source
 from up.tasks.det.plugins.yolo11.runner import Yolo11Runner
 from up.tasks.det.plugins.yolo26.data.data_builder import YOLO26Loader
@@ -86,6 +87,24 @@ class AdapterConfigurationTest(unittest.TestCase):
                 {"benchmark": False, "deterministic": False, "allow_tf32": False}
             )
             self.assertFalse(cnnl.deterministic)
+
+    def test_detr_distributed_coco_keeps_first_record_per_image(self):
+        coco = SimpleNamespace(params=SimpleNamespace(imgIds=[]))
+        dataset = DetrDataset(None)
+        dataset.gather_on_cpu = True
+        local = np.array([[[30, 10]]])
+        dataset.evaluator = SimpleNamespace(
+            img_ids=[3, 1], eval_imgs={"bbox": [local]}, coco_eval={"bbox": coco}
+        )
+        records = [([3, 1], local), ([2, 3], np.array([[[20, 33]]]))]
+        with patch(
+            "up.tasks.det.plugins.detr.data.data_builder.all_gather",
+            return_value=records,
+        ):
+            dataset.finish_evaluation()
+        self.assertEqual(coco.params.imgIds, [1, 2, 3])
+        self.assertEqual(coco.evalImgs, [10, 20, 30])
+        self.assertIsNot(coco._paramsEval, coco.params)
 
     def test_default_runtime_uses_registered_factory(self):
         class DefaultAdapter(backend.RuntimeBackend):
