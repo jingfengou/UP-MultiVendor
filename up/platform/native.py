@@ -19,7 +19,8 @@ class NativeOps:
 
     每个方法的文档说明参数、形状、设备、dtype、状态和梯度要求。
     C500 用 cuBridge 编译原 C++/CUDA 源码，16 项显式绑定同一套 Python 契约；
-    910B/MLU590 共享 overlap、naive_nms、sigmoid_focal，其余 13 项继承报错。
+    910B 共享 overlap、naive_nms、sigmoid_focal，其余 13 项继承报错。
+    MLU590 提供 Torch 参考路径和按算子选择的编译扩展。
     五份默认模型配置中只有 YOLOX 的 GPU OTA 匹配使用本类的 overlap；
     YOLO11/YOLOX 的常规检测 NMS 入口另见 up/platform/ops.py::nms。
     """
@@ -65,7 +66,7 @@ class NativeOps:
     ):
         """RoIAlign 区域特征采样
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.roi_align。
         NVIDIA 参考: up/extensions/python/roi_align.py::RoIAlignFunction；内核 up/extensions/csrc/roi_align/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -81,7 +82,7 @@ class NativeOps:
     ):
         """PSRoIAlign 位置敏感采样
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.psroi_align。
         NVIDIA 参考: up/extensions/python/psroi_align.py::PSRoIAlignFunction；内核 up/extensions/csrc/psroi_align/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -95,7 +96,7 @@ class NativeOps:
     def psroi_pool(self, features, rois, group_size, spatial_scale, output_dim):
         """PSRoIPool 位置敏感池化
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.psroi_pool。
         NVIDIA 参考: up/extensions/python/psroi_pool.py::PSRoIPoolFunction；内核 up/extensions/csrc/psroi_pooling/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -121,7 +122,7 @@ class NativeOps:
     ):
         """DeformConv V1 可变形卷积
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.deform_conv。
         NVIDIA 参考: up/extensions/python/deformable_conv.py::DeformableConvFunction；内核 up/extensions/csrc/deform_conv/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -135,7 +136,7 @@ class NativeOps:
     def naive_nms(self, dets, thresh, *, offset):
         """UP Native NMS
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 显式绑定共享 Torch。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 显式绑定共享 Torch。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.naive_nms。
         NVIDIA 参考: up/extensions/python/nms.py::_nvidia_naive_nms；内核 up/extensions/csrc/nms/。
         模型用途: 五份默认配置未用此 offset-NMS；检测连续坐标 NMS 另见 ops.py。
@@ -151,7 +152,7 @@ class NativeOps:
     ):
         """Sigmoid Focal Loss
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 显式绑定共享 Torch。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 显式绑定共享 Torch。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.sigmoid_focal。
         NVIDIA 参考: up/extensions/python/focal_loss.py::SigmoidFocalLossFunction；内核 up/extensions/csrc/focal_loss/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -165,7 +166,7 @@ class NativeOps:
     def softmax_focal(self, preds, targets, weight_pos, gamma, alpha, num_classes):
         """Softmax Focal Loss
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.softmax_focal。
         NVIDIA 参考: up/extensions/python/focal_loss.py::SoftmaxFocalLossFunction；内核 up/extensions/csrc/focal_loss/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -189,7 +190,7 @@ class NativeOps:
     ):
         """Cross Sigmoid Focal Loss
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.cross_focal。
         NVIDIA 参考: up/extensions/python/cross_focal_loss.py::CrossSigmoidFocalLossFunction；内核 up/extensions/csrc/cross_focal_loss/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -203,7 +204,7 @@ class NativeOps:
     def overlap(self, b1, b2, mode="IoU"):
         """二维框 IoU / IoF / IoS
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 显式绑定共享 Torch。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 显式绑定共享 Torch。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.overlap。
         NVIDIA 参考: up/extensions/python/iou_overlap.py::_nvidia_gpu_iou_overlap；内核 up/extensions/csrc/iou_overlap/。
         模型用途: YOLOX GPU OTA 匹配使用；保留 +1 闭区间规则。
@@ -217,7 +218,7 @@ class NativeOps:
     def bev_iou(self, boxes_a, boxes_b):
         """旋转框 BEV IoU
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.bev_iou。
         NVIDIA 参考: up/extensions/python/iou3d_nms_utils.py::_nvidia_boxes_iou_bev；内核 up/extensions/csrc/iou3d_nms/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -231,7 +232,7 @@ class NativeOps:
     def iou3d(self, boxes_a, boxes_b):
         """三维框 IoU
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.iou3d。
         NVIDIA 参考: up/extensions/python/iou3d_nms_utils.py::_nvidia_boxes_iou3d_gpu；内核 up/extensions/csrc/iou3d_nms/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -245,7 +246,7 @@ class NativeOps:
     def nms3d(self, boxes, scores, thresh, pre_maxsize=None, **kwargs):
         """旋转 3D NMS
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.nms3d。
         NVIDIA 参考: up/extensions/python/iou3d_nms_utils.py::_nvidia_nms_gpu；内核 up/extensions/csrc/iou3d_nms/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -259,7 +260,7 @@ class NativeOps:
     def nms3d_normal(self, boxes, scores, thresh, **kwargs):
         """普通 3D NMS
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.nms3d_normal。
         NVIDIA 参考: up/extensions/python/iou3d_nms_utils.py::_nvidia_nms_normal_gpu；内核 up/extensions/csrc/iou3d_nms/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -273,7 +274,7 @@ class NativeOps:
     def points_in_boxes(self, points, boxes):
         """点属于哪个三维框
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.points_in_boxes。
         NVIDIA 参考: up/extensions/python/roiaware_pool3d_utils.py::_nvidia_points_in_boxes_gpu；内核 up/extensions/csrc/roiaware_pool3d/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -289,7 +290,7 @@ class NativeOps:
     ):
         """RoIAwarePool3d 体素池化
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.roiaware。
         NVIDIA 参考: up/extensions/python/roiaware_pool3d_utils.py::RoIAwarePool3dFunction；内核 up/extensions/csrc/roiaware_pool3d/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
@@ -305,7 +306,7 @@ class NativeOps:
     ):
         """RoIPointPool3d 区域点采样
 
-        当前分工: C500 使用 cuBridge 编译原内核；910B/MLU590 按下列契约接入。
+        当前分工: C500 使用 cuBridge 编译原内核；910B 按下列契约接入。
         实现位置: up/platform/<vendor>/native_ops.py::NativeOps.roipoint。
         NVIDIA 参考: up/extensions/python/roipoint_pool3d_utils.py::RoIPointPool3dFunction；内核 up/extensions/csrc/roipoint_pool3d/。
         模型用途: 五份默认模型配置未启用；按后续实际配置安排接入。
