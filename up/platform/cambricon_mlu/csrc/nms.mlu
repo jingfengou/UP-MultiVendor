@@ -1,0 +1,155 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <stdint.h>
+
+namespace {
+
+constexpr int kTile = 256;
+constexpr int kWordBits = 32;
+constexpr int kMaxWords = 1024;
+
+template <typename T>
+__mlu_global__ void make_masks(
+    const T* boxes, uint32_t* masks, int size, int words, int64_t row_stride,
+    int64_t column_stride, float threshold, int offset) {
+  __nram__ T packed[kTile * 5];
+  __nram__ float x1[kTile], y1[kTile], x2[kTile], y2[kTile], areas[kTile];
+  __nram__ float width[kTile], height[kTile], temporary[kTile], iou[kTile];
+  __nram__ float zero[kTile], limits[kTile];
+  __nram__ uint32_t row_mask[kTile / kWordBits];
+
+  const int tiles = (size + kTile - 1) / kTile;
+  const int groups = (taskDim + tiles - 1) / tiles;
+  __bang_write_value(zero, kTile, 0.0f);
+  __bang_write_value(limits, kTile, threshold);
+  for (int job = taskId; job < tiles * groups; job += taskDim) {
+    const int start = job % tiles * kTile;
+    const int valid = size - start < kTile ? size - start : kTile;
+    const int length = (valid + 63) / 64 * 64;
+    const int valid_words = (valid + kWordBits - 1) / kWordBits;
+    const T* tile = boxes + static_cast<int64_t>(start) * row_stride;
+
+    if (row_stride == 5 && column_stride == 1) {
+      __memcpy(packed, tile, valid * 5 * sizeof(T), GDRAM2NRAM);
+      for (int i = 0; i < valid; ++i) {
+        x1[i] = packed[i * 5];
+        y1[i] = packed[i * 5 + 1];
+        x2[i] = packed[i * 5 + 2];
+        y2[i] = packed[i * 5 + 3];
+      }
+    } else {
+      for (int i = 0; i < valid; ++i) {
+        const T* box = tile + i * row_stride;
+        x1[i] = box[0];
+        y1[i] = box[column_stride];
+        x2[i] = box[2 * column_stride];
+        y2[i] = box[3 * column_stride];
+      }
+    }
+    for (int i = valid; i < length; ++i) {
+      x1[i] = y1[i] = x2[i] = y2[i] = 0.0f;
+    }
+    __bang_sub(width, x2, x1, length);
+    __bang_sub(height, y2, y1, length);
+    __bang_add_scalar(width, width, static_cast<float>(offset), length);
+    __bang_add_scalar(height, height, static_cast<float>(offset), length);
+    __bang_mul(areas, width, height, length);
+
+    for (int row = job / tiles; row < start + valid; row += groups) {
+      const T* box = boxes + static_cast<int64_t>(row) * row_stride;
+      const float bx1 = box[0];
+      const float by1 = box[column_stride];
+      const float bx2 = box[2 * column_stride];
+      const float by2 = box[3 * column_stride];
+      const float area = (bx2 - bx1 + offset) * (by2 - by1 + offset);
+      __bang_write_value(temporary, length, bx2);
+      __bang_minimum(width, x2, temporary, length);
+      __bang_write_value(temporary, length, bx1);
+      __bang_maximum(temporary, x1, temporary, length);
+      __bang_sub(width, width, temporary, length);
+      __bang_add_scalar(width, width, static_cast<float>(offset), length);
+      __bang_maximum(width, width, zero, length);
+      __bang_write_value(temporary, length, by2);
+      __bang_minimum(height, y2, temporary, length);
+      __bang_write_value(temporary, length, by1);
+      __bang_maximum(temporary, y1, temporary, length);
+      __bang_sub(height, height, temporary, length);
+      __bang_add_scalar(height, height, static_cast<float>(offset), length);
+      __bang_maximum(height, height, zero, length);
+      __bang_mul(iou, width, height, length);
+      __bang_add_scalar(temporary, areas, area, length);
+      __bang_sub(temporary, temporary, iou, length);
+      __bang_div(iou, iou, temporary, length);
+      __bang_gt(iou, iou, limits, length);
+
+      for (int word = 0; word < valid_words; ++word) {
+        uint32_t mask = 0;
+        for (int bit = 0; bit < kWordBits; ++bit) {
+          const int column = word * kWordBits + bit;
+          if (column < valid && start + column > row && iou[column] != 0.0f) {
+            mask |= uint32_t{1} << bit;
+          }
+        }
+        row_mask[word] = mask;
+      }
+      __memcpy(masks + static_cast<int64_t>(row) * words + start / kWordBits,
+               row_mask, valid_words * sizeof(uint32_t), NRAM2GDRAM);
+    }
+  }
+}
+
+__mlu_global__ void select_indices(
+    const uint32_t* masks, int64_t* output, int* count, int size, int words) {
+  __nram__ uint32_t suppressed[kMaxWords], current[kMaxWords];
+  __nram__ int64_t buffer[256];
+  int kept = 0;
+  for (int word = 0; word < words; ++word) {
+    suppressed[word] = 0;
+  }
+  for (int row = 0; row < size; ++row) {
+    const int word = row / kWordBits;
+    if (suppressed[word] & (uint32_t{1} << (row % kWordBits))) {
+      continue;
+    }
+    buffer[kept % 256] = row;
+    ++kept;
+    if (kept % 256 == 0) {
+      __memcpy(output + kept - 256, buffer, sizeof(buffer), NRAM2GDRAM);
+    }
+    __memcpy(current + word, masks + static_cast<int64_t>(row) * words + word,
+             (words - word) * sizeof(uint32_t), GDRAM2NRAM);
+    for (int i = word; i < words; ++i) {
+      suppressed[i] |= current[i];
+    }
+  }
+  if (kept % 256 != 0) {
+    __memcpy(output + kept / 256 * 256, buffer,
+             (kept % 256) * sizeof(int64_t), NRAM2GDRAM);
+  }
+  count[0] = kept;
+}
+
+}  // namespace
+
+void launch_nms_select(const uint32_t* masks, int64_t* output, int* count, int size, cnrtQueue_t queue) {
+  const int words = (size + kWordBits - 1) / kWordBits;
+  select_indices<<<cnrtDim3_t{1, 1, 1}, cnrtFuncTypeBlock, queue>>>(masks, output, count, size, words);
+}
+
+void launch_nms(
+    const void* boxes, bool half_precision, uint32_t* masks, int64_t* output,
+    int* count, int size, int64_t row_stride, int64_t column_stride,
+    float threshold, int offset, cnrtQueue_t queue) {
+  const int words = (size + kWordBits - 1) / kWordBits;
+  const cnrtDim3_t parallel = {32, 1, 1};
+  if (half_precision) {
+    make_masks<<<parallel, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const half*>(boxes), masks, size, words, row_stride,
+        column_stride, threshold, offset);
+  } else {
+    make_masks<<<parallel, cnrtFuncTypeBlock, queue>>>(
+        static_cast<const float*>(boxes), masks, size, words, row_stride,
+        column_stride, threshold, offset);
+  }
+  launch_nms_select(masks, output, count, size, queue);
+}

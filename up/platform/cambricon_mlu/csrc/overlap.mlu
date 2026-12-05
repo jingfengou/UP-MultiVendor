@@ -1,0 +1,111 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <stdint.h>
+
+namespace {
+
+constexpr int kTile = 1024;
+constexpr int kTasks = 32;
+
+__mlu_global__ void overlap_kernel(
+    const float* a, const float* b, float* output, int rows, int cols,
+    int64_t a_row_stride, int64_t a_col_stride, int64_t b_row_stride,
+    int64_t b_col_stride, int mode) {
+  __nram__ float boxes[kTile * 5];
+  __nram__ float x1[kTile], y1[kTile], x2[kTile], y2[kTile];
+  __nram__ float width[kTile], height[kTile], temporary[kTile];
+  __nram__ float intersection[kTile], denominator[kTile], b_area[kTile];
+
+  const int tiles = (cols + kTile - 1) / kTile;
+  // Keep each tile of the second input in NRAM while processing multiple rows.
+  const int row_groups = (kTasks + tiles - 1) / tiles;
+  for (int64_t job = taskId; job < static_cast<int64_t>(tiles) * row_groups;
+       job += taskDim) {
+    const int start = (job % tiles) * kTile;
+    const int count = cols - start < kTile ? cols - start : kTile;
+    const int length = (count + 63) / 64 * 64;
+    const int row_group = job / tiles;
+    const float* tile = b + static_cast<int64_t>(start) * b_row_stride;
+    if (b_col_stride == 1 && (b_row_stride == 4 || b_row_stride == 5)) {
+      // The xyxy view can end at the last element of its backing storage.
+      const auto elements = (count - 1) * b_row_stride + 4;
+      __memcpy(boxes, tile, elements * sizeof(float), GDRAM2NRAM);
+      for (int i = 0; i < count; ++i) {
+        x1[i] = boxes[i * b_row_stride];
+        y1[i] = boxes[i * b_row_stride + 1];
+        x2[i] = boxes[i * b_row_stride + 2];
+        y2[i] = boxes[i * b_row_stride + 3];
+      }
+    } else {
+      for (int i = 0; i < count; ++i) {
+        const float* box = tile + i * b_row_stride;
+        x1[i] = box[0];
+        y1[i] = box[b_col_stride];
+        x2[i] = box[2 * b_col_stride];
+        y2[i] = box[3 * b_col_stride];
+      }
+    }
+    for (int i = count; i < length; ++i) {
+      x1[i] = y1[i] = x2[i] = y2[i] = 0.0f;
+    }
+
+    if (mode != 1) {
+      __bang_sub(width, x2, x1, length);
+      __bang_sub(height, y2, y1, length);
+      __bang_add_scalar(width, width, 1.0f, length);
+      __bang_add_scalar(height, height, 1.0f, length);
+      __bang_mul(b_area, width, height, length);
+    }
+    for (int64_t row = row_group; row < rows; row += row_groups) {
+      const float* box = a + row * a_row_stride;
+      const float ax1 = box[0];
+      const float ay1 = box[a_col_stride];
+      const float ax2 = box[2 * a_col_stride];
+      const float ay2 = box[3 * a_col_stride];
+      const float a_area = (ax2 - ax1 + 1.0f) * (ay2 - ay1 + 1.0f);
+
+      __bang_write_value(temporary, length, ax2);
+      __bang_minimum(width, x2, temporary, length);
+      __bang_write_value(temporary, length, ax1);
+      __bang_maximum(temporary, x1, temporary, length);
+      __bang_sub(width, width, temporary, length);
+      __bang_add_scalar(width, width, 1.0f, length);
+      __bang_write_value(temporary, length, ay2);
+      __bang_minimum(height, y2, temporary, length);
+      __bang_write_value(temporary, length, ay1);
+      __bang_maximum(temporary, y1, temporary, length);
+      __bang_sub(height, height, temporary, length);
+      __bang_add_scalar(height, height, 1.0f, length);
+      __bang_write_value(temporary, length, 0.0f);
+      __bang_maximum(width, width, temporary, length);
+      __bang_maximum(height, height, temporary, length);
+      __bang_mul(intersection, width, height, length);
+
+      if (mode == 0) {
+        __bang_add_scalar(denominator, b_area, a_area, length);
+        __bang_sub(denominator, denominator, intersection, length);
+      } else if (mode == 1) {
+        __bang_write_value(denominator, length, a_area);
+      } else {
+        __memcpy(denominator, b_area, length * sizeof(float), NRAM2NRAM);
+      }
+      __bang_write_value(temporary, length, 1.0f);
+      __bang_maximum(denominator, denominator, temporary, length);
+      __bang_div(intersection, intersection, denominator, length);
+      __memcpy(output + row * cols + start, intersection, count * sizeof(float),
+               NRAM2GDRAM);
+    }
+  }
+}
+
+}  // namespace
+
+void launch_overlap(
+    const float* a, const float* b, float* output, int rows, int cols,
+    int64_t a_row_stride, int64_t a_col_stride, int64_t b_row_stride,
+    int64_t b_col_stride, int mode, cnrtQueue_t queue) {
+  const cnrtDim3_t dim = {kTasks, 1, 1};
+  overlap_kernel<<<dim, cnrtFuncTypeBlock, queue>>>(
+      a, b, output, rows, cols, a_row_stride, a_col_stride, b_row_stride,
+      b_col_stride, mode);
+}

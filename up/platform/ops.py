@@ -4,9 +4,9 @@ from up.runtime import get_runtime
 
 
 def box_overlap(b1, b2, mode="IoU"):
-    """Route the compatibility entry to C500's native overlap, preserving +1 coordinates."""
+    """Dispatch pairwise overlap with UP's inclusive box coordinates."""
     runtime = get_runtime()
-    if runtime.platform == "metax_cuda":
+    if runtime.platform in ("metax_cuda", "cambricon_mlu"):
         return runtime.native_ops.overlap(b1, b2, mode)
     from .torch_native import overlap
 

@@ -61,7 +61,7 @@ install_env() {
   UP_BUILD_PLATFORM=none python -m pip install --no-build-isolation --no-deps -e .
   # These adapters build in-tree kernels; other adapters supply their own ops.
   case "$PLATFORM" in
-    nvidia|metax_cuda) UP_BUILD_PLATFORM="$PLATFORM" MAX_JOBS="${MAX_JOBS:-2}" python setup.py build_ext --inplace ;;
+    nvidia|metax_cuda|cambricon_mlu) UP_BUILD_PLATFORM="$PLATFORM" MAX_JOBS="${MAX_JOBS:-2}" python setup.py build_ext --inplace ;;
   esac
 }
 

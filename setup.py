@@ -12,8 +12,27 @@ def extensions():
     platform = os.environ.get("UP_BUILD_PLATFORM", "none")
     if platform == "none":
         return [], {}
+    if platform == "cambricon_mlu":
+        from torch_mlu.utils.cpp_extension import BuildExtension, MLUExtension
+
+        source = Path(__file__).parent / "up/platform/cambricon_mlu/csrc"
+        files = sorted(
+            str(path) for ext in ("*.cpp", "*.mlu") for path in source.glob(ext)
+        )
+        module = MLUExtension(
+            "up.platform.cambricon_mlu._mlu_native",
+            sources=files,
+            libraries=["cnnl"],
+            extra_compile_args={
+                "cxx": ["-O2"],
+                "cncc": ["-O3", "--bang-mlu-arch=mtp_592"],
+            },
+        )
+        return [module], {"build_ext": BuildExtension}
     if platform not in ("nvidia", "metax_cuda"):
-        raise ValueError("UP_BUILD_PLATFORM accepts none, nvidia or metax_cuda")
+        raise ValueError(
+            "UP_BUILD_PLATFORM accepts none, nvidia, metax_cuda or cambricon_mlu"
+        )
     # Import build tools only for an explicit native build; no GPU probe.
     from torch import _utils_internal
     from torch.utils.cpp_extension import CUDA_HOME, BuildExtension, CUDAExtension
