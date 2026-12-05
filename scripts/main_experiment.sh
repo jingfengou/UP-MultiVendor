@@ -25,6 +25,7 @@ case "$task" in
   detr)       cfg="$cfg/detr_r50.yaml" ;;
   *) usage ;;
 esac
+cfg=$(realpath -e "${UP_BENCH_CONFIG:-$cfg}")
 if [[ $action == config ]]; then printf '%s\n' "$cfg"; exit; fi
 work=${UP_BENCH_ROOT:-"$up/../up-bench"}
 mkdir -p "$work"
@@ -188,14 +189,27 @@ PY
   echo "Efficiency: $run/efficiency.json"
   exit 0
 fi
+# Train and evaluate with the device count requested by the same recipe.
+devices=$(python - "$cfg" <<'PY'
+import sys
+
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as recipe:
+    count = yaml.safe_load(recipe)["runtime"]["expected_world_size"]
+if type(count) is not int or count < 1:
+    raise ValueError("runtime.expected_world_size must be a positive integer")
+print(count)
+PY
+)
 if [[ $action == run ]]; then
-  bash "$up/scripts/train.sh" 4 "$cfg" --opts runtime.platform "$PLATFORM" \
+  bash "$up/scripts/train.sh" "$devices" "$cfg" --opts runtime.platform "$PLATFORM" \
     saver.save_dir "$run/outputs/checkpoints" saver.results_dir "$run/outputs/results" 2>&1 | tee train.log
   best="$run/outputs/checkpoints/ckpt_best.pth"
   test -s "$best"
 fi
 export UP_FAIR_OUTPUT_ROOT="$run/eval"
-bash "$up/scripts/evaluate.sh" 4 "$cfg" --opts runtime.platform "$PLATFORM" \
+bash "$up/scripts/evaluate.sh" "$devices" "$cfg" --opts runtime.platform "$PLATFORM" \
   saver.auto_resume false saver.resume_model "$best" \
   saver.save_dir "$run/eval/checkpoints" saver.results_dir "$run/eval/results" 2>&1 | tee eval.log
 if [[ $task == yolo26-det && $PLATFORM == nvidia ]]; then
