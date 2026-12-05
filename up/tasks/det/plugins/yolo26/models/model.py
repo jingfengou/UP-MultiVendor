@@ -1,6 +1,7 @@
 """Pinned official YOLO26 model/loss as a UP dictionary-batch module."""
 
 import random
+from types import MethodType
 
 import torch
 from torch import nn
@@ -9,6 +10,21 @@ from up.runtime import get_runtime
 from up.utils.general.registry_factory import MODULE_ZOO_REGISTRY
 
 from ..utils.source_helper import load_source, sha256
+
+
+def _mlu_select_topk_candidates(assigner, metrics, topk_mask=None):
+    """Preserve TAL counting while using an MLU-supported scatter dtype."""
+    values, indices = torch.topk(metrics, assigner.topk, dim=-1, largest=True)
+    if topk_mask is None:
+        topk_mask = (values.max(-1, keepdim=True).values > assigner.eps).expand_as(
+            indices
+        )
+    indices.masked_fill_(~topk_mask, 0)
+    # The reference counts up to topk (a small integer), exactly representable in FP32.
+    counts = torch.zeros_like(metrics, dtype=torch.float32)
+    counts.scatter_add_(-1, indices, torch.ones_like(indices, dtype=torch.float32))
+    counts.masked_fill_(counts > 1, 0)
+    return counts.to(metrics.dtype)
 
 
 @MODULE_ZOO_REGISTRY.register("official_yolo26")
@@ -146,6 +162,21 @@ class YOLO26ForUP(nn.Module):
                 module.training = training
         return True
 
+    def prepare_mlu_detection_loss(self):
+        """Set up the assigner before the training or validation loss is evaluated."""
+        network = self.network
+        if getattr(network, "criterion", None) is None:
+            network.criterion = network.init_criterion()
+        for loss in (network.criterion.one2many, network.criterion.one2one):
+            assigner = loss.assigner
+            if (
+                assigner.select_topk_candidates.__func__
+                is not _mlu_select_topk_candidates
+            ):
+                assigner.select_topk_candidates = MethodType(
+                    _mlu_select_topk_candidates, assigner
+                )
+
     def forward(self, batch):
         if self.deploy:
             result = self.network(batch["image"])
@@ -164,6 +195,8 @@ class YOLO26ForUP(nn.Module):
                         "Nonzero official multi_scale is not integrated yet"
                     )
                 random.random()
+                if batch["img"].device.type == "mlu":
+                    self.prepare_mlu_detection_loss()
             dtype = (
                 torch.float32
                 if self.training

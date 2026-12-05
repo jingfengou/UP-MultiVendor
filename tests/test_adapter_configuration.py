@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -18,6 +19,7 @@ from up.tasks.det.plugins.detr.data.data_builder import DetrDataset, DetrLoader
 from up.tasks.det.plugins.detr.utils import source_helper as detr_source
 from up.tasks.det.plugins.yolo11.runner import Yolo11Runner
 from up.tasks.det.plugins.yolo26.data.data_builder import YOLO26Loader
+from up.tasks.det.plugins.yolo26.models.model import _mlu_select_topk_candidates
 from up.tasks.det.plugins.yolo26.utils import inference_helper
 from up.tasks.det.plugins.yolo26.utils import source_helper as yolo_source
 from up.utils.env import gene_env
@@ -105,6 +107,29 @@ class AdapterConfigurationTest(unittest.TestCase):
         self.assertEqual(coco.params.imgIds, [1, 2, 3])
         self.assertEqual(coco.evalImgs, [10, 20, 30])
         self.assertIsNot(coco._paramsEval, coco.params)
+
+    @unittest.skipUnless(
+        os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
+    )
+    def test_mlu_topk_matches_pinned_yolo26_assigner(self):
+        yolo_source.load_source(
+            os.environ["YOLO26_DETECT_SOURCE"],
+            "5ff887c83031b20b0c0919b34be67bdba59e75fef445f15d1b1f39f4eaa36ab7",
+        )
+        from ultralytics.utils.tal import TaskAlignedAssigner
+
+        assigner = TaskAlignedAssigner(topk=3)
+        metrics = torch.tensor([[[9.0, 7.0, 2.0, 1.0], [0.0, 0.0, 0.0, 0.0]]])
+        partial = torch.tensor([[[True, False, False], [True, False, True]]])
+        for dtype in (torch.float16, torch.float32):
+            values = metrics.to(dtype)
+            for mask in (None, partial, ~partial):
+                torch.testing.assert_close(
+                    _mlu_select_topk_candidates(assigner, values, mask),
+                    assigner.select_topk_candidates(values, mask),
+                    rtol=0,
+                    atol=0,
+                )
 
     def test_default_runtime_uses_registered_factory(self):
         class DefaultAdapter(backend.RuntimeBackend):

@@ -54,6 +54,8 @@ class YOLO26Dataset:
         self.original_dtype = next(self.model.parameters()).dtype
         self.loss_components = None
         self.model.half() if options.half else self.model.float()
+        if self.task == "detect" and device.type == "mlu":
+            adapter.prepare_mlu_detection_loss()
 
     def update_metrics(self, output):
         validator = self.validator
