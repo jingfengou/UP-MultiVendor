@@ -1,0 +1,134 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <math.h>
+#include <stdint.h>
+
+namespace up::mlu {
+namespace {
+struct XY { float x, y; };
+struct Footprint {
+  XY center, half_size, axis, extent;
+  XY corners[4];
+};
+static_assert(sizeof(Footprint) == 16 * sizeof(float));
+
+__mlu_func__ XY delta(XY a, XY b) { return {a.x - b.x, a.y - b.y}; }
+__mlu_func__ float cross(XY a, XY b) { return a.x * b.y - a.y * b.x; }
+
+__mlu_global__ void footprints(const float* boxes, Footprint* out, int count) {
+  for (int i = taskId; i < count; i += taskDim) {
+    const float* b = boxes + static_cast<int64_t>(i) * 7;
+    Footprint f;
+    f.center = {b[0], b[1]};
+    f.half_size = {b[3] * .5f, b[4] * .5f};
+    const float c = cosf(b[6]), s = sinf(b[6]);
+    f.axis = {c, s};
+    f.extent = {fabsf(c) * f.half_size.x + fabsf(s) * f.half_size.y,
+                fabsf(s) * f.half_size.x + fabsf(c) * f.half_size.y};
+    for (int k = 0; k < 4; ++k) {
+      const float x = (k == 1 || k == 2) ? f.half_size.x : -f.half_size.x;
+      const float y = k >= 2 ? f.half_size.y : -f.half_size.y;
+      f.corners[k] = {b[0] + (x*c - y*s), b[1] + (x*s + y*c)};
+    }
+    out[i] = f;
+  }
+}
+
+__mlu_func__ bool contains(const Footprint& box, XY point) {
+  const XY d = delta(point, box.center);
+  return fabsf(d.x * box.axis.x + d.y * box.axis.y) < box.half_size.x + .01f &&
+         fabsf(d.y * box.axis.x - d.x * box.axis.y) < box.half_size.y + .01f;
+}
+
+// Include near-edge corners as in UP's iou3d_nms_kernel.cu. A separating
+// axis in world coordinates has at most sqrt(2) * 0.01 extra reach.
+__mlu_func__ float intersection_area(const Footprint& a, const Footprint& b) {
+  if (fabsf(a.center.x - b.center.x) > a.extent.x + b.extent.x + .015f ||
+      fabsf(a.center.y - b.center.y) > a.extent.y + b.extent.y + .015f) return 0;
+  XY polygon[24];
+  int count = 0;
+  for (int i = 0; i < 4; ++i) {
+    if (contains(b, a.corners[i])) polygon[count++] = a.corners[i];
+    if (contains(a, b.corners[i])) polygon[count++] = b.corners[i];
+    const XY u = delta(a.corners[(i+1)%4], a.corners[i]);
+    for (int j = 0; j < 4; ++j) {
+      const XY v = delta(b.corners[(j+1)%4], b.corners[j]);
+      const float det = cross(u, v);
+      if (det == 0) continue;
+      const XY d = delta(b.corners[j], a.corners[i]);
+      const float t = cross(d,v) / det, q = cross(d,u) / det;
+      if (t > 0 && t < 1 && q > 0 && q < 1)
+        polygon[count++] = {a.corners[i].x + t*u.x, a.corners[i].y + t*u.y};
+    }
+  }
+  if (count < 3) return 0;
+  XY center{0,0};
+  for (int i = 0; i < count; ++i) { center.x += polygon[i].x; center.y += polygon[i].y; }
+  center.x /= count;
+  center.y /= count;
+  float angles[24];
+  for (int i = 0; i < count; ++i) {
+    const XY p = delta(polygon[i], center);
+    const float angle = atan2f(p.y, p.x);
+    int j = i;
+    while (j > 0 && angles[j-1] > angle) {
+      polygon[j] = polygon[j-1]; angles[j] = angles[j-1]; --j;
+    }
+    polygon[j] = p; angles[j] = angle;
+  }
+  float area = 0;
+  for (int i = 0; i < count; ++i) area += cross(polygon[i], polygon[(i+1)%count]);
+  return fabsf(area) * .5f;
+}
+
+__mlu_func__ float iou(const Footprint& a, const Footprint& b, float overlap) {
+  const float total = 4 * (a.half_size.x*a.half_size.y + b.half_size.x*b.half_size.y);
+  return overlap / fmaxf(total - overlap, 1e-8f);
+}
+
+__mlu_global__ void pairs(const Footprint* a, const Footprint* b, float* out,
+                          int rows, int cols, bool normalized) {
+  for (int64_t i = taskId; i < static_cast<int64_t>(rows)*cols; i += taskDim) {
+    const Footprint x = a[i/cols], y = b[i%cols];
+    const float area = intersection_area(x,y);
+    out[i] = normalized ? iou(x,y,area) : area;
+  }
+}
+
+__mlu_global__ void masks(const Footprint* boxes, uint32_t* out, int count, float threshold, bool normal) {
+  const int words = (count + 31) / 32;
+  for (int i = taskId; i < count*words; i += taskDim) {
+    const int row = i / words, col = (i % words)*32;
+    const Footprint a = boxes[row];
+    uint32_t bits = 0;
+    for (int j = 0; j < 32 && col+j < count; ++j) {
+      if (col+j <= row) continue;
+      const Footprint b = boxes[col+j];
+      float area;
+      if (normal) {
+        const float dx = fminf(a.center.x+a.half_size.x,b.center.x+b.half_size.x) -
+                         fmaxf(a.center.x-a.half_size.x,b.center.x-b.half_size.x);
+        const float dy = fminf(a.center.y+a.half_size.y,b.center.y+b.half_size.y) -
+                         fmaxf(a.center.y-a.half_size.y,b.center.y-b.half_size.y);
+        area = fmaxf(dx,0)*fmaxf(dy,0);
+      } else {
+        area = intersection_area(a,b);
+      }
+      if (iou(a,b,area) > threshold) bits |= uint32_t{1} << j;
+    }
+    out[i] = bits;
+  }
+}
+}  // namespace
+
+void launch_prepare_boxes(const float* boxes, float* out, int n, cnrtQueue_t queue) {
+  footprints<<<cnrtDim3_t{32,1,1},cnrtFuncTypeBlock,queue>>>(boxes,reinterpret_cast<Footprint*>(out),n);
+}
+void launch_pair_area(const float* a, const float* b, float* out, int n, int m, bool normalized, cnrtQueue_t queue) {
+  pairs<<<cnrtDim3_t{32,1,1},cnrtFuncTypeBlock,queue>>>(reinterpret_cast<const Footprint*>(a),
+      reinterpret_cast<const Footprint*>(b),out,n,m,normalized);
+}
+void launch_box_masks(const float* boxes, uint32_t* out, int n, float t, bool normal, cnrtQueue_t queue) {
+  masks<<<cnrtDim3_t{32,1,1},cnrtFuncTypeBlock,queue>>>(reinterpret_cast<const Footprint*>(boxes),out,n,t,normal);
+}
+}  // namespace up::mlu

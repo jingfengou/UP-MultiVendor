@@ -1,0 +1,303 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <math.h>
+#include <stdint.h>
+
+namespace up::mlu {
+
+struct PointBox {
+  float x, y, z, hx, hy, hz, cosine, sine;
+};
+
+__mlu_func__ PointBox read_box(const float* box, const float* widths, float added) {
+  return {box[0], box[1], box[2], (box[3] + (widths ? widths[0] : added)) * .5f,
+          (box[4] + (widths ? widths[1] : added)) * .5f,
+          (box[5] + (widths ? widths[2] : added)) * .5f, cosf(box[6]), sinf(box[6])};
+}
+
+__mlu_func__ bool inside(const float* point, PointBox box, float& x, float& y, float& z) {
+  const float dx = point[0] - box.x;
+  const float dy = point[1] - box.y;
+  z = point[2] - box.z;
+  x = dx * box.cosine + dy * box.sine;
+  y = -dx * box.sine + dy * box.cosine;
+  return fabsf(x) < box.hx + 1e-5f && fabsf(y) < box.hy + 1e-5f && fabsf(z) <= box.hz;
+}
+
+__mlu_global__ void prepare_boxes(const float* boxes, PointBox* prepared, int64_t count) {
+  for (int64_t i = taskId; i < count; i += taskDim) {
+    prepared[i] = read_box(boxes + i * 7, nullptr, 0.0f);
+  }
+}
+
+__mlu_global__ void query_points(const float* points, const PointBox* boxes, int* output,
+                                 int64_t total, int count, int num_boxes) {
+  for (int64_t i = taskId; i < total; i += taskDim) {
+    const float* point = points + i * 3;
+    const PointBox* batch = boxes + i / count * num_boxes;
+    int index = -1;
+    float x, y, z;
+    for (int j = 0; j < num_boxes; ++j) {
+      if (inside(point, batch[j], x, y, z)) {
+        index = j;
+        break;
+      }
+    }
+    output[i] = index;
+  }
+}
+
+constexpr int kPointTile = 128;
+
+__mlu_global__ void query_points_tiled(const float* points, const PointBox* boxes, int* output,
+                                       int batch, int count, int num_boxes) {
+  __nram__ float packed[3 * kPointTile];
+  __nram__ float x[kPointTile], y[kPointTile], z[kPointTile];
+  __nram__ float dx[kPointTile], dy[kPointTile], tmp[kPointTile], local[kPointTile];
+  __nram__ float mask[kPointTile], hit[kPointTile], limit[kPointTile], result[kPointTile], zero[kPointTile];
+  __nram__ int indices[kPointTile];
+  const int tiles = (count + kPointTile - 1) / kPointTile;
+  __bang_write_value(zero, kPointTile, 0.0f);
+  for (int64_t job = taskId; job < static_cast<int64_t>(batch) * tiles; job += taskDim) {
+    const int offset = job % tiles * kPointTile;
+    const int valid = count - offset < kPointTile ? count - offset : kPointTile;
+    const int length = (valid + 63) / 64 * 64;
+    const int64_t start = job / tiles * count + offset;
+    const PointBox* box_set = boxes + job / tiles * num_boxes;
+    __memcpy(packed, points + start * 3, 3 * valid * sizeof(float), GDRAM2NRAM);
+    for (int i = 0; i < valid; ++i) {
+      x[i] = packed[3 * i];
+      y[i] = packed[3 * i + 1];
+      z[i] = packed[3 * i + 2];
+    }
+    for (int i = valid; i < length; ++i) x[i] = y[i] = z[i] = 0.0f;
+    __bang_write_value(result, length, 0.0f);
+    for (int i = 0; i < num_boxes; ++i) {
+      const PointBox box = box_set[i];
+      __bang_add_scalar(dx, x, -box.x, length);
+      __bang_add_scalar(dy, y, -box.y, length);
+      __bang_mul_scalar(local, dx, box.cosine, length);
+      __bang_mul_scalar(tmp, dy, box.sine, length);
+      __bang_add(local, local, tmp, length);
+      __bang_abs(local, local, length);
+      __bang_write_value(limit, length, box.hx + 1e-5f);
+      __bang_lt(hit, local, limit, length);
+
+      __bang_mul_scalar(local, dx, -box.sine, length);
+      __bang_mul_scalar(tmp, dy, box.cosine, length);
+      __bang_add(local, local, tmp, length);
+      __bang_abs(local, local, length);
+      __bang_write_value(limit, length, box.hy + 1e-5f);
+      __bang_lt(mask, local, limit, length);
+      __bang_mul(hit, hit, mask, length);
+
+      __bang_add_scalar(local, z, -box.z, length);
+      __bang_abs(local, local, length);
+      __bang_write_value(limit, length, box.hz);
+      __bang_le(mask, local, limit, length);
+      __bang_mul(hit, hit, mask, length);
+
+      __bang_eq(mask, result, zero, length);
+      __bang_mul(hit, hit, mask, length);
+      __bang_mul_scalar(hit, hit, static_cast<float>(i + 1), length);
+      __bang_add(result, result, hit, length);
+    }
+    __bang_add_scalar(result, result, -1.0f, length);
+    __bang_float2int32_rn(indices, result, length, 0);
+    __memcpy(output + start, indices, valid * sizeof(int), NRAM2GDRAM);
+  }
+}
+
+__mlu_global__ void roi_point(const float* points, const float* features, const float* boxes,
+                               float* output, int* empty, int* indices, int64_t total, int count,
+                               int num_boxes, int channels, int sampled,
+                               float extra_x, float extra_y, float extra_z) {
+  constexpr int kChunk = 128;
+  constexpr int kLocalSamples = 512;
+  constexpr int kOutputTile = 8192;
+  __nram__ float point_block[kChunk * 3];
+  __nram__ float rows[kOutputTile];
+  __nram__ int local[kLocalSamples];
+  const float extra[] = {extra_x, extra_y, extra_z};
+  for (int64_t i = taskId; i < total; i += taskDim) {
+    const auto box = read_box(boxes + i * 7, extra, 0.0f);
+    const int64_t batch = i / num_boxes;
+    const float* p = points + batch * count * 3;
+    const float* f = features + batch * count * channels;
+    int* selected = sampled <= kLocalSamples ? local : indices + i * sampled;
+    int size = 0;
+    for (int start = 0; start < count && size < sampled; start += kChunk) {
+      const int length = count - start < kChunk ? count - start : kChunk;
+      __memcpy(point_block, p + static_cast<int64_t>(start) * 3,
+               length * 3 * sizeof(float), GDRAM2NRAM);
+      for (int row = 0; row < length && size < sampled; ++row) {
+        float x, y, z;
+        if (inside(point_block + row * 3, box, x, y, z)) selected[size++] = start + row;
+      }
+    }
+    empty[i] = size == 0;
+
+    float* destination = output + i * sampled * (channels + 3);
+    const int stride = channels + 3;
+    if (!size) {
+      __bang_write_value(rows, kOutputTile, 0.0f);
+      const int64_t total = static_cast<int64_t>(sampled) * stride;
+      for (int64_t start = 0; start < total; start += kOutputTile) {
+        const int n = total - start < kOutputTile ? total - start : kOutputTile;
+        __memcpy(destination + start, rows, n * sizeof(float), NRAM2GDRAM);
+      }
+    } else if (stride <= kOutputTile) {
+      const int rows_per_tile = kOutputTile / stride;
+      for (int start = 0; start < sampled; start += rows_per_tile) {
+        const int n = sampled - start < rows_per_tile ? sampled - start : rows_per_tile;
+        for (int j = 0; j < n; ++j) {
+          const int64_t index = selected[(start + j) % size];
+          __memcpy(rows + j * stride, p + index * 3, 3 * sizeof(float), GDRAM2NRAM);
+          if (channels) {
+            __memcpy(rows + j * stride + 3, f + index * channels,
+                     channels * sizeof(float), GDRAM2NRAM);
+          }
+        }
+        __memcpy(destination + static_cast<int64_t>(start) * stride, rows,
+                 n * stride * sizeof(float), NRAM2GDRAM);
+      }
+    } else {
+      for (int row = 0; row < sampled; ++row) {
+        const int64_t index = selected[row % size];
+        destination[0] = p[index * 3];
+        destination[1] = p[index * 3 + 1];
+        destination[2] = p[index * 3 + 2];
+        for (int channel = 0; channel < channels; ++channel) {
+          destination[channel + 3] = f[index * channels + channel];
+        }
+        destination += stride;
+      }
+    }
+  }
+}
+
+__mlu_func__ int voxel_coord(float position, float extent, int size) {
+  if (extent <= 0) return 0;
+  const int i = static_cast<int>((position + extent) / (2.0f * extent / size));
+  return i < 0 ? 0 : i >= size ? size - 1 : i;
+}
+
+__mlu_global__ void assign_voxels(const float* rois, const float* points, int* slots,
+                                    int boxes, int count, int nx, int ny, int nz, int capacity) {
+  const int64_t voxels = static_cast<int64_t>(nx) * ny * nz;
+  for (int roi = taskId; roi < boxes; roi += taskDim) {
+    const auto box = read_box(rois + roi * 7, nullptr, 0.0f);
+    int* local = slots + roi * voxels * capacity;
+    for (int point = 0; point < count; ++point) {
+      float x, y, z;
+      if (!inside(points + point * 3, box, x, y, z)) continue;
+      const int64_t voxel =
+          (static_cast<int64_t>(voxel_coord(x, box.hx, nx)) * ny + voxel_coord(y, box.hy, ny)) *
+              nz + voxel_coord(z, box.hz, nz);
+      int* entries = local + voxel * capacity;
+      const int used = entries[0];
+      if (used + 1 < capacity) {
+        entries[used + 1] = point;
+        entries[0] = used + 1;
+      }
+    }
+  }
+}
+
+template <bool Backward, bool Maximum>
+__mlu_global__ void voxel_reduce(const float* values, const int* slots, int* argmax,
+                                  float* output, int64_t size, int channels, int capacity) {
+  __nram__ float scalar[64];
+  for (int64_t i = taskId; i < size; i += taskDim) {
+    const int* indices = slots + i / channels * capacity;
+    const int used = indices[0], channel = i % channels;
+    if constexpr (Backward) {
+      if (used == 0) continue;
+      const float value = values[i];
+      if constexpr (Maximum) {
+        scalar[0] = value;
+        __bang_atomic_reduce_add(output + static_cast<int64_t>(argmax[i]) * channels + channel, scalar, 1);
+      } else {
+        for (int j = 1; j <= used; ++j) {
+          scalar[0] = value / used;
+          __bang_atomic_reduce_add(output + static_cast<int64_t>(indices[j]) * channels + channel, scalar, 1);
+        }
+      }
+    } else {
+      float value = 0.0f;
+      if (used > 0) {
+        if constexpr (Maximum) {
+          int winner = indices[1];
+          value = values[static_cast<int64_t>(winner) * channels + channel];
+          for (int j = 2; j <= used; ++j) {
+            const float other = values[static_cast<int64_t>(indices[j]) * channels + channel];
+            if (other > value) {
+              winner = indices[j];
+              value = other;
+            }
+          }
+          argmax[i] = winner;
+        } else {
+          for (int j = 1; j <= used; ++j) {
+            value += values[static_cast<int64_t>(indices[j]) * channels + channel];
+          }
+          value /= used;
+        }
+      }
+      output[i] = value;
+    }
+  }
+}
+
+void launch_query(const float* points, const float* boxes, float* scratch, int* output,
+                  int batch, int count, int num_boxes, cnrtQueue_t queue) {
+  const cnrtDim3_t launch{32, 1, 1};
+  auto* prepared = reinterpret_cast<PointBox*>(scratch);
+  prepare_boxes<<<launch, cnrtFuncTypeBlock, queue>>>(boxes, prepared,
+      static_cast<int64_t>(batch) * num_boxes);
+  if (count >= 256 && num_boxes < (1 << 24)) {
+    query_points_tiled<<<launch, cnrtFuncTypeBlock, queue>>>(points, prepared, output, batch, count, num_boxes);
+  } else {
+    query_points<<<launch, cnrtFuncTypeBlock, queue>>>(
+        points, prepared, output, static_cast<int64_t>(batch) * count, count, num_boxes);
+  }
+}
+
+void launch_roipoint(const float* points, const float* features, const float* boxes,
+                     float* output, int* empty, int* indices, int batch, int count,
+                     int num_boxes, int channels, int sampled, float x, float y, float z,
+                     cnrtQueue_t queue) {
+  const cnrtDim3_t launch{32, 1, 1};
+  roi_point<<<launch, cnrtFuncTypeBlock, queue>>>(
+      points, features, boxes, output, empty, indices, static_cast<int64_t>(batch) * num_boxes,
+      count, num_boxes, channels, sampled, x, y, z);
+}
+
+void launch_voxel_assignment(const float* rois, const float* points, int* slots,
+                              int boxes, int count, int x, int y, int z, int capacity,
+                              cnrtQueue_t queue) {
+  const cnrtDim3_t launch{32, 1, 1};
+  assign_voxels<<<launch, cnrtFuncTypeBlock, queue>>>(rois, points, slots, boxes, count,
+                                                      x, y, z, capacity);
+}
+
+void launch_voxel_reduce(const float* values, const int* slots, int* argmax, float* output,
+                          int64_t count, int channels, int capacity, bool backward,
+                          bool maximum, cnrtQueue_t queue) {
+  const cnrtDim3_t launch{32, 1, 1};
+  if (backward && maximum) {
+    voxel_reduce<true, true><<<launch, cnrtFuncTypeBlock, queue>>>(
+        values, slots, argmax, output, count, channels, capacity);
+  } else if (backward) {
+    voxel_reduce<true, false><<<launch, cnrtFuncTypeBlock, queue>>>(
+        values, slots, argmax, output, count, channels, capacity);
+  } else if (maximum) {
+    voxel_reduce<false, true><<<launch, cnrtFuncTypeBlock, queue>>>(
+        values, slots, argmax, output, count, channels, capacity);
+  } else {
+    voxel_reduce<false, false><<<launch, cnrtFuncTypeBlock, queue>>>(
+        values, slots, argmax, output, count, channels, capacity);
+  }
+}
+
+}  // namespace up::mlu

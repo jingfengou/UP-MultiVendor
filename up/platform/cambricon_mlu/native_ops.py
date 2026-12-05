@@ -8,6 +8,7 @@ from up.platform.native import NativeOps as NativeOpsContract
 
 from . import (
     cpp_focal,
+    cpp_geometry,
     cpp_ops,
     cpp_regions,
     focal_ops,
@@ -56,10 +57,10 @@ class NativeOps(NativeOpsContract):
     softmax_focal = staticmethod(cpp_focal.softmax_focal)
     cross_focal = staticmethod(cpp_focal.cross_focal)
 
-    bev_iou = staticmethod(geometry_ops.bev_iou)
-    iou3d = staticmethod(geometry_ops.iou3d)
-    nms3d = staticmethod(geometry_ops.nms3d)
-    nms3d_normal = staticmethod(geometry_ops.nms3d_normal)
-    points_in_boxes = staticmethod(geometry_ops.points_in_boxes)
-    roiaware = staticmethod(geometry_ops.roiaware)
-    roipoint = staticmethod(geometry_ops.roipoint)
+    bev_iou = staticmethod(cpp_geometry.bev_iou)
+    iou3d = staticmethod(cpp_geometry.iou3d)
+    nms3d = staticmethod(cpp_geometry.nms3d)
+    nms3d_normal = staticmethod(cpp_geometry.nms3d_normal)
+    points_in_boxes = staticmethod(cpp_geometry.points_in_boxes)
+    roiaware = staticmethod(cpp_geometry.roiaware)
+    roipoint = staticmethod(cpp_geometry.roipoint)

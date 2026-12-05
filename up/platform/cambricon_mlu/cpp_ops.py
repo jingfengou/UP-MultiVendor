@@ -18,8 +18,15 @@ _VERIFIED = frozenset(
         "sigmoid_focal",
         "psroi_align",
         "softmax_focal",
+        "bev_iou",
+        "iou3d",
+        "nms3d",
         "psroi_pool",
         "cross_focal",
+        "nms3d_normal",
+        "points_in_boxes",
+        "roiaware",
+        "roipoint",
     }
 )
 

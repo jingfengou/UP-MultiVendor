@@ -154,6 +154,7 @@ inline void fill_bytes(const at::Tensor& tensor, int value, cnrtQueue_t queue) {
 
 using pybind11::module_;
 void bind_regions(module_& module);
+void bind_geometry(module_& module);
 void bind_focal_extra(module_& module);
 
 }  // namespace up::mlu

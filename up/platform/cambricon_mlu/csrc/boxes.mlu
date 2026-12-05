@@ -1,0 +1,65 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <stdint.h>
+
+namespace up::mlu {
+
+__mlu_func__ float minimum(float a, float b) { return a < b ? a : b; }
+__mlu_func__ float maximum(float a, float b) { return a > b ? a : b; }
+
+template <bool Backward>
+__mlu_global__ void combine_3d(const float* a, const float* b, const float* bev, const float* upstream,
+                                float* output, float* da, float* db, int rows, int cols) {
+  __nram__ float scalar[64];
+  const int64_t count = static_cast<int64_t>(rows) * cols;
+  for (int64_t i = taskId; i < count; i += taskDim) {
+    const int64_t ai = i / cols * 7;
+    const int64_t bi = i % cols * 7;
+    const float* x = a + ai;
+    const float* y = b + bi;
+    const float ax = x[3] * x[4], ay = y[3] * y[4];
+    const float area = bev[i];
+    const float lower_x = x[2] - 0.5f * x[5], upper_x = x[2] + 0.5f * x[5];
+    const float lower_y = y[2] - 0.5f * y[5], upper_y = y[2] + 0.5f * y[5];
+    const float distance = minimum(upper_x, upper_y) - maximum(lower_x, lower_y);
+    const float overlap = area * maximum(distance, 0.0f);
+    const float union_volume = ax * x[5] + ay * y[5] - overlap;
+    const float denominator = maximum(union_volume, 1e-6f);
+    if constexpr (!Backward) {
+      output[i] = overlap / denominator;
+    } else {
+      if (!overlap && (area == 0 || distance < 0)) continue;
+      const float grad = upstream[i];
+      const float grad_volume = union_volume >= 1e-6f ? -grad * overlap / (denominator * denominator) : 0.0f;
+      const float grad_inter = (grad / denominator - grad_volume) * area * (distance >= 0);
+      for (int side = 0; side < 2; ++side) {
+        float* d = side == 0 ? da : db;
+        if (!d) continue;
+        const float* box = side == 0 ? x : y;
+        d += side == 0 ? ai : bi;
+        const float upper = upper_x == upper_y ? 0.5f : ((upper_x < upper_y) == (side == 0));
+        const float lower = lower_x == lower_y ? 0.5f : ((lower_x > lower_y) == (side == 0));
+        scalar[0] = grad_inter * (upper - lower);
+        __bang_atomic_reduce_add(d + 2, scalar, 1);
+        scalar[0] = grad_volume * box[4] * box[5];
+        __bang_atomic_reduce_add(d + 3, scalar, 1);
+        scalar[0] = grad_volume * box[3] * box[5];
+        __bang_atomic_reduce_add(d + 4, scalar, 1);
+        scalar[0] = grad_volume * box[3] * box[4] + grad_inter * 0.5f * (upper + lower);
+        __bang_atomic_reduce_add(d + 5, scalar, 1);
+      }
+    }
+  }
+}
+
+void launch_iou3d(const float* a, const float* b, const float* bev, const float* upstream,
+                   float* output, float* da, float* db, int rows, int cols, cnrtQueue_t queue) {
+  const cnrtDim3_t launch{32, 1, 1};
+  if (upstream) {
+    combine_3d<true><<<launch, cnrtFuncTypeBlock, queue>>>(a, b, bev, upstream, output, da, db, rows, cols);
+  } else {
+    combine_3d<false><<<launch, cnrtFuncTypeBlock, queue>>>(a, b, bev, upstream, output, da, db, rows, cols);
+  }
+}
+
+}  // namespace up::mlu
