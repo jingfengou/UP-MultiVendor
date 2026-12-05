@@ -24,7 +24,7 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ```bash
 mkdir -p up-work && cd up-work
-git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
+git clone --depth 1 --branch feat/mlu590-adapter https://github.com/jingfengou/UP-MultiVendor.git
 ```
 
 **沐曦 C500** · 先登录沐曦开发者平台获取实验镜像。[C500 安装与运行指南](docs/platform/METAX_C500.md) 包含容器启动、已有数据和权重挂载、训练及单图推理命令。
@@ -59,28 +59,48 @@ bash scripts/main_experiment.sh install "$TASK"
 
 安装脚本通过 [setup.py](setup.py) 编译平台算子。训练机访问 GitHub 较慢时，可[从联网机器传入源码](docs/platform/MAIN_EXPERIMENTS.md#复用源码包)。
 
-### 训练（NVIDIA / 沐曦 C500）
+### Python API：训练与单图推理
+
+以下示例使用 YOLOX-S。先在仓库根目录准备 COCO 2017，已有数据时将 `COCO_ROOT` 设为包含 `train2017/`、`val2017/` 和 `annotations/` 的目录。
 
 ```bash
-# 分类任务先用已获 ImageNet-1K 访问权限的账号执行 hf auth login
-bash scripts/main_experiment.sh prepare "$TASK"       # 下载数据并准备任务依赖
-bash scripts/main_experiment.sh run "$TASK" accuracy  # 四卡训练并验证
+export PLATFORM=cambricon_mlu  # nvidia / metax_cuda / cambricon_mlu
+export CONFIG="$PWD/configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml"
+export COCO_ROOT="${UP_BENCH_ROOT:-$PWD/../up-bench}/data/coco"
+# 首次下载数据时运行：bash scripts/main_experiment.sh prepare yolox-s
+RUN_DIR=$(mktemp -d)
+cd "$RUN_DIR"
+ln -s "$COCO_ROOT" coco
 ```
 
-### 图片推理（NVIDIA / 沐曦 C500）
+将以下代码保存为 `train.py`，运行 `python train.py`。卡数由 YAML 的 `runtime.expected_world_size` 指定，YOLOX-S 主实验使用四卡。
 
-`CHECKPOINT` 指向训练命令打印的运行目录下的 `outputs/checkpoints/ckpt_best.pth`。`IMAGE` 可以是单张图片或图片目录，结果写入 `predictions/`。
+```python
+import os
+from up.apis import train
+
+if __name__ == "__main__":
+    train(os.environ["CONFIG"], platform=os.environ["PLATFORM"])
+```
+
+训练后，在同一目录运行单图推理。`predict` 返回模型预测，YOLOX-S 的每行检测结果为原图坐标 `[x1, y1, x2, y2, score, class_id]`。
 
 ```bash
-TASK=yolox-s  # yolox-s / resnet50 / yolo26-det / yolo26-cls / detr
-CHECKPOINT=/path/to/ckpt_best.pth
-IMAGE=/path/to/image.jpg
+python - <<'PY'
+import os
+from up.apis import predict
 
-bash scripts/main_experiment.sh prepare-inference "$TASK"
-CONFIG=$(bash scripts/main_experiment.sh config "$TASK")
-bash scripts/inference.sh "$CONFIG" "$CHECKPOINT" "$IMAGE" \
-  --vis_dir predictions --opts runtime.platform "$PLATFORM"
+result = predict(
+    os.environ["CONFIG"],
+    "outputs/checkpoints/ckpt_best.pth",
+    "coco/val2017/000000397133.jpg",
+    platform=os.environ["PLATFORM"],
+)
+print(result[0]["dt_bboxes"])
+PY
 ```
+
+[其他模型的配置、数据和初始权重](docs/platform/MAIN_EXPERIMENTS.md)
 
 ### 新平台适配
 
