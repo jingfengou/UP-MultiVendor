@@ -135,24 +135,17 @@ def main(args):
         "no_running_config": args.no_running_config,
         "opts": args.opts,
     }
-    train_phase = args.phase
-    cfg["runtime"] = cfg.setdefault("runtime", {})
-    runner_cfg = cfg["runtime"].get("runner", {})
-    runner_cfg["type"] = runner_cfg.get("type", "base")
-    runner_cfg["kwargs"] = runner_cfg.get("kwargs", {})
-    cfg["runtime"]["runner"] = runner_cfg
-    training = True
-    if args.evaluate:
-        training = False
-        train_phase = "eval"
-    send_info(cfg, train_phase)
-    runner_cfg["kwargs"]["training"] = training
-    runner = RUNNER_REGISTRY.get(runner_cfg["type"])(cfg, **runner_cfg["kwargs"])
-    train_func = {"train": runner.train, "eval": runner.evaluate}
-    # 训练内验证和 --evaluate 共用同一 Runner 和设备选择。
-
-    train_func[train_phase]()
-    finalize()
+    phase = "eval" if args.evaluate else args.phase
+    runner_cfg = cfg.setdefault("runtime", {}).setdefault("runner", {})
+    runner_type = runner_cfg.setdefault("type", "base")
+    kwargs = runner_cfg.setdefault("kwargs", {})
+    send_info(cfg, phase)
+    kwargs["training"] = not args.evaluate
+    try:
+        runner = RUNNER_REGISTRY.get(runner_type)(cfg, **kwargs)
+        {"train": runner.train, "eval": runner.evaluate}[phase]()
+    finally:
+        finalize()
 
 
 def _main(args):
