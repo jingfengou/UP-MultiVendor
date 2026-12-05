@@ -5,15 +5,31 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import numpy as np
 import torch
+from PIL import Image
 
 from up.apis.inference import BaseInference
 from up.runner.base_runner import BaseRunner
 from up.tasks.det.plugins.detr.data.data_builder import DetrDataset
 from up.tasks.det.plugins.detr.models.detr import OfficialDetr
+from up.utils.general.vis_helper import PLTVisualizer
 
 
 class PredictionBoundaries(unittest.TestCase):
+    def test_detection_renderer_writes_image_without_visible_boxes(self):
+        image = np.full((32, 32, 3), [20, 90, 160], dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as directory:
+            renderer = PLTVisualizer(vis_dir=directory, ext="png")
+            for name, boxes in (
+                ("empty", np.empty((0, 5))),
+                ("below_threshold", np.array([[1, 1, 20, 20, 0.1]])),
+            ):
+                with self.subTest(name=name):
+                    renderer.vis(image, boxes, np.zeros(len(boxes), dtype=int), name)
+                    with Image.open(Path(directory, name + ".png")) as result:
+                        np.testing.assert_array_equal(result.convert("RGB"), image)
+
     def test_predict_image_needs_no_evaluator_or_renderer(self):
         predictor = object.__new__(BaseInference)
         predictor.fetch = Mock(return_value=torch.ones(1, 2))

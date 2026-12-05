@@ -484,9 +484,6 @@ class PLTVisualizer(BaseVisualizer):
 
     def vis(self, im, boxes, classes, filename, ig_boxes=None):
         """Visual debugging of detections."""
-        if boxes is None or boxes.shape[0] == 0 or max(boxes[:, 4]) < self.thresh:
-            return
-
         color_list = colormap(rgb=True) / 255
 
         fig = plt.figure(frameon=False)
