@@ -1,7 +1,7 @@
 num_classes: &classes 80
 official: &official
   source: ${YOLO26_DETECT_SOURCE}
-  package_sha256: e728df18d726470c1d2e658e9de54d65869bc017f8c710063d6295f522e87949
+  package_sha256: 1329fc1743f5932a6c19a8237bb721adee884fd330ae25cdd6ce14f582c4a4d6
 runtime: &runtime
   platform: nvidia
   task_names: det

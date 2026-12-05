@@ -119,6 +119,35 @@ class TrainingContracts(unittest.TestCase):
     @unittest.skipUnless(
         os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
     )
+    def test_weighted_targets_match_dense_one_hot(self):
+        load_detection_backend()
+        from ultralytics.utils.tal import TaskAlignedAssigner
+
+        assigner = TaskAlignedAssigner(num_classes=4)
+        assigner.bs, assigner.n_max_boxes = 2, 2
+        labels = torch.tensor([[[1], [3]], [[0], [1]]])
+        boxes = torch.arange(16).reshape(2, 2, 4).float()
+        indices = torch.tensor([[0, 0, 1], [1, 0, 1]])
+        for foreground in (
+            torch.ones_like(indices),
+            indices,
+            torch.zeros_like(indices),
+        ):
+            dense = assigner.get_targets(labels, boxes, indices, foreground)
+            expected = torch.nn.functional.one_hot(dense[0], num_classes=4)
+            expected = expected * foreground.bool().unsqueeze(-1)
+            torch.testing.assert_close(dense[2], expected, atol=0, rtol=0)
+            for dtype in (torch.float16, torch.float32):
+                weights = torch.linspace(0, 1, 6, dtype=dtype).reshape(2, 3, 1)
+                actual = assigner.get_targets(
+                    labels, boxes, indices, foreground, weights
+                )
+                for x, y in zip(actual, (*dense[:2], expected * weights)):
+                    torch.testing.assert_close(x, y, atol=0, rtol=0)
+
+    @unittest.skipUnless(
+        os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
+    )
     def test_grouped_muon_preserves_parameter_order_and_momentum(self):
         load_detection_backend()
         from ultralytics.optim.muon import MuSGD

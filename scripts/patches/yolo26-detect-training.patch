@@ -119,10 +119,29 @@ index 6e3dabb..96a05e5 100644
 
                      # SGD update
 diff --git a/ultralytics/utils/tal.py b/ultralytics/utils/tal.py
-index ebfb710..5495765 100644
+index ebfb710..0237ae4 100644
 --- a/ultralytics/utils/tal.py
 +++ b/ultralytics/utils/tal.py
-@@ -182,20 +182,14 @@ class TaskAlignedAssigner(nn.Module):
+@@ -125,15 +125,14 @@ class TaskAlignedAssigner(nn.Module):
+
+         target_gt_idx, fg_mask, mask_pos = self.select_highest_overlaps(mask_pos, overlaps, self.n_max_boxes, align_metric)
+
+-        # Assigned target
+-        target_labels, target_bboxes, target_scores = self.get_targets(gt_labels, gt_bboxes, target_gt_idx, fg_mask)
+-
+         # Normalize
+         align_metric *= mask_pos
+         pos_align_metrics = align_metric.amax(dim=-1, keepdim=True)  # b, max_num_obj
+         pos_overlaps = (overlaps * mask_pos).amax(dim=-1, keepdim=True)  # b, max_num_obj
+         norm_align_metric = (align_metric * pos_overlaps / (pos_align_metrics + self.eps)).amax(-2).unsqueeze(-1)
+-        target_scores = target_scores * norm_align_metric
++        target_labels, target_bboxes, target_scores = self.get_targets(
++            gt_labels, gt_bboxes, target_gt_idx, fg_mask, norm_align_metric
++        )
+
+         return target_labels, target_bboxes, target_scores, fg_mask.bool(), target_gt_idx
+
+@@ -182,20 +181,14 @@ class TaskAlignedAssigner(nn.Module):
          na = pd_bboxes.shape[-2]
          mask_gt = mask_gt.bool()  # b, max_num_obj, h*w
          overlaps = torch.zeros([self.bs, self.n_max_boxes, na], dtype=pd_bboxes.dtype, device=pd_bboxes.device)
@@ -151,7 +170,7 @@ index ebfb710..5495765 100644
          return align_metric, overlaps
 
      def iou_calculation(self, gt_bboxes, pd_bboxes):
-@@ -234,11 +228,7 @@ class TaskAlignedAssigner(nn.Module):
+@@ -234,16 +227,12 @@ class TaskAlignedAssigner(nn.Module):
 
          # (b, max_num_obj, topk, h*w) -> (b, max_num_obj, h*w)
          count_tensor = torch.zeros(metrics.shape, dtype=torch.int8, device=topk_idxs.device)
@@ -164,20 +183,42 @@ index ebfb710..5495765 100644
          count_tensor.masked_fill_(count_tensor > 1, 0)
 
          return count_tensor.to(metrics.dtype)
-@@ -279,10 +269,8 @@ class TaskAlignedAssigner(nn.Module):
-             dtype=torch.int64,
+
+-    def get_targets(self, gt_labels, gt_bboxes, target_gt_idx, fg_mask):
++    def get_targets(self, gt_labels, gt_bboxes, target_gt_idx, fg_mask, weights=None):
+         """
+         Compute target labels, target bounding boxes, and target scores for the positive anchor points.
+
+@@ -256,6 +245,7 @@ class TaskAlignedAssigner(nn.Module):
+                                     number of anchor points.
+             fg_mask (torch.Tensor): A boolean tensor of shape (b, h*w) indicating the positive
+                               (foreground) anchor points.
++            weights (torch.Tensor, optional): Per-anchor weights with shape (b, h*w, 1).
+
+         Returns:
+             target_labels (torch.Tensor): Target labels for positive anchor points with shape (b, h*w).
+@@ -276,13 +266,15 @@ class TaskAlignedAssigner(nn.Module):
+         # 10x faster than F.one_hot()
+         target_scores = torch.zeros(
+             (target_labels.shape[0], target_labels.shape[1], self.num_classes),
+-            dtype=torch.int64,
++            dtype=torch.int64 if weights is None else weights.dtype,
              device=target_labels.device,
          )  # (b, h*w, 80)
 -        target_scores.scatter_(2, target_labels.unsqueeze(-1), 1)
 -
 -        fg_scores_mask = fg_mask[:, :, None].repeat(1, 1, self.num_classes)  # (b, h*w, 80)
 -        target_scores = torch.where(fg_scores_mask > 0, target_scores, 0)
-+        foreground = (fg_mask > 0).to(target_scores.dtype).unsqueeze(-1)
++        foreground = (fg_mask > 0).unsqueeze(-1)
++        if weights is None:
++            foreground = foreground.to(target_scores.dtype)
++        else:
++            foreground = weights * foreground
 +        target_scores.scatter_(2, target_labels.unsqueeze(-1), foreground)
 
          return target_labels, target_bboxes, target_scores
 
-@@ -310,11 +298,13 @@ class TaskAlignedAssigner(nn.Module):
+@@ -310,11 +302,13 @@ class TaskAlignedAssigner(nn.Module):
          )
          gt_bboxes = xywh2xyxy(gt_bboxes_xywh)
 
