@@ -5,6 +5,7 @@ import random
 import torch
 from torch import nn
 
+from up.runtime import get_runtime
 from up.utils.general.registry_factory import MODULE_ZOO_REGISTRY
 
 from ..utils.source_helper import load_source, sha256
@@ -84,6 +85,8 @@ class YOLO26ForUP(nn.Module):
 
     def check_amp(self):
         """Run the pinned official AMP guard without changing global callbacks."""
+        if next(self.network.parameters()).device.type == "mlu":
+            return self._check_mlu_amp()
         from ultralytics.utils import callbacks
         from ultralytics.utils.checks import check_amp
 
@@ -92,6 +95,56 @@ class YOLO26ForUP(nn.Module):
             return check_amp(self.network)
         finally:
             callbacks.default_callbacks = previous
+
+    @torch.no_grad()
+    def _check_mlu_amp(self):
+        """Compare actual recipe model outputs in FP32 and MLU autocast."""
+        runtime = get_runtime()
+        device = next(self.network.parameters()).device
+        size = 256 if self.task == "detect" else int(self.options.imgsz)
+        image = torch.linspace(0, 1, 3 * size * size, dtype=torch.float32)
+        image = image.reshape(1, 3, size, size).to(device)
+        states = [(module, module.training) for module in self.network.modules()]
+
+        def prediction_tensors(output):
+            if self.task == "classify":
+                return (output[1],)
+            # Check dense head values before confidence ranking or top-k ties.
+            head = output[1]
+            return tuple(
+                head[branch][key]
+                for branch in ("one2many", "one2one")
+                for key in ("boxes", "scores")
+            )
+
+        self.network.eval()
+        try:
+            with runtime.amp.autocast(enabled=False):
+                reference = prediction_tensors(self.network(image))
+            with runtime.amp.autocast(enabled=True):
+                mixed = prediction_tensors(self.network(image))
+            if not any(tensor.dtype == torch.float16 for tensor in mixed):
+                raise RuntimeError(
+                    "YOLO26 MLU AMP check did not produce a FP16 head output"
+                )
+            for expected, actual in zip(reference, mixed, strict=True):
+                if expected.device != device or actual.device != device:
+                    raise RuntimeError("YOLO26 MLU AMP check received a non-MLU output")
+                if (
+                    not torch.isfinite(expected).all()
+                    or not torch.isfinite(actual).all()
+                ):
+                    raise RuntimeError(
+                        "YOLO26 MLU AMP check produced non-finite outputs"
+                    )
+                torch.testing.assert_close(
+                    actual.float(), expected.float(), rtol=0.02, atol=0.02
+                )
+            runtime.module.synchronize()
+        finally:
+            for module, training in states:
+                module.training = training
+        return True
 
     def forward(self, batch):
         if self.deploy:
