@@ -16,7 +16,9 @@ _VERIFIED = frozenset(
         "overlap",
         "naive_nms",
         "sigmoid_focal",
+        "psroi_align",
         "softmax_focal",
+        "psroi_pool",
         "cross_focal",
     }
 )

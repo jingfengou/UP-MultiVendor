@@ -9,6 +9,7 @@ from up.platform.native import NativeOps as NativeOpsContract
 from . import (
     cpp_focal,
     cpp_ops,
+    cpp_regions,
     focal_ops,
     geometry_ops,
     region_ops,
@@ -49,8 +50,8 @@ class NativeOps(NativeOpsContract):
         return capabilities
 
     roi_align = staticmethod(region_ops.roi_align)
-    psroi_align = staticmethod(region_ops.psroi_align)
-    psroi_pool = staticmethod(region_ops.psroi_pool)
+    psroi_align = staticmethod(cpp_regions.psroi_align)
+    psroi_pool = staticmethod(cpp_regions.psroi_pool)
     deform_conv = staticmethod(region_ops.deform_conv)
     softmax_focal = staticmethod(cpp_focal.softmax_focal)
     cross_focal = staticmethod(cpp_focal.cross_focal)

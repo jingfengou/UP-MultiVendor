@@ -144,6 +144,7 @@ at::Tensor focal(
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
+  up::mlu::bind_regions(module);
   up::mlu::bind_focal_extra(module);
   module.def("naive_nms", &naive_nms, pybind11::call_guard<pybind11::gil_scoped_release>());
   module.def("focal", &focal, pybind11::call_guard<pybind11::gil_scoped_release>());

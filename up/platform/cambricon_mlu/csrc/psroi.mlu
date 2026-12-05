@@ -1,0 +1,159 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <math.h>
+#include <stdint.h>
+
+namespace up::mlu {
+namespace {
+
+struct Sample {
+  int index[4];
+  float weight[4];
+};
+
+__mlu_func__ Sample interpolation(float x, float y, int width, int height) {
+  if (x < -1 || y < -1 || x > width || y > height) return {{-1, -1, -1, -1}, {}};
+  x = fminf(fmaxf(x, 0.0f), width - 1);
+  y = fminf(fmaxf(y, 0.0f), height - 1);
+  const int x0 = static_cast<int>(x), y0 = static_cast<int>(y);
+  const int x1 = x0 + 1 < width ? x0 + 1 : x0;
+  const int y1 = y0 + 1 < height ? y0 + 1 : y0;
+  const float fx = x - x0, fy = y - y0;
+  return {{y0 * width + x0, y0 * width + x1, y1 * width + x0, y1 * width + x1},
+          {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy}};
+}
+
+template <typename T, bool Backward, bool Align>
+__mlu_global__ void position_sensitive(
+    const T* features, const T* rois, const int* bounds, const T* grad, T* out, float* dx, int* winner,
+    int batch, int input_channels, int64_t count, int k, int width, int height,
+    float scale, int sampling) {
+  __nram__ float atomic_value[64];
+  for (int64_t i = taskId; i < count; i += taskDim) {
+    const int cells = k * k;
+    const int channel = i % input_channels;
+    const T* roi = rois + i / input_channels * 5;
+    const int image = static_cast<int>(static_cast<float>(roi[0]));
+    if (image < 0 || image >= batch) {
+      if constexpr (!Backward) out[i] = static_cast<T>(0.0f);
+      continue;
+    }
+    float x0 = roi[1], y0 = roi[2], x1 = roi[3], y1 = roi[4];
+    if constexpr (!Align) {
+      x0 = roundf(x0); y0 = roundf(y0); x1 = roundf(x1); y1 = roundf(y1);
+    }
+    x0 *= scale;
+    y0 *= scale;
+    const float step_x = fmaxf((x1 + 1) * scale - x0, .1f) / k;
+    const float step_y = fmaxf((y1 + 1) * scale - y0, .1f) / k;
+    const float start_x = x0 + (channel % k) * step_x;
+    const float start_y = y0 + (channel % cells / k) * step_y;
+    const int64_t base = (static_cast<int64_t>(image) * input_channels + channel) * height * width;
+    if constexpr (Align) {
+      const int nx = sampling > 0 ? sampling : static_cast<int>(ceilf(step_x));
+      const int ny = sampling > 0 ? sampling : static_cast<int>(ceilf(step_y));
+      if constexpr (Backward) {
+        const int chosen = winner[i];
+        if (chosen < 0) continue;
+        const float x = start_x + ((chosen % nx + .5f) / nx) * step_x;
+        const float y = start_y + ((chosen / nx + .5f) / ny) * step_y;
+        const auto sample = interpolation(x, y, width, height);
+        if (sample.index[0] < 0) continue;
+        for (int t = 0; t < 4; ++t) {
+          atomic_value[0] = static_cast<float>(grad[i]) * sample.weight[t];
+          __bang_atomic_reduce_add(dx + base + sample.index[t], atomic_value, 1);
+        }
+      } else {
+        float value = -INFINITY;
+        int chosen = -1;
+        for (int y = 0; y < ny; ++y) {
+          for (int x = 0; x < nx; ++x) {
+            const auto sample = interpolation(start_x + ((x + .5f) / nx) * step_x,
+                                              start_y + ((y + .5f) / ny) * step_y, width, height);
+            float candidate = 0.0f;
+            if (sample.index[0] >= 0) {
+              for (int t = 0; t < 4; ++t) candidate += features[base + sample.index[t]] * sample.weight[t];
+            }
+            if (chosen < 0 || candidate > value) {
+              chosen = y * nx + x;
+              value = candidate;
+            }
+          }
+        }
+        if constexpr (sizeof(T) == sizeof(float)) {
+          if (value < -1e10f) {
+            value = -1e10f;
+            chosen = -1;
+          }
+        }
+        out[i] = static_cast<T>(value);
+        winner[i] = chosen;
+      }
+    } else {
+      const auto* bins = bounds + i / input_channels * k * 4;
+      const auto* xb = bins + (channel % k) * 4;
+      const auto* yb = bins + (channel % cells / k) * 4;
+      const int left = fminf(fmaxf(xb[0], 0), width);
+      const int right = fminf(fmaxf(xb[2], 0), width);
+      const int top = fminf(fmaxf(yb[1], 0), height);
+      const int bottom = fminf(fmaxf(yb[3], 0), height);
+      const int area = (right - left) * (bottom - top);
+      if constexpr (Backward) {
+        if (area <= 0) continue;
+        atomic_value[0] = static_cast<float>(grad[i]) / area;
+        for (int y = top; y < bottom; ++y) {
+          for (int x = left; x < right; ++x) {
+            __bang_atomic_reduce_add(dx + base + y * width + x, atomic_value, 1);
+          }
+        }
+      } else {
+        float sum = 0.0f;
+        for (int y = top; y < bottom; ++y) {
+          for (int x = left; x < right; ++x) sum += features[base + y * width + x];
+        }
+        out[i] = static_cast<T>(area > 0 ? sum / area : 0.0f);
+      }
+    }
+  }
+}
+
+template <typename T>
+void dispatch(const void* feature, const void* rois, const int* bounds, const void* grad, void* output,
+               float* dx, int* winner, int batch, int channels, int64_t count, int group,
+               int width, int height, float scale, int ratio, bool align, cnrtQueue_t queue) {
+  const cnrtDim3_t launch{32, 1, 1};
+  const auto* x = static_cast<const T*>(feature);
+  const auto* r = static_cast<const T*>(rois);
+  if (grad) {
+    const auto* g = static_cast<const T*>(grad);
+    if (align) {
+      position_sensitive<T, true, true><<<launch, cnrtFuncTypeBlock, queue>>>(
+          x, r, bounds, g, nullptr, dx, winner, batch, channels, count, group, width, height, scale, ratio);
+    } else {
+      position_sensitive<T, true, false><<<launch, cnrtFuncTypeBlock, queue>>>(
+          x, r, bounds, g, nullptr, dx, winner, batch, channels, count, group, width, height, scale, ratio);
+    }
+  } else {
+    auto* out = static_cast<T*>(output);
+    if (align) {
+      position_sensitive<T, false, true><<<launch, cnrtFuncTypeBlock, queue>>>(
+          x, r, bounds, nullptr, out, nullptr, winner, batch, channels, count, group, width, height, scale, ratio);
+    } else {
+      position_sensitive<T, false, false><<<launch, cnrtFuncTypeBlock, queue>>>(
+          x, r, bounds, nullptr, out, nullptr, winner, batch, channels, count, group, width, height, scale, ratio);
+    }
+  }
+}
+
+}  // namespace
+
+void launch_psroi(const void* feature, const void* rois, const int* bounds, const void* grad, void* output,
+                   float* dx, int* winner, int batch, int channels, int64_t count, int group,
+                   int width, int height, float scale, int ratio, bool align, bool half_precision,
+                   cnrtQueue_t queue) {
+  const auto run = half_precision ? &dispatch<half> : &dispatch<float>;
+  run(feature, rois, bounds, grad, output, dx, winner, batch, channels, count, group,
+       width, height, scale, ratio, align, queue);
+}
+
+}  // namespace up::mlu
