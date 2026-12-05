@@ -35,7 +35,7 @@ def nms(boxes, scores, threshold):
     boxes[N,4] 为 xyxy、scores[N] 为分数、threshold 为 IoU 阈值；
     返回输入设备上的 int64 原框索引[K]，无反向要求。这里没有 +1 offset。
     NVIDIA 使用 torchvision.ops.nms，C500 使用 MACA 编译的连续坐标 NMS。
-    昇腾和寒武纪从各自的 nms.py 进入；默认绑定共享 Torch 实现。
+    寒武纪的 FP32 框使用 torchvision MLU NMS，昇腾使用共享 Torch 实现。
     旧 NativeOps.naive_nms 带 offset，与此接口分开。
     """
     platform = get_runtime().platform
