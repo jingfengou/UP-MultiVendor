@@ -27,28 +27,8 @@ from up.utils.general.registry_factory import (
     VISUALIZER_REGISTRY,
 )
 from up.utils.general.user_analysis_helper import get_task_from_cfg
-from up.utils.general.yaml_loader import load_yaml
 
-__all__ = ["BaseInference", "predict"]
-
-
-def build_inferencer(cfg):
-    spec = cfg.get("runtime", {}).get("inferencer", {})
-    options = dict(spec.get("kwargs", {}))
-    visualizer = options.setdefault("visualizer", {})
-    visualizer.setdefault("type", "plt")
-    visualizer.setdefault("kwargs", {})
-    return INFERENCER_REGISTRY.get(spec.get("type", "base"))(cfg, **options)
-
-
-def predict(config, checkpoint, image, *, platform=None):
-    """Load a UP checkpoint and return the configured model's single-image output."""
-    cfg = load_yaml(config, for_inference=True)
-    if platform is not None:
-        cfg.setdefault("runtime", {})["platform"] = platform
-    cfg["args"] = {"ckpt": os.fspath(checkpoint)}
-    setup_runtime(cfg, purpose="inference").set_device(0)
-    return build_inferencer(cfg).predict_image(os.fspath(image))
+__all__ = ["BaseInference"]
 
 
 @contextmanager

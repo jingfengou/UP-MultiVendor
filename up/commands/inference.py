@@ -3,14 +3,13 @@ import sys
 
 import torch.multiprocessing as mp
 
-from up.apis.inference import build_inferencer
 from up.runtime import setup_runtime
 from up.utils.env.dist_helper import finalize, setup_distributed
 from up.utils.env.launch import launch
 from up.utils.general.cfg_helper import merge_opts_into_cfg
 from up.utils.general.global_flag import DIST_BACKEND
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.registry_factory import SUBCOMMAND_REGISTRY
+from up.utils.general.registry_factory import INFERENCER_REGISTRY, SUBCOMMAND_REGISTRY
 from up.utils.general.user_analysis_helper import send_info
 from up.utils.general.yaml_loader import load_yaml
 
@@ -123,8 +122,14 @@ def main(args):
         "output": args.output,
     }
     send_info(cfg, func="inference")
+    infer_cfg = cfg.setdefault("runtime", {}).setdefault("inferencer", {})
+    infer_type = infer_cfg.setdefault("type", "base")
+    options = infer_cfg.setdefault("kwargs", {})
+    visualizer = options.setdefault("visualizer", {})
+    visualizer.setdefault("type", "plt")
+    visualizer.setdefault("kwargs", {})
     try:
-        inferencer = build_inferencer(cfg)
+        inferencer = INFERENCER_REGISTRY.get(infer_type)(cfg, **options)
         inferencer.predict()
     finally:
         finalize()

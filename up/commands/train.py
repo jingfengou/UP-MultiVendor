@@ -7,12 +7,12 @@ import sys
 # Import from third library
 import torch.multiprocessing as mp
 
-from up.apis.training import run_phase
 from up.runtime import setup_runtime
-from up.utils.env.dist_helper import gpu_check, setup_distributed
+from up.utils.env.dist_helper import finalize, gpu_check, setup_distributed
 from up.utils.env.launch import launch
 from up.utils.general.global_flag import DIST_BACKEND
-from up.utils.general.registry_factory import SUBCOMMAND_REGISTRY
+from up.utils.general.registry_factory import RUNNER_REGISTRY, SUBCOMMAND_REGISTRY
+from up.utils.general.user_analysis_helper import send_info
 from up.utils.general.yaml_loader import load_yaml  # IncludeLoader
 
 # Import from local
@@ -135,7 +135,17 @@ def main(args):
         "no_running_config": args.no_running_config,
         "opts": args.opts,
     }
-    run_phase(cfg, "eval" if args.evaluate else args.phase, training=not args.evaluate)
+    phase = "eval" if args.evaluate else args.phase
+    runner_cfg = cfg.setdefault("runtime", {}).setdefault("runner", {})
+    runner_type = runner_cfg.setdefault("type", "base")
+    kwargs = runner_cfg.setdefault("kwargs", {})
+    send_info(cfg, phase)
+    kwargs["training"] = not args.evaluate
+    try:
+        runner = RUNNER_REGISTRY.get(runner_type)(cfg, **kwargs)
+        {"train": runner.train, "eval": runner.evaluate}[phase]()
+    finally:
+        finalize()
 
 
 def _main(args):
