@@ -289,11 +289,13 @@ def setup_runtime(config, opts=None, *, purpose="training"):
         platform,
         purpose,
     ):
-        if _runtime._bound:
+        if _runtime._bound and _runtime.platform != platform:
             raise RuntimeError(
-                "The active platform/purpose is fixed; start a new process to change it"
+                "The active platform is fixed; start a new process to change it"
             )
-        _runtime = None
+        replacement = _create_runtime(platform, purpose)
+        replacement._bound = _runtime._bound
+        _runtime = replacement
     if _runtime is None:
         _runtime = _create_runtime(platform, purpose)
     return _runtime

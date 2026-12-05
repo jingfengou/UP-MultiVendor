@@ -7,12 +7,12 @@ import sys
 # Import from third library
 import torch.multiprocessing as mp
 
+from up.apis.training import run_phase
 from up.runtime import setup_runtime
-from up.utils.env.dist_helper import finalize, gpu_check, setup_distributed
+from up.utils.env.dist_helper import gpu_check, setup_distributed
 from up.utils.env.launch import launch
 from up.utils.general.global_flag import DIST_BACKEND
-from up.utils.general.registry_factory import RUNNER_REGISTRY, SUBCOMMAND_REGISTRY
-from up.utils.general.user_analysis_helper import send_info
+from up.utils.general.registry_factory import SUBCOMMAND_REGISTRY
 from up.utils.general.yaml_loader import load_yaml  # IncludeLoader
 
 # Import from local
@@ -135,24 +135,7 @@ def main(args):
         "no_running_config": args.no_running_config,
         "opts": args.opts,
     }
-    train_phase = args.phase
-    cfg["runtime"] = cfg.setdefault("runtime", {})
-    runner_cfg = cfg["runtime"].get("runner", {})
-    runner_cfg["type"] = runner_cfg.get("type", "base")
-    runner_cfg["kwargs"] = runner_cfg.get("kwargs", {})
-    cfg["runtime"]["runner"] = runner_cfg
-    training = True
-    if args.evaluate:
-        training = False
-        train_phase = "eval"
-    send_info(cfg, train_phase)
-    runner_cfg["kwargs"]["training"] = training
-    runner = RUNNER_REGISTRY.get(runner_cfg["type"])(cfg, **runner_cfg["kwargs"])
-    train_func = {"train": runner.train, "eval": runner.evaluate}
-    # 训练内验证和 --evaluate 共用同一 Runner 和设备选择。
-
-    train_func[train_phase]()
-    finalize()
+    run_phase(cfg, "eval" if args.evaluate else args.phase, training=not args.evaluate)
 
 
 def _main(args):
