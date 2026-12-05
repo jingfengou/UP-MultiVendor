@@ -1,0 +1,198 @@
+diff --git a/ultralytics/optim/muon.py b/ultralytics/optim/muon.py
+index 6e3dabb..96a05e5 100644
+--- a/ultralytics/optim/muon.py
++++ b/ultralytics/optim/muon.py
+@@ -36,23 +36,19 @@ def zeropower_via_newtonschulz5(G: torch.Tensor, eps: float = 1e-7) -> torch.Ten
+     assert len(G.shape) == 2
+     X = G.bfloat16()
+     X /= X.norm() + eps  # ensure top singular value <= 1
+-    if G.size(0) > G.size(1):
+-        X = X.T
+-    for a, b, c in [  # num_steps fixed at 5
+-        # original params
+-        (3.4445, -4.7750, 2.0315),
+-        (3.4445, -4.7750, 2.0315),
+-        (3.4445, -4.7750, 2.0315),
+-        (3.4445, -4.7750, 2.0315),
+-        (3.4445, -4.7750, 2.0315),
+-    ]:
+-        # for _ in range(steps):
+-        A = X @ X.T
+-        B = b * A + c * A @ A
+-        X = a * X + B @ X
+-    if G.size(0) > G.size(1):
+-        X = X.T
+-    return X
++    return _newton_schulz_iterations(X)
++
++
++def _newton_schulz_iterations(matrix):
++    """Apply the same five iterations to one normalized matrix or a batch of them."""
++    transpose = matrix.size(-2) > matrix.size(-1)
++    if transpose:
++        matrix = matrix.transpose(-1, -2)
++    for _ in range(5):
++        gram = matrix @ matrix.transpose(-1, -2)
++        correction = -4.775 * gram + (2.0315 * gram) @ gram
++        matrix = 3.4445 * matrix + correction @ matrix
++    return matrix.transpose(-1, -2) if transpose else matrix
+
+
+ def muon_update(grad: torch.Tensor, momentum: torch.Tensor, beta: float = 0.95, nesterov: bool = True) -> torch.Tensor:
+@@ -165,6 +161,28 @@ def root_update(grad: torch.Tensor, momentum: torch.Tensor, beta: float = 0.95,
+     return update
+
+
++def _grouped_orthogonalize(matrices):
++    """Batch equal-shaped updates and restore their original parameter order."""
++    groups = {}
++    for index, matrix in enumerate(matrices):
++        groups.setdefault((matrix.device, matrix.shape), []).append(index)
++    updates = [None] * len(matrices)
++    for indices in groups.values():
++        if len(indices) == 1:
++            index = indices[0]
++            updates[index] = zeropower_via_newtonschulz5(matrices[index])
++            continue
++        normalized = []
++        for index in indices:
++            matrix = matrices[index].bfloat16()
++            matrix /= matrix.norm() + 1e-7
++            normalized.append(matrix)
++        batch = _newton_schulz_iterations(torch.stack(normalized))
++        for index, update in zip(indices, batch.unbind(0)):
++            updates[index] = update
++    return updates
++
++
+ class MuSGD(optim.Optimizer):
+     """Hybrid optimizer combining Muon and SGD updates for neural network training.
+
+@@ -282,8 +300,23 @@ class MuSGD(optim.Optimizer):
+         for group in self.param_groups:
+             # Muon
+             if group["use_muon"]:
+-                # generate weight updates in distributed fashion
+-                for i, p in enumerate(group["params"]):
++                matrices = []
++                for p in group["params"]:
++                    if p.grad is None:
++                        p.grad = torch.zeros_like(p)  # Force synchronization
++                    grad = p.grad
++                    state = self.state[p]
++                    if len(state) == 0:
++                        state["momentum_buffer"] = torch.zeros_like(p)
++                        state["momentum_buffer_SGD"] = torch.zeros_like(p)
++                    momentum = state["momentum_buffer"]
++                    beta = group["momentum"]
++                    momentum.lerp_(grad, 1 - beta)
++                    update = grad.lerp(momentum, beta) if group["nesterov"] else momentum
++                    matrices.append(update.view(len(update), -1) if update.ndim == 4 else update)
++
++                updates = _grouped_orthogonalize(matrices)
++                for i, (p, update) in enumerate(zip(group["params"], updates)):
+                     lr = (
+                         group["lr"] * self.cls_w
+                         if group["param_names"] is not None
+@@ -293,22 +326,9 @@ class MuSGD(optim.Optimizer):
+                         # and int(group["param_names"][i].split(".")[1]) in list(range(11, 24))
+                         else group["lr"]
+                     )
+-                    if p.grad is None:
+-                        # continue
+-                        p.grad = torch.zeros_like(p)  # Force synchronization
+                     grad = p.grad
+                     state = self.state[p]
+-                    if len(state) == 0:
+-                        state["momentum_buffer"] = torch.zeros_like(p)
+-                        state["momentum_buffer_SGD"] = torch.zeros_like(p)
+-
+-                    update = muon_update(
+-                        grad, state["momentum_buffer"], beta=group["momentum"], nesterov=group["nesterov"]
+-                    )
+-                    # update = root_update(
+-                    #     grad, state["momentum_buffer"], beta=group["momentum"], nesterov=group["nesterov"]
+-                    # )
+-                    # lr = self.adjust_lr(lr, p.shape)
++                    update *= max(1, grad.size(-2) / grad.size(-1)) ** 0.5
+                     p.add_(update.reshape(p.shape), alpha=-(lr * self.muon))
+
+                     # SGD update
+diff --git a/ultralytics/utils/tal.py b/ultralytics/utils/tal.py
+index ebfb710..5495765 100644
+--- a/ultralytics/utils/tal.py
++++ b/ultralytics/utils/tal.py
+@@ -182,20 +182,14 @@ class TaskAlignedAssigner(nn.Module):
+         na = pd_bboxes.shape[-2]
+         mask_gt = mask_gt.bool()  # b, max_num_obj, h*w
+         overlaps = torch.zeros([self.bs, self.n_max_boxes, na], dtype=pd_bboxes.dtype, device=pd_bboxes.device)
+-        bbox_scores = torch.zeros([self.bs, self.n_max_boxes, na], dtype=pd_scores.dtype, device=pd_scores.device)
+-
+-        ind = torch.zeros([2, self.bs, self.n_max_boxes], dtype=torch.long)  # 2, b, max_num_obj
+-        ind[0] = torch.arange(end=self.bs).view(-1, 1).expand(-1, self.n_max_boxes)  # b, max_num_obj
+-        ind[1] = gt_labels.squeeze(-1)  # b, max_num_obj
+-        # Get the scores of each grid for each gt cls
+-        bbox_scores[mask_gt] = pd_scores[ind[0], :, ind[1]][mask_gt]  # b, max_num_obj, h*w
+-
+-        # (b, max_num_obj, 1, 4), (b, 1, h*w, 4)
+-        pd_boxes = pd_bboxes.unsqueeze(1).expand(-1, self.n_max_boxes, -1, -1)[mask_gt]
+-        gt_boxes = gt_bboxes.unsqueeze(2).expand(-1, -1, na, -1)[mask_gt]
+-        overlaps[mask_gt] = self.iou_calculation(gt_boxes, pd_boxes)
+-
+-        align_metric = bbox_scores.pow(self.alpha) * overlaps.pow(self.beta)
++        metric_dtype = torch.promote_types(pd_scores.dtype, overlaps.dtype)
++        align_metric = torch.zeros(overlaps.shape, device=overlaps.device, dtype=metric_dtype)
++        batch, gt, anchor = mask_gt.nonzero(as_tuple=True)
++        label = gt_labels[batch, gt, 0].long()
++        scores = pd_scores[batch, anchor, label]
++        iou = self.iou_calculation(gt_bboxes[batch, gt], pd_bboxes[batch, anchor]).to(overlaps.dtype)
++        overlaps[batch, gt, anchor] = iou
++        align_metric[batch, gt, anchor] = scores.pow(self.alpha) * iou.pow(self.beta)
+         return align_metric, overlaps
+
+     def iou_calculation(self, gt_bboxes, pd_bboxes):
+@@ -234,11 +228,7 @@ class TaskAlignedAssigner(nn.Module):
+
+         # (b, max_num_obj, topk, h*w) -> (b, max_num_obj, h*w)
+         count_tensor = torch.zeros(metrics.shape, dtype=torch.int8, device=topk_idxs.device)
+-        ones = torch.ones_like(topk_idxs[:, :, :1], dtype=torch.int8, device=topk_idxs.device)
+-        for k in range(self.topk):
+-            # Expand topk_idxs for each value of k and add 1 at the specified positions
+-            count_tensor.scatter_add_(-1, topk_idxs[:, :, k : k + 1], ones)
+-        # Filter invalid bboxes
++        count_tensor.scatter_add_(-1, topk_idxs, torch.ones_like(topk_idxs, dtype=torch.int8))
+         count_tensor.masked_fill_(count_tensor > 1, 0)
+
+         return count_tensor.to(metrics.dtype)
+@@ -279,10 +269,8 @@ class TaskAlignedAssigner(nn.Module):
+             dtype=torch.int64,
+             device=target_labels.device,
+         )  # (b, h*w, 80)
+-        target_scores.scatter_(2, target_labels.unsqueeze(-1), 1)
+-
+-        fg_scores_mask = fg_mask[:, :, None].repeat(1, 1, self.num_classes)  # (b, h*w, 80)
+-        target_scores = torch.where(fg_scores_mask > 0, target_scores, 0)
++        foreground = (fg_mask > 0).to(target_scores.dtype).unsqueeze(-1)
++        target_scores.scatter_(2, target_labels.unsqueeze(-1), foreground)
+
+         return target_labels, target_bboxes, target_scores
+
+@@ -310,11 +298,13 @@ class TaskAlignedAssigner(nn.Module):
+         )
+         gt_bboxes = xywh2xyxy(gt_bboxes_xywh)
+
+-        n_anchors = xy_centers.shape[0]
+-        bs, n_boxes, _ = gt_bboxes.shape
+-        lt, rb = gt_bboxes.view(-1, 1, 4).chunk(2, 2)  # left-top, right-bottom
+-        bbox_deltas = torch.cat((xy_centers[None] - lt, rb - xy_centers[None]), dim=2).view(bs, n_boxes, n_anchors, -1)
+-        return bbox_deltas.amin(3).gt_(eps)
++        x, y = xy_centers.unbind(-1)
++        left, top, right, bottom = gt_bboxes.unbind(-1)
++        inside = (x - left[..., None]) > eps
++        inside.logical_and_((right[..., None] - x) > eps)
++        inside.logical_and_((y - top[..., None]) > eps)
++        inside.logical_and_((bottom[..., None] - y) > eps)
++        return inside.to(torch.promote_types(gt_bboxes.dtype, xy_centers.dtype))
+
+     def select_highest_overlaps(self, mask_pos, overlaps, n_max_boxes, align_metric):
+         """

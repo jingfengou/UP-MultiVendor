@@ -69,8 +69,7 @@ prepare_model_source() {
   case "$task" in
     detr) unpack_source facebookresearch/detr 29901c51d7fe8712168b8d0d64351170bc0f83e0 \
       03ba4614fb7acda767a1b51c5dc667a45d91d7df79722f1c6aea4c1cd35446ba "$DETR_SOURCE" ;;
-    yolo26-det) unpack_source ultralytics/ultralytics 557e95b99c24c5b0d4eb5973d5d54a20a799566a \
-      b97742d2fbf59e188bc896dc46ed21178958635dba83497f0cef11b9df4c6f2e "$YOLO26_DETECT_SOURCE" ;;
+    yolo26-det) prepare_yolo26_detection ;;
     yolo26-cls) unpack_source ultralytics/ultralytics f2d3aed634a5b0e4828024718d4a61ab2f83fb19 \
       a2aa6fec20f365ce15d9807fa00efb8b3b7a501c8b14ffedb19098eadbd38287 "$YOLO26_CLASSIFY_SOURCE" ;;
   esac

@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 import torch
 import torchvision
+import yaml
 from PIL import Image
 
 from tools.predict_image import Predictor, serve
@@ -105,7 +106,44 @@ class Release(unittest.TestCase):
             classifier.predict(self.image, confidence=0.1)
 
 
+def load_detection_backend():
+    from up.tasks.det.plugins.yolo26.utils.source_helper import load_source
+
+    root = Path(__file__).resolve().parents[1]
+    recipe = root / "configs/benchmarks/reference_aligned/yolo26s_detect.yaml"
+    pin = yaml.safe_load(recipe.read_text(encoding="utf-8"))["official"]
+    load_source(os.environ["YOLO26_DETECT_SOURCE"], pin["package_sha256"])
+
+
 class TrainingContracts(unittest.TestCase):
+    @unittest.skipUnless(
+        os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
+    )
+    def test_grouped_muon_preserves_parameter_order_and_momentum(self):
+        load_detection_backend()
+        from ultralytics.optim.muon import MuSGD
+
+        rng = torch.Generator().manual_seed(7)
+        shapes = [(4, 8), (9, 3), (2, 1, 2, 2), (4, 8), (9, 3)]
+        values = [torch.randn(shape, generator=rng) for shape in shapes]
+        for nesterov in (True, False):
+            params = [torch.nn.Parameter(x.clone()) for x in values]
+            singles = [torch.nn.Parameter(x.clone()) for x in values]
+            options = dict(use_muon=True, momentum=0.9, nesterov=nesterov, lr=0.01)
+            grouped = MuSGD(params, **options)
+            separate = [MuSGD([p], **options) for p in singles]
+            for step in range(2):
+                for i, (p, single) in enumerate(zip(params, singles)):
+                    grad = torch.randn(p.shape, generator=rng)
+                    p.grad = None if step == 0 and i == 0 else grad
+                    single.grad = None if p.grad is None else grad.clone()
+                grouped.step()
+                for p, single, optimizer in zip(params, singles, separate):
+                    optimizer.step()
+                    torch.testing.assert_close(p, single, atol=1e-4, rtol=1e-4)
+                    for key, buffer in grouped.state[p].items():
+                        torch.testing.assert_close(buffer, optimizer.state[single][key])
+
     def test_resume_restores_next_optimizer_step(self):
         def components():
             model = torch.nn.Linear(2, 1)
@@ -167,12 +205,7 @@ class TrainingContracts(unittest.TestCase):
         os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
     )
     def test_pinned_validator_and_inferencer_do_not_replace_nms(self):
-        from up.tasks.det.plugins.yolo26.utils.source_helper import load_source
-
-        load_source(
-            os.environ["YOLO26_DETECT_SOURCE"],
-            "5ff887c83031b20b0c0919b34be67bdba59e75fef445f15d1b1f39f4eaa36ab7",
-        )
+        load_detection_backend()
         from ultralytics.models.yolo.detect import DetectionValidator
         from ultralytics.utils import nms
 

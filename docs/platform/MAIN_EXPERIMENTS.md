@@ -55,7 +55,7 @@ NVIDIA 的 19.5 是 CUDA Core FP32 峰值，严格 FP32 矩阵乘也用这条路
 
 ```bash
 mkdir -p up-reproduction && cd up-reproduction
-git clone https://github.com/jingfengou/UP-MultiVendor.git
+git clone -b perf/yolo26s-detect-training https://github.com/jingfengou/UP-MultiVendor.git
 ```
 
 **NVIDIA A800 / A100**（宿主机需支持 CUDA 12.6，并安装 NVIDIA Container Toolkit）
@@ -124,22 +124,24 @@ bash scripts/main_experiment.sh run "$TASK" efficiency  # 四卡前十轮计时
 
 ### 复用源码包
 
-在能访问 GitHub 的 Linux 机器上，从本仓的完整 `main` 克隆运行。选择需要的任务，`prepare-sources` 只下载该任务的固定版本源码及验证工具。
+在能访问 GitHub 的 Linux 机器上，进入上一步克隆的仓库。`prepare-sources` 下载对应任务的固定版本源码及验证工具。
 
 ```bash
-UP_BENCH_ROOT="$PWD/up-bench" bash scripts/main_experiment.sh prepare-sources yolo26-cls
-git bundle create up-main.bundle refs/heads/main
+UP_BENCH_ROOT="$PWD/up-bench" bash scripts/main_experiment.sh prepare-sources yolo26-det
+git bundle create up-training.bundle refs/heads/perf/yolo26s-detect-training
 tar czf up-sources.tar.gz -C up-bench downloads/sources
 ```
 
 将两个文件复制到训练机的 `up-work` 目录，执行下列命令，再按首页安装和运行。脚本在解包前校验每份源码的 SHA-256。数据、权重和 Python 依赖仍按各任务准备。
 
 ```bash
-git clone -b main up-main.bundle UP-MultiVendor
+git clone -b perf/yolo26s-detect-training up-training.bundle UP-MultiVendor
 mkdir -p up-bench && tar xzf up-sources.tar.gz -C up-bench
 ```
 
 已有固定提交的干净 Git 工作树也可直接使用。在 `prepare`、训练和推理前导出相同的 `DETR_SOURCE`、`YOLO26_DETECT_SOURCE` 或 `YOLO26_CLASSIFY_SOURCE`。
+
+本分支的 `prepare-sources yolo26-det` 在 `$UP_BENCH_ROOT/src/` 内生成独立的检测后端副本，应用目标分配和 MuSGD 优化。`prepare`、`run`、`evaluate` 和图片推理脚本自动选择该副本。直接调用 `python -m up` 时，将 `YOLO26_DETECT_SOURCE` 指向带有 `.up-training-patch` 的副本。上表检测成绩来自优化前的完整训练。
 
 ## 4. 查看结果
 

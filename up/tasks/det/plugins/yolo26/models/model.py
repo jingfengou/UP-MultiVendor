@@ -116,7 +116,15 @@ class YOLO26ForUP(nn.Module):
                 if self.training
                 else next(self.network.parameters()).dtype
             )
-            batch["img"] = batch["img"].to(dtype=dtype) / 255
+            image = batch["img"]
+            if (
+                self.training
+                and image.dtype == torch.uint8
+                and torch.get_default_dtype() == torch.float32
+            ):
+                batch["img"] = torch.mul(image, 1.0 / 255)
+            else:
+                batch["img"] = image.to(dtype=dtype) / 255
         elif not self.training:
             batch["img"] = batch["img"].to(dtype=next(self.network.parameters()).dtype)
         if self.training:

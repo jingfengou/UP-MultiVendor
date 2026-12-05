@@ -65,16 +65,13 @@ jobs:
           assert YOLO26Optimizer.build_optimizer is BaseOptimizer.build_optimizer
           assert not torch.cuda.is_initialized()
           PY
-      - name: Get pinned YOLO26 detection postprocessor for CPU parity tests
-        uses: actions/checkout@v4
-        with:
-          repository: ultralytics/ultralytics
-          ref: 557e95b99c24c5b0d4eb5973d5d54a20a799566a
-          path: .ci/yolo26
-          persist-credentials: false
+      - name: Prepare the YOLO26 detection backend used by training
+        run: |
+          export UP_BENCH_ROOT="$RUNNER_TEMP/up-bench"
+          bash scripts/main_experiment.sh prepare-sources yolo26-det
+          work="$UP_BENCH_ROOT" up="$PWD" source scripts/model_sources.sh
+          echo "YOLO26_DETECT_SOURCE=$YOLO26_DETECT_SOURCE" >> "$GITHUB_ENV"
       - name: Test release API, postprocessing, weight and resume contracts
-        env:
-          YOLO26_DETECT_SOURCE: ${{ github.workspace }}/.ci/yolo26
         run: python -m unittest discover -s tests
       - name: Public wheel build without CUDA
         run: |
