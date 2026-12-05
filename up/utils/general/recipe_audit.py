@@ -59,6 +59,27 @@ def state_digest(state):
     return hashlib.sha256(payload).hexdigest()
 
 
+def dnn_settings(runtime):
+    settings = {
+        "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
+        "warn_only": torch.is_deterministic_algorithms_warn_only_enabled(),
+    }
+    if runtime.device_type == "mlu":
+        settings.update(
+            deterministic=torch.backends.cnnl.deterministic,
+            cnnl_tf32=torch.backends.cnnl.allow_tf32,
+            matmul_tf32=torch.backends.mlu.matmul.allow_tf32,
+        )
+    elif runtime.device_type == "cuda":
+        settings.update(
+            benchmark=torch.backends.cudnn.benchmark,
+            deterministic=torch.backends.cudnn.deterministic,
+            cudnn_tf32=torch.backends.cudnn.allow_tf32,
+            matmul_tf32=torch.backends.cuda.matmul.allow_tf32,
+        )
+    return settings
+
+
 def loader_description(loader):
     loader = getattr(loader, "loader", loader)
     sampler = getattr(loader, "sampler", None)
@@ -130,14 +151,7 @@ class RecipeAudit(Hook):
             "rng_after_build": rng_snapshot(runner.runtime),
             "amp_enabled": runner.fp16,
             "scaler": runner.scaler.state_dict() if runner.fp16 else None,
-            "dnn": {
-                "benchmark": torch.backends.cudnn.benchmark,
-                "deterministic": torch.backends.cudnn.deterministic,
-                "cudnn_tf32": torch.backends.cudnn.allow_tf32,
-                "matmul_tf32": torch.backends.cuda.matmul.allow_tf32,
-                "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
-                "warn_only": torch.is_deterministic_algorithms_warn_only_enabled(),
-            },
+            "dnn": dnn_settings(runner.runtime),
             "optimizer": type(runner.optimizer).__name__,
             "parameter_groups": groups,
             "initial_model_sha256": state_digest(model.state_dict()),

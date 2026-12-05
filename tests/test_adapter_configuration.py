@@ -11,6 +11,7 @@ import torch
 
 from tools import prepare_training_init
 from up.models import model_helper
+from up.platform.cambricon_mlu.runtime import Backend as MluBackend
 from up.runtime import backend
 from up.tasks.det.plugins.detr.data.data_builder import DetrLoader
 from up.tasks.det.plugins.detr.utils import source_helper as detr_source
@@ -67,6 +68,24 @@ class AdapterConfigurationTest(unittest.TestCase):
             )
             saved = torch.load(checkpoint, weights_only=True)["model"]
             torch.testing.assert_close(saved, network.state_dict())
+
+    def test_mlu_fair_and_detr_dnn_options(self):
+        cnnl = SimpleNamespace(allow_tf32=True, deterministic=True)
+        matmul = SimpleNamespace(allow_tf32=True)
+        with (
+            patch.object(torch.backends, "cnnl", cnnl, create=True),
+            patch.object(
+                torch.backends, "mlu", SimpleNamespace(matmul=matmul), create=True
+            ),
+        ):
+            adapter = object.__new__(MluBackend)
+            with self.assertWarnsRegex(RuntimeWarning, "benchmark"):
+                adapter.configure_dnn({"benchmark": True, "allow_tf32": False})
+            self.assertFalse(cnnl.allow_tf32 or matmul.allow_tf32)
+            adapter.configure_dnn(
+                {"benchmark": False, "deterministic": False, "allow_tf32": False}
+            )
+            self.assertFalse(cnnl.deterministic)
 
     def test_default_runtime_uses_registered_factory(self):
         class DefaultAdapter(backend.RuntimeBackend):
