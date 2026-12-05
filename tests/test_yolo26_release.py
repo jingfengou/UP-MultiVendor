@@ -119,6 +119,34 @@ class TrainingContracts(unittest.TestCase):
     @unittest.skipUnless(
         os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
     )
+    def test_preprocess_preserves_label_order_and_pads_missing_images(self):
+        load_detection_backend()
+        from ultralytics.utils.loss import v8DetectionLoss
+        from ultralytics.utils.ops import xywh2xyxy
+
+        context = SimpleNamespace(device=torch.device("cpu"))
+        scale = torch.tensor([320, 640, 320, 640])
+        for dtype in (torch.float16, torch.float32):
+            targets = torch.tensor(
+                [
+                    [2, 1, 0.5, 0.5, 0.1, 0.3],
+                    [0, 3, 0.1, 0.2, 0.4, 0.4],
+                    [2, 0, 0.7, 0.8, 0.2, 0.2],
+                ],
+                dtype=dtype,
+            )
+            for rows in (targets, targets[:1], targets[:0]):
+                counts = [(rows[:, 0] == i).sum().item() for i in range(4)]
+                expected = torch.zeros(4, max(counts), rows.shape[1] - 1)
+                for i, count in enumerate(counts):
+                    expected[i, :count] = rows[rows[:, 0] == i, 1:]
+                expected[..., 1:5] = xywh2xyxy(expected[..., 1:5] * scale)
+                actual = v8DetectionLoss.preprocess(context, rows, 4, scale)
+                torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+    @unittest.skipUnless(
+        os.environ.get("YOLO26_DETECT_SOURCE"), "needs pinned detection checkout"
+    )
     def test_weighted_targets_match_dense_one_hot(self):
         load_detection_backend()
         from ultralytics.utils.tal import TaskAlignedAssigner

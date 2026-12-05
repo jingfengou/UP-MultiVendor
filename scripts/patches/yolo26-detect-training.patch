@@ -118,6 +118,41 @@ index 6e3dabb..96a05e5 100644
                      p.add_(update.reshape(p.shape), alpha=-(lr * self.muon))
 
                      # SGD update
+diff --git a/ultralytics/utils/loss.py b/ultralytics/utils/loss.py
+index 9cc9223..a1b4250 100644
+--- a/ultralytics/utils/loss.py
++++ b/ultralytics/utils/loss.py
+@@ -250,19 +250,17 @@ class v8DetectionLoss:
+
+     def preprocess(self, targets: torch.Tensor, batch_size: int, scale_tensor: torch.Tensor) -> torch.Tensor:
+         """Preprocess targets by converting to tensor format and scaling coordinates."""
+-        nl, ne = targets.shape
+-        if nl == 0:
+-            out = torch.zeros(batch_size, 0, ne - 1, device=self.device)
+-        else:
+-            i = targets[:, 0]  # image index
+-            _, counts = i.unique(return_counts=True)
+-            counts = counts.to(dtype=torch.int32)
+-            out = torch.zeros(batch_size, counts.max(), ne - 1, device=self.device)
+-            for j in range(batch_size):
+-                matches = i == j
+-                if n := matches.sum():
+-                    out[j, :n] = targets[matches, 1:]
+-            out[..., 1:5] = xywh2xyxy(out[..., 1:5].mul_(scale_tensor))
++        n, fields = targets.shape
++        if not n:
++            return torch.zeros(batch_size, 0, fields - 1, device=self.device)
++        image = targets[:, 0].long()
++        sorted_image, order = image.sort(stable=True)
++        counts = torch.bincount(image, minlength=batch_size)
++        group_start = counts.cumsum(0) - counts
++        slot = torch.arange(n, device=image.device) - group_start[sorted_image]
++        out = torch.zeros(batch_size, counts.max(), fields - 1, device=self.device)
++        out[sorted_image, slot] = targets[order, 1:].to(out.dtype)
++        out[..., 1:5] = xywh2xyxy(out[..., 1:5].mul_(scale_tensor))
+         return out
+
+     def bbox_decode(self, anchor_points: torch.Tensor, pred_dist: torch.Tensor) -> torch.Tensor:
 diff --git a/ultralytics/utils/tal.py b/ultralytics/utils/tal.py
 index ebfb710..0237ae4 100644
 --- a/ultralytics/utils/tal.py
