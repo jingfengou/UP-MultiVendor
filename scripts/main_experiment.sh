@@ -97,6 +97,10 @@ prepare() {
   local assets=https://github.com/ultralytics/assets/releases/download
   install_model_deps
   if [[ $task == yolo26-* ]]; then
+    if [[ $task == yolo26-det ]]; then
+      download "$assets/v0.0.0/Arial.ttf" "$work/downloads/Arial.ttf"
+      echo "525979822591a3447cfc49d943d6f7683508e25543407871c0ed8fed05fd2bd9  $work/downloads/Arial.ttf" | sha256sum -c -
+    fi
     download "$assets/v8.3.0/yolo11n.pt" "$work/weights/yolo11n.pt"
   fi
   if [[ $task == resnet50 || $task == yolo26-cls ]]; then
@@ -155,6 +159,10 @@ run=$(mktemp -d "$work/runs/$PLATFORM/$task-XXXXXXXX")
 echo "Run directory: $run"
 cd "$run"
 export UP_FAIR_OUTPUT_ROOT="$run/outputs" YOLO_CONFIG_DIR="$run/yolo-settings"
+if [[ $task == yolo26-det && -s $work/downloads/Arial.ttf ]]; then
+  mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
+  ln -s "$work/downloads/Arial.ttf" "$YOLO_CONFIG_DIR/Ultralytics/Arial.ttf"
+fi
 if [[ $task == yolox-s ]]; then ln -s "$COCO_ROOT" coco; fi
 if [[ $task == yolo26-* ]]; then ln -s "$work/weights/yolo11n.pt" .; fi
 if [[ $task == yolo26-cls ]]; then export CUBLAS_WORKSPACE_CONFIG=:4096:8; fi
