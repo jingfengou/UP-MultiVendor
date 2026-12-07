@@ -148,6 +148,9 @@ class RuntimeBackend:
             "matmul_tf32": torch.backends.cuda.matmul.allow_tf32,
         }
 
+    def configure_amp(self, enabled):
+        """Apply optional platform policies once training AMP state is resolved."""
+
     def configure_determinism(self, enabled):
         """Set the algorithm and device-library policies for deterministic training."""
         torch.use_deterministic_algorithms(enabled, warn_only=enabled)

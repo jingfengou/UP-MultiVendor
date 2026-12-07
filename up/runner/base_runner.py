@@ -117,6 +117,7 @@ class BaseRunner(object):
                 self.scaler = self.runtime.amp.GradScaler(enabled=True)
             self.fp16 = True
             FP16_FLAG.fp16 = True
+        self.runtime.configure_amp(self.fp16)
 
     def save_running_cfg(self):
         self.saver.save_model_arch(self.model)

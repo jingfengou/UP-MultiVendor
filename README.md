@@ -49,7 +49,7 @@ python -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://down
 
 **寒武纪 MLU590 · 镜像与环境**
 
-**昇腾 910B · 镜像与环境**
+**昇腾 910B** · 使用昇腾 CANN 8.5.0 官方镜像并安装配套 `torch-npu`。[昇腾 910B 安装与运行指南](docs/platform/ASCEND_910B.md)
 
 **安装 UP** · 在仓库根目录激活厂商 PyTorch 环境，设置当前平台。
 

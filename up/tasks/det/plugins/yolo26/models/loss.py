@@ -97,14 +97,11 @@ class TaskAlignedAssigner:
             deltas.view(batch, target_count, anchor_count, 4).amin(-1).gt_(self.eps)
         )
         candidate = (inside * valid).bool()
-        batch_ids = (
-            torch.arange(batch, device=labels.device)
-            .view(-1, 1)
-            .expand(-1, target_count)
+        class_ids = labels.squeeze(-1).long().clamp(min=0)
+        gathered = scores.transpose(1, 2).gather(
+            1, class_ids.unsqueeze(-1).expand(-1, -1, anchor_count)
         )
-        class_ids = labels.squeeze(-1).long()
-        confidence = scores.new_zeros((batch, target_count, anchor_count))
-        confidence[candidate] = scores[batch_ids, :, class_ids][candidate]
+        confidence = torch.where(candidate, gathered, torch.zeros_like(gathered))
         overlaps = boxes.new_zeros((batch, target_count, anchor_count))
         pair_pred = boxes.unsqueeze(1).expand(-1, target_count, -1, -1)[candidate]
         pair_gt = targets.unsqueeze(2).expand(-1, -1, anchor_count, -1)[candidate]
