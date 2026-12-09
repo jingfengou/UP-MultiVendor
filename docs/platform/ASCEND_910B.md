@@ -1,64 +1,58 @@
 # 昇腾 910B 安装与运行
 
-在昇腾 910B 上安装一次 UP，即可通过任务 YAML 选择模型和数据集。下面以目标检测和图像分类为例，使用同一组命令训练、推理和评分。
+在昇腾 910B 上使用官方 CANN 8.5.0 镜像创建容器后，后续环境变量配置、代码拉取、安装 UP 以及训练、推理和评分全部在容器内完成。下面以目标检测和图像分类为例，使用同一组命令跑通完整流程。
 
-## 1. 下载镜像和代码
+## 1. 获取官方镜像并创建容器
 
-运行 `npu-smi info` 查看显卡和分配的物理卡号，然后拉取官方 CANN 8.5.0 镜像。
+实验使用的昇腾官方 CANN 8.5.0 基础镜像如下：
+
+```text
+swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.0-910b-ubuntu22.04-py3.11
+```
+
+实验镜像摘要为 `sha256:3faee0835b3900a2a77dbe02775fd34bc521d12e23eb8603f9c9f16013a9d015`（`linux/amd64` 为 `sha256:2dd3461307d039ccb83c8185ab888f27eefa149171fff02cf704b45088c43b22`）。
+
+- **在算力平台 / 网页控制台**：直接选用上述镜像创建容器并分配 4 张 910B 显卡（建议共享内存不小于 16 GB，并按需挂载数据集与工作目录），创建完成后进入容器终端。
+- **在自有宿主机本地准备镜像**：先执行下面命令拉取官方镜像，再按平台或本机规范启动并进入容器。
+
+```bash
+IMAGE=swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.0-910b-ubuntu22.04-py3.11
+docker pull "$IMAGE"
+```
+
+以下第 2–7 节的所有命令均在进入容器后的终端中执行。
+
+## 2. 在容器内配置环境变量并拉取代码
+
+进入容器后，先用 `npu-smi info` 确认显卡可见，再加载 CANN 环境并设置昇腾运行所需的环境变量。
 
 ```bash
 npu-smi info
-IMAGE=swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.0-910b-ubuntu22.04-py3.11
-sudo docker pull "$IMAGE"
-sudo docker image inspect "$IMAGE" --format '{{index .RepoDigests 0}}'
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+export PLATFORM=ascend_npu
+export ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3}"
+export HCCL_EXEC_TIMEOUT=1800
+export OMP_NUM_THREADS=1
+export MPLBACKEND=Agg
 ```
 
-实验镜像摘要为 `sha256:3faee0835b3900a2a77dbe02775fd34bc521d12e23eb8603f9c9f16013a9d015`（`linux/amd64` 为 `sha256:2dd3461307d039ccb83c8185ab888f27eefa149171fff02cf704b45088c43b22`）。已有相同摘要的镜像可跳过拉取。
+`ASCEND_RT_VISIBLE_DEVICES` 填写容器内可见的逻辑卡号；若算力平台已在容器内自动注入该变量，上面的写法会保留原值，未设置时默认使用 `0,1,2,3`。
 
-如果已经按 README 克隆了项目，进入 `up-work` 后直接执行第 2 节。
+接着在容器的工作目录中克隆代码并进入仓库根目录（已有目录时可先设置 `WORK_DIR`）。
 
 ```bash
-mkdir -p up-work && cd up-work
+WORK_DIR="${WORK_DIR:-$PWD/up-work}"
+mkdir -p "$WORK_DIR" && cd "$WORK_DIR"
 git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
+cd UP-MultiVendor
 ```
-
-## 2. 启动容器
-
-在 `up-work` 目录执行。`DATA_DIR` 下可存放多个数据集，`WEIGHTS_DIR` 用于存放已有的 UP 权重。已有目录可直接填绝对路径。
-
-```bash
-DATA_DIR="$PWD/data"
-WEIGHTS_DIR="$PWD/weights"
-NPU_IDS=(0 1 2 3)  # 按实际分配的物理卡号填写
-mkdir -p "$DATA_DIR" "$WEIGHTS_DIR"
-
-devices=(--device=/dev/davinci_manager --device=/dev/devmm_svm --device=/dev/hisi_hdc)
-for id in "${NPU_IDS[@]}"; do
-  devices+=(--device="/dev/davinci$id")
-done
-
-sudo docker run -it --name up-910b --shm-size=16g \
-  "${devices[@]}" \
-  -v /usr/local/dcmi:/usr/local/dcmi \
-  -v /usr/local/bin/npu-smi:/usr/local/bin/npu-smi \
-  -v /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64:ro \
-  -v /usr/local/Ascend/driver/version.info:/usr/local/Ascend/driver/version.info:ro \
-  --mount "type=bind,src=$PWD,dst=/work" \
-  --mount "type=bind,src=$DATA_DIR,dst=/datasets" \
-  --mount "type=bind,src=$WEIGHTS_DIR,dst=/weights,readonly" \
-  -w /work/UP-MultiVendor -e PLATFORM=ascend_npu \
-  -e ASCEND_RT_VISIBLE_DEVICES=0,1,2,3 -e HCCL_EXEC_TIMEOUT=1800 \
-  -e OMP_NUM_THREADS=1 \
-  "$IMAGE" bash
-```
-
-如果已配置 Ascend Docker Runtime，可用 `--runtime=ascend -e ASCEND_VISIBLE_DEVICES=0,1,2,3` 指定分配的卡，由运行时挂载设备和驱动目录。
 
 ## 3. 在容器内安装 UP
 
+在 `UP-MultiVendor` 仓库根目录执行。创建独立的 Python 3.11 虚拟环境，安装配套的 PyTorch、`torch-npu` 与 UP 依赖。
+
 ```bash
-source /usr/local/Ascend/ascend-toolkit/set_env.sh
-apt-get update && apt-get install -y git curl unzip build-essential \
+apt-get update && apt-get install -y git curl unzip util-linux build-essential \
   libgl1 libglib2.0-0 ca-certificates
 python3.11 -m venv .venv-ascend_npu
 source .venv-ascend_npu/bin/activate
@@ -72,36 +66,85 @@ UP_BUILD_PLATFORM=auto MAX_JOBS=2 python -m pip install --no-build-isolation --n
 python -c 'import torch, torch_npu; print(torch.__version__, torch_npu.__version__, torch.npu.device_count(), torch.npu.get_device_name(0))'
 ```
 
-退出容器后，用 `sudo docker start -ai up-910b` 重新进入，再运行 `cd /work/UP-MultiVendor && source /usr/local/Ascend/ascend-toolkit/set_env.sh && source .venv-ascend_npu/bin/activate` 激活环境。
+重开终端或重新连接容器后，先恢复 CANN 环境变量和虚拟环境再继续操作：
+
+```bash
+source /usr/local/Ascend/ascend-toolkit/set_env.sh
+export PLATFORM=ascend_npu ASCEND_RT_VISIBLE_DEVICES="${ASCEND_RT_VISIBLE_DEVICES:-0,1,2,3}"
+export HCCL_EXEC_TIMEOUT=1800 OMP_NUM_THREADS=1 MPLBACKEND=Agg
+cd "$WORK_DIR/UP-MultiVendor" && source .venv-ascend_npu/bin/activate
+```
+
+如需自行扩展 `PYTHONPATH`，请以 `export PYTHONPATH="$PWD:${PYTHONPATH:-}"` 追加，不要覆盖 `set_env.sh` 注入的 CANN 路径。
 
 ## 4. 选择任务，准备数据
 
-在容器内创建本次实验目录。
+在 `UP-MultiVendor` 根目录初始化本次运行的输出目录。如果数据集已挂载在其他目录，提前设置 `export DATA_DIR=/你的数据目录`。
 
 ```bash
-UP_ROOT=/work/UP-MultiVendor
-mkdir -p /work/runs
-RUN=$(mktemp -d /work/runs/run.XXXXXX)
-cd "$RUN"
+NG=4
+UP_ROOT=$(pwd -P)
+WORK_DIR=$(cd .. && pwd -P)
+DATA_DIR="${DATA_DIR:-$WORK_DIR/data}"
+mkdir -p "$DATA_DIR" "$WORK_DIR/runs"
+RUN=$(mktemp -d "$WORK_DIR/runs/run.XXXXXX")
+TRAIN_OPTS=()
+PREDICT_OPTS=()
 ```
 
-选择一份任务 YAML，按其 `dataset` 配置放置数据和标注。以下两组设置任选一组。
+选择一份任务 YAML，按其 `dataset` 配置放置数据和标注。以下示例任选一组。
 
-**目标检测示例**　下载 COCO 数据集，放到 `/datasets/coco`。YOLOX-S 通过当前目录下的 `coco/` 读取数据。[COCO 下载页](https://cocodataset.org/#download)
+**目标检测 · YOLO26s**　用实验仓的 `prepare` 下载 COCO 图像和标签、固定版本的 Ultralytics 源码及 Objects365v1 初始权重。
 
 ```bash
-CONFIG="$UP_ROOT/configs/det/yolox/yolox_small.yaml"
-ln -s /datasets/coco "$RUN/coco"
-IMAGES=/datasets/coco/val2017
-ANNOTATIONS=/datasets/coco/annotations/instances_val2017.json
+git -C "$WORK_DIR" clone --depth 1 https://github.com/jingfengou/up-model-verify.git
+VERIFY="$WORK_DIR/up-model-verify"
+UP_BENCH_ROOT="$WORK_DIR" bash "$VERIFY/scripts/main_experiment.sh" prepare yolo26-det
+python -m pip install --no-deps -r "$UP_ROOT/requirements/yolo26.txt"
+
+CONFIG="$UP_ROOT/configs/det/yolo26/yolo26s.yaml"
+export COCO_YOLO_YAML="$DATA_DIR/coco/coco.yaml"
+export YOLO26_DETECT_SOURCE="$VERIFY/vendor/yolo26-detect"
+export OBJECTS365_WEIGHTS="$WORK_DIR/weights/yolo26s-objv1-150.pt"
+export YOLO_CONFIG_DIR="$RUN/yolo-settings" YOLO_AUTOINSTALL=false
+mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
+curl -fL --retry 3 https://github.com/ultralytics/assets/releases/download/v0.0.0/Arial.ttf \
+  -o "$YOLO_CONFIG_DIR/Ultralytics/Arial.ttf"
+IMAGES="$DATA_DIR/coco/images/val2017"
+ANNOTATIONS="$DATA_DIR/coco/annotations/instances_val2017.json"
+EVALUATOR=coco
+TRAIN_OPTS=(runtime.deterministic false dataset.recipe.deterministic false)
+PREDICT_OPTS=(dataset.recipe.conf 0.001)
+```
+
+上面的 `TRAIN_OPTS` 用于在昇腾 CANN 8.5.0 上关闭确定性算法开关，避免卷积与 BN 反向落入慢速串行核。
+
+**目标检测 · DETR R50**　可复用上面下载的 COCO，也可将 `train2017/`、`val2017/` 和 `annotations/` 放到 `$DATA_DIR/coco/`。首次训练会自动下载 ImageNet 预训练的 ResNet50 骨干权重。[COCO 下载页](https://cocodataset.org/#download)
+
+```bash
+CONFIG="$UP_ROOT/configs/det/detr/detr_r50.yaml"
+export COCO_ROOT="$DATA_DIR/coco"
+export DETR_SOURCE="$UP_ROOT/up/tasks/det/plugins/detr/official"
+IMAGES="$COCO_ROOT/val2017"
+ANNOTATIONS="$COCO_ROOT/annotations/instances_val2017.json"
 EVALUATOR=coco
 ```
 
-**图像分类示例**　将 ImageNet-1K 放到 `/datasets/imagenet`。ResNet50 的配置读取 `train/`、`val/` 和 `meta/` 下的训练、验证列表。每行标注为相对图片路径和类别编号。
+**目标检测 · YOLOX-S**　配置通过当前运行目录下的 `coco/` 读取 COCO 数据集。
+
+```bash
+CONFIG="$UP_ROOT/configs/det/yolox/yolox_small.yaml"
+ln -s "$DATA_DIR/coco" "$RUN/coco"
+IMAGES="$DATA_DIR/coco/val2017"
+ANNOTATIONS="$DATA_DIR/coco/annotations/instances_val2017.json"
+EVALUATOR=coco
+```
+
+**图像分类 · ResNet50（FAIR）**　将 ImageNet-1K 放到 `$DATA_DIR/imagenet/`。配置读取 `train/`、`val/` 和 `meta/{train,val}.txt`，每行标注为相对图片路径和类别编号。
 
 ```bash
 CONFIG="$UP_ROOT/configs/cls/resnet/res50.yaml"
-export UP_IMAGENET_ROOT=/datasets/imagenet UP_FAIR_OUTPUT_ROOT="$RUN/outputs"
+export UP_IMAGENET_ROOT="$DATA_DIR/imagenet" UP_FAIR_OUTPUT_ROOT="$RUN/outputs"
 IMAGES="$UP_IMAGENET_ROOT/val"
 ANNOTATIONS="$UP_IMAGENET_ROOT/meta/val.txt"
 EVALUATOR=imagenet
@@ -114,21 +157,21 @@ EVALUATOR=imagenet
 `NG` 为训练卡数，此处以四卡为例。每卡 batch、轮数和学习率取自所选 YAML。
 
 ```bash
-NG=4
+cd "$RUN"
 python -m up train --config "$CONFIG" --ng "$NG" --launch pytorch \
-  --opts runtime.platform "$PLATFORM" \
+  --opts runtime.platform "$PLATFORM" "${TRAIN_OPTS[@]}" \
   saver.save_dir "$RUN/outputs/checkpoints" saver.results_dir "$RUN/outputs/results"
 ```
 
 ## 6. 推理
 
-用训练得到的权重预测整个验证集。已有 UP 权重时，可跳过训练，将 `CHECKPOINT` 指向 `/weights/` 下与模型匹配的文件。
+用训练得到的权重预测整个验证集。已有 UP 权重时，可跳过第 5 节，先将 `CHECKPOINT` 设为已有权重路径再执行下面命令。
 
 ```bash
-CHECKPOINT="$RUN/outputs/checkpoints/ckpt_best.pth"
+CHECKPOINT="${CHECKPOINT:-$RUN/outputs/checkpoints/ckpt_best.pth}"
 python -m up inference --config "$CONFIG" --ng 1 --launch pytorch \
   --ckpt "$CHECKPOINT" --img_path "$IMAGES" --batch-size 8 \
-  --output "$RUN/val.jsonl" --opts runtime.platform "$PLATFORM"
+  --output "$RUN/val.jsonl" --opts runtime.platform "$PLATFORM" "${PREDICT_OPTS[@]}"
 ```
 
 预测单张图片时，将 `--img_path` 换成图片路径，`--output` 换成 `"$RUN/single.jsonl"`。要保存可视化结果，在 `--opts` 前加上 `--vis_dir "$RUN/vis"`。
