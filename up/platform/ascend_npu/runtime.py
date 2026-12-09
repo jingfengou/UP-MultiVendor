@@ -3,8 +3,61 @@
 import warnings
 
 import torch
+import torch.nn.functional as F
+from torch import nn
 
 from up.runtime.backend import RuntimeBackend
+
+_ORIG_CONV_FORWARD = nn.Conv2d._conv_forward
+
+
+class _Stride2Subsample(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        h, w = x.shape[2], x.shape[3]
+        ctx.hw = (h, w)
+        ph, pw = h & 1, w & 1
+        if ph or pw:
+            x = F.pad(x, (0, pw, 0, ph))
+        return x.reshape(
+            x.shape[0], x.shape[1], x.shape[2] // 2, 2, x.shape[3] // 2, 2
+        )[:, :, :, 0, :, 0].contiguous()
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        h, w = ctx.hw
+        n, c, ho, wo = grad_out.shape
+        dx = torch.stack((grad_out, torch.zeros_like(grad_out)), dim=-1).reshape(
+            n, c, ho, wo * 2
+        )
+        dx = torch.stack((dx, torch.zeros_like(dx)), dim=-2).reshape(
+            n, c, ho * 2, wo * 2
+        )
+        if ho * 2 != h or wo * 2 != w:
+            dx = dx[:, :, :h, :w]
+        return dx
+
+
+def _ascend_conv_forward(self, input, weight, bias):
+    # Work around CANN 8.5.0 Conv2DBackpropFilter OOB / wrong gradients on 1x1 stride=2.
+    if (
+        input.device.type == "npu"
+        and self.training
+        and self.kernel_size == (1, 1)
+        and self.stride == (2, 2)
+        and self.padding == (0, 0)
+        and self.dilation == (1, 1)
+    ):
+        return F.conv2d(
+            _Stride2Subsample.apply(input),
+            weight,
+            bias,
+            stride=1,
+            padding=0,
+            dilation=1,
+            groups=self.groups,
+        )
+    return _ORIG_CONV_FORWARD(self, input, weight, bias)
 
 
 class Backend(RuntimeBackend):
@@ -16,6 +69,11 @@ class Backend(RuntimeBackend):
         self._deterministic = False
         self._allow_internal_format = False
         self._sync_internal_format()
+        if (
+            purpose == "training"
+            and nn.Conv2d._conv_forward is not _ascend_conv_forward
+        ):
+            nn.Conv2d._conv_forward = _ascend_conv_forward
 
     def _sync_internal_format(self):
         # Keep CANN internal format enabled only for non-deterministic AMP training.
