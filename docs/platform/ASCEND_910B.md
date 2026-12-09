@@ -14,10 +14,10 @@ findmnt -T /data
 
 ```bash
 # 使用 AFS 上已有的 Python 环境，并加载 CANN 运行库。
-export AFS_MOUNT=/data
-export DATA_ROOT="$AFS_MOUNT/oujingfeng/up"
-export UP_ROOT="$AFS_MOUNT/oujingfeng/up-work"
-export ENV="$DATA_ROOT/environments/ascend-910b"
+export AFS_MOUNT="${AFS_MOUNT:-/data}"
+export DATA_ROOT="${DATA_ROOT:-$AFS_MOUNT/oujingfeng/up}"
+export UP_ROOT="${UP_ROOT:-$AFS_MOUNT/oujingfeng/up-work}"  # 可按实际工作目录修改
+export ENV="${ENV:-$DATA_ROOT/environments/ascend-910b}"
 
 export LD_LIBRARY_PATH="/usr/local/Ascend/driver/lib64/common:/usr/local/Ascend/driver/lib64/driver${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 source /usr/local/Ascend/ascend-toolkit/set_env.sh
@@ -31,15 +31,16 @@ python -c 'import sys, torch, torch_npu; print(sys.executable, sys.prefix, torch
 
 ## 3. 设置数据和权重
 
-数据目录通过 AFS 软链接到现有完整数据。ImageNet 和 COCO 原始数据位于 `/data/oujingfeng/up-hardware-metax-20261021/up-platform-clean-20261023/imagenet-coco-parity-20261025/data`，YOLO26 标签位于 `/data/oujingfeng/up-hardware-metax-20261021/up-multivendor-training-20261104/labels/coco/labels`。
+演示数据目录默认指向 `/data/helandi/train/up-bench/data`（COCO 图像与标注为同盘真实文件，ImageNet-1K 与 YOLO26 标签通过 AFS 软链接到同盘完整数据）。请根据实际情况按需修改 `DATA_DIR`、`UP_IMAGENET_ROOT` 和 `COCO_ROOT`。
 
 ```bash
 # 指向 AFS 上已整理的数据、实验权重和 DETR 骨干权重缓存。
-export ASSETS="$DATA_ROOT/assets/quickstart-20261209"
-export CHECKPOINTS="$ASSETS/checkpoints"
-export TORCH_HOME="$ASSETS/assets/torch"
-export UP_IMAGENET_ROOT="$DATA_ROOT/datasets/quickstart-910b-20261209/imagenet"
-export COCO_ROOT="$DATA_ROOT/datasets/quickstart-910b-20261209/coco"
+export ASSETS="${ASSETS:-$DATA_ROOT/assets/quickstart-20261209}"
+export CHECKPOINTS="${CHECKPOINTS:-$ASSETS/checkpoints}"
+export TORCH_HOME="${TORCH_HOME:-$ASSETS/assets/torch}"
+export DATA_DIR="${DATA_DIR:-$AFS_MOUNT/helandi/train/up-bench/data}"  # 示例路径，请根据实际情况修改
+export UP_IMAGENET_ROOT="${UP_IMAGENET_ROOT:-$DATA_DIR/imagenet}"
+export COCO_ROOT="${COCO_ROOT:-$DATA_DIR/coco}"
 
 # 检查训练清单、图像、COCO 标注和推理权重都能读取。
 read -r TRAIN_IMAGE _ < "$UP_IMAGENET_ROOT/meta/train.txt"
