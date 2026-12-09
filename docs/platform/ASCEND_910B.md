@@ -79,13 +79,15 @@ cd "$WORK_DIR/UP-MultiVendor" && source .venv-ascend_npu/bin/activate
 
 ## 4. 选择任务，准备数据
 
-在 `UP-MultiVendor` 根目录初始化本次运行的输出目录。如果数据集已挂载在其他目录，提前设置 `export DATA_DIR=/你的数据目录`。
+在 `UP-MultiVendor` 根目录初始化本次运行的输出目录。下面以演示路径 `/data/helandi/train/up-bench` 为例（包含 `data/`、`weights/`、`src/`、`torch/`），**请根据实际环境修改 `BENCH_DIR` 或提前 `export DATA_DIR=/你的数据目录`**。
 
 ```bash
 NG=4
 UP_ROOT=$(pwd -P)
 WORK_DIR=$(cd .. && pwd -P)
-DATA_DIR="${DATA_DIR:-$WORK_DIR/data}"
+BENCH_DIR="${BENCH_DIR:-/data/helandi/train/up-bench}"  # 示例路径，请根据实际情况修改
+DATA_DIR="${DATA_DIR:-$BENCH_DIR/data}"
+export TORCH_HOME="${TORCH_HOME:-$BENCH_DIR/torch}"
 mkdir -p "$DATA_DIR" "$WORK_DIR/runs"
 RUN=$(mktemp -d "$WORK_DIR/runs/run.XXXXXX")
 TRAIN_OPTS=()
@@ -94,22 +96,23 @@ PREDICT_OPTS=()
 
 选择一份任务 YAML，按其 `dataset` 配置放置数据和标注。以下示例任选一组。
 
-**目标检测 · YOLO26s**　用实验仓的 `prepare` 下载 COCO 图像和标签、固定版本的 Ultralytics 源码及 Objects365v1 初始权重。
+**目标检测 · YOLO26s**　若已按示例目录准备好 COCO、固定版本 Ultralytics 源码及 Objects365v1 初始权重，直接执行下面命令即可（首次使用需安装 `requirements/yolo26.txt`）。若从零准备数据与权重，可先克隆 `up-model-verify` 并执行 `UP_BENCH_ROOT="$BENCH_DIR" bash up-model-verify/scripts/main_experiment.sh prepare yolo26-det`。
 
 ```bash
-git -C "$WORK_DIR" clone --depth 1 https://github.com/jingfengou/up-model-verify.git
-VERIFY="$WORK_DIR/up-model-verify"
-UP_BENCH_ROOT="$WORK_DIR" bash "$VERIFY/scripts/main_experiment.sh" prepare yolo26-det
 python -m pip install --no-deps -r "$UP_ROOT/requirements/yolo26.txt"
 
 CONFIG="$UP_ROOT/configs/det/yolo26/yolo26s.yaml"
 export COCO_YOLO_YAML="$DATA_DIR/coco/coco.yaml"
-export YOLO26_DETECT_SOURCE="$VERIFY/vendor/yolo26-detect"
-export OBJECTS365_WEIGHTS="$WORK_DIR/weights/yolo26s-objv1-150.pt"
+export YOLO26_DETECT_SOURCE="$BENCH_DIR/src/yolo26-det"             # 请按实际源码路径修改
+export OBJECTS365_WEIGHTS="$BENCH_DIR/weights/yolo26s-objv1-150.pt" # 请按实际权重路径修改
 export YOLO_CONFIG_DIR="$RUN/yolo-settings" YOLO_AUTOINSTALL=false
 mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
-curl -fL --retry 3 https://github.com/ultralytics/assets/releases/download/v0.0.0/Arial.ttf \
-  -o "$YOLO_CONFIG_DIR/Ultralytics/Arial.ttf"
+if [ -f "$BENCH_DIR/weights/Arial.ttf" ]; then
+  cp "$BENCH_DIR/weights/Arial.ttf" "$YOLO_CONFIG_DIR/Ultralytics/Arial.ttf"
+else
+  curl -fL --retry 3 https://github.com/ultralytics/assets/releases/download/v0.0.0/Arial.ttf \
+    -o "$YOLO_CONFIG_DIR/Ultralytics/Arial.ttf"
+fi
 IMAGES="$DATA_DIR/coco/images/val2017"
 ANNOTATIONS="$DATA_DIR/coco/annotations/instances_val2017.json"
 EVALUATOR=coco
