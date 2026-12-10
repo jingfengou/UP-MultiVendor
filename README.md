@@ -20,184 +20,94 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ### 安装 UP
 
-先按对应平台的指南准备并激活环境，再在同一终端继续。[NVIDIA](docs/platform/NVIDIA.md) · [沐曦 C500](docs/platform/METAX_C500.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md)
-
-`UP_ROOT` 由你指定，用来存放源码、UP 安装和运行输出。`DATA_ROOT` 由平台指南设置，用来定位已有环境、数据集和实验权重。需要跨容器保留输出时，把 `UP_ROOT` 设在 AFS 路径下。
+| 平台 | 准备环境 |
+| --- | --- |
+| [沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) | 加载训练镜像，进入容器后直接从「选择模型」开始。 |
+| [NVIDIA](docs/platform/NVIDIA.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) | 激活平台环境，再执行下面的安装命令。 |
 
 ```bash
-# 创建自己的源码目录和运行目录。
-: "${DATA_ROOT:?请先按平台指南设置 DATA_ROOT}"
-: "${UP_ROOT:?请设置你自己的 UP_ROOT}"
-mkdir -p "$UP_ROOT/code" "$UP_ROOT/runs"
-
-# 创建新目录，从镜像拉取 main。
-REPO_URL=${REPO_URL:-https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git}
-if [[ -z ${REPO:-} ]]; then
-  WORK=$(mktemp -d "$UP_ROOT/code/up-install.XXXXXX")
-  REPO="$WORK/repo"
-  git clone --depth 1 -b main "$REPO_URL" "$REPO"
-else
-  WORK=${WORK:-$(dirname "$REPO")}
-fi
+# 在自己的工作目录拉取 main。
+mkdir -p "$UP_ROOT/code"
+WORK=$(mktemp -d "$UP_ROOT/code/install.XXXXXX")
+REPO="$WORK/repo"
+git clone --depth 1 -b main "${REPO_URL:-https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git}" "$REPO"
 cd "$REPO"
 
-# 安装 UP 的公共运行依赖，保留环境中已有的厂商版 PyTorch。
-python -m pip install -r requirements/runtime.txt
-
-# 把当前仓库和所选平台的仓内算子安装到本次工作目录。
-UP_BUILD_PLATFORM=auto MAX_JOBS=4 python -m pip install \
-  --no-build-isolation --no-deps --target "$WORK/site-packages" .
-
-# 确认 UP 来自本次安装目录，并检查所选平台。
+# 安装运行依赖、UP 和当前平台的算子。
+python -m pip install -r requirements/runtime.txt 'setuptools>=64,<81' packaging ninja wheel
+UP_BUILD_PLATFORM=auto MAX_JOBS=4 python -m pip install --no-build-isolation --no-deps --target "$WORK/site-packages" .
 export PYTHONPATH="$WORK/site-packages${PYTHONPATH:+:$PYTHONPATH}"
 cd "$WORK"
-python - "$WORK/site-packages" <<'PY'
-import sys
-from pathlib import Path
-
-import up
-from up.runtime.backend import setup_runtime
-
-package_file = Path(up.__file__).resolve()
-if not package_file.is_relative_to(Path(sys.argv[1]).resolve()):
-    raise SystemExit(f"加载了其他 UP 安装: {package_file}")
-print(package_file, setup_runtime({}, purpose="inference").platform)
-PY
-```
-
-### 选卡和准备运行目录
-
-按平台指南设置可见卡。换模型时从这里重新执行。[数据与模型文件](https://github.com/jingfengou/up-model-verify/blob/main/results/artifacts.md)
-
-```bash
-# 选择单卡或四卡，创建本次运行目录。
-NG=1  # 四卡时改为 4
-RUN=$(mktemp -d "$UP_ROOT/runs/$PLATFORM.XXXXXX")
-
-# 使用平台指南指定的实验权重目录，重置模型参数。
-: "${CHECKPOINTS:?请先按平台指南设置 CHECKPOINTS}"
-TRAIN_OPTS=()
-INFER_OPTS=()
 ```
 
 ### 选择模型
 
-**ResNet50**
+`UP_ROOT` 存放个人运行输出，`DATA_ROOT` 存放共享环境、数据和实验权重。数据集和模型文件的默认路径集中在 [Quickstart 配置](configs/quickstart/paths.conf)。
 
 ```bash
-# 清空上一项任务的参数。
+# 选模型和卡数，为本次运行创建独立目录。
+MODEL=resnet50  # resnet50、yolo26s 或 detr-r50
+NG=1            # 四卡时改为 4，并按平台指南开放四张卡
+mkdir -p "$UP_ROOT/runs"
+RUN=$(mktemp -d "$UP_ROOT/runs/$MODEL.XXXXXX")
+source "$REPO/configs/quickstart/paths.conf"
+cd "$RUN"
+
+# 选择训练配置、验证图像和结果表对应的权重。
+CKPT="$CHECKPOINTS/$MODEL.pth"
 TRAIN_OPTS=()
 INFER_OPTS=()
-
-# 使用 ImageNet-1K 完整训练配置，90 轮，每卡 batch 64。
-: "${UP_IMAGENET_ROOT:?请先按平台指南设置 UP_IMAGENET_ROOT}"
-CONFIG="$REPO/configs/cls/resnet/res50.yaml"
-export UP_FAIR_OUTPUT_ROOT="$RUN"
-
-# 使用 A800 上 Top-1 为 75.448% 的权重，从 ImageNet 验证清单选图。
-CKPT="$CHECKPOINTS/resnet50.pth"
-IMAGE_ROOT="$UP_IMAGENET_ROOT/val"
-IMAGE_LIST="$UP_IMAGENET_ROOT/meta/val.txt"
-```
-
-**YOLO26s**
-
-```bash
-# 清空上一项任务的参数。
-TRAIN_OPTS=()
-INFER_OPTS=()
-
-# 使用 COCO 2017 完整训练配置，70 轮，每卡 batch 32。
-: "${COCO_ROOT:?请先按平台指南设置 COCO_ROOT}"
-: "${ASSETS:?请先按平台指南设置 ASSETS}"
-CONFIG="$REPO/configs/det/yolo26/yolo26s.yaml"
-
-# 从 AFS wheelhouse 安装 YOLO26 额外依赖。
-python -m pip install --no-index --no-deps \
-  --find-links "$ASSETS/pypi-wheels" --target "$WORK/site-packages" \
-  -r "$REPO/requirements/yolo26.txt"
-
-export YOLO26_DETECT_SOURCE="$ASSETS/verify/vendor/yolo26-detect"
-export OBJECTS365_WEIGHTS="$ASSETS/assets/yolo26s-objv1-150.pt"
-
-# 准备 Ultralytics 的运行设置和绘图字体。
-export YOLO_AUTOINSTALL=false YOLO_CONFIG_DIR="$RUN/yolo-settings"
-mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
-cp "$ASSETS/assets/settings/Ultralytics/Arial.ttf" "$YOLO_CONFIG_DIR/Ultralytics/"
-
-# 生成本次训练用的 COCO 配置，指向当前挂载的数据集。
-export COCO_YOLO_YAML="$RUN/coco.yaml"
-awk -v root="$COCO_ROOT" '/^path:/ {$0 = "path: " root} {print}' \
-  "$COCO_ROOT/coco.yaml" > "$COCO_YOLO_YAML"
-
-# 按训练卡数设置全局 batch。
-BATCH=$((32 * NG))
-TRAIN_OPTS=(dataset.recipe.batch "$BATCH"
-            net.official_yolo26-kwargs.recipe.batch "$BATCH"
-            trainer.lr_scheduler.kwargs.batch "$BATCH"
-            "${YOLO26_PLATFORM_TRAIN_OPTS[@]}")
-
-# 使用 A100 上达到 47.310 AP 的权重，从 COCO 验证清单选图。
-CKPT="$CHECKPOINTS/yolo26s.pth"
 IMAGE_ROOT="$COCO_ROOT"
 IMAGE_LIST="$COCO_ROOT/val2017.txt"
-INFER_OPTS=(dataset.recipe.conf 0.001)
+case "$MODEL" in
+  resnet50)
+    CONFIG="$REPO/configs/cls/resnet/res50.yaml"
+    IMAGE_ROOT="$UP_IMAGENET_ROOT/val"
+    IMAGE_LIST="$UP_IMAGENET_ROOT/meta/val.txt"
+    ;;
+  detr-r50) CONFIG="$REPO/configs/det/detr/detr_r50.yaml" ;;
+  yolo26s)
+    CONFIG="$REPO/configs/det/yolo26/yolo26s.yaml"
+    mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
+    cp "$ASSETS/assets/settings/Ultralytics/Arial.ttf" "$YOLO_CONFIG_DIR/Ultralytics/"
+    awk -v root="$COCO_ROOT" '/^path:/ {$0 = "path: " root} {print}' "$COCO_ROOT/coco.yaml" > "$COCO_YOLO_YAML"
+    BATCH=$((32 * NG))
+    TRAIN_OPTS=(dataset.recipe.batch "$BATCH" net.official_yolo26-kwargs.recipe.batch "$BATCH"
+                trainer.lr_scheduler.kwargs.batch "$BATCH" "${YOLO26_PLATFORM_TRAIN_OPTS[@]}")
+    INFER_OPTS=(dataset.recipe.conf 0.001)
+    ;;
+  *) echo "未知模型 $MODEL" >&2; return 1 2>/dev/null || exit 1 ;;
+esac
 ```
 
-**DETR R50**
+使用源码安装且选择 YOLO26s 时，首次运行前安装额外依赖。C500 和 MLU590 训练镜像已包含这些包。
 
 ```bash
-# 清空上一项任务的参数。
-TRAIN_OPTS=()
-INFER_OPTS=()
-
-# 使用 COCO 2017 完整训练配置，150 轮，每卡 batch 8。
-: "${COCO_ROOT:?请先按平台指南设置 COCO_ROOT}"
-: "${ASSETS:?请先按平台指南设置 ASSETS}"
-CONFIG="$REPO/configs/det/detr/detr_r50.yaml"
-
-# 使用仓库内的 DETR 源码和 ResNet50 骨干的 ImageNet 预训练权重缓存。
-export DETR_SOURCE="$REPO/up/tasks/det/plugins/detr/official"
-export TORCH_HOME="$ASSETS/assets/torch"
-
-# 使用 A800 上达到 39.514 AP 的权重，从 COCO 验证清单选图。
-CKPT="$CHECKPOINTS/detr-r50.pth"
-IMAGE_ROOT="$COCO_ROOT"
-IMAGE_LIST="$COCO_ROOT/val2017.txt"
+python -m pip install --no-index --no-deps --find-links "$ASSETS/pypi-wheels" -r "$REPO/requirements/yolo26.txt"
 ```
 
 ### 全量训练
 
 ```bash
-# 按所选模型和卡数启动全量训练。重新训练时先从“选卡和准备运行目录”重新执行。
-cd "$REPO"
+# 按任务 YAML 启动训练，权重和验证结果写入本次运行目录。
 python -m up train --config "$CONFIG" --ng "$NG" --launch pytorch \
   --opts runtime.platform "$PLATFORM" runtime.expected_world_size "$NG" \
-  saver.save_dir "$RUN/checkpoints" saver.results_dir "$RUN/results" \
-  "${TRAIN_OPTS[@]}"
+  saver.save_dir "$RUN/checkpoints" saver.results_dir "$RUN/results" "${TRAIN_OPTS[@]}"
 ```
 
 ### 批量推理
 
-选择模型后可直接用结果表对应的已有权重推理。
-
 ```bash
-# 从所选模型的验证清单中取前 8 张图。
-BATCH_IMAGES=$(mktemp -d "$RUN/batch-images.XXXXXX")
+# 从验证清单选 8 张图，用已有实验权重预测。
+BATCH_IMAGES=$(mktemp -d "$RUN/images.XXXXXX")
 head -n 8 "$IMAGE_LIST" | while read -r image_rel _; do
   cp "$IMAGE_ROOT/$image_rel" "$BATCH_IMAGES/" || exit 1
 done
-
-# 在第一张可见卡上批量推理，保存预测和可视化结果。
-cd "$REPO"
 python -m up inference --config "$CONFIG" --ng 1 --launch pytorch \
   --ckpt "$CKPT" --img_path "$BATCH_IMAGES" --batch-size 8 \
   --output "$RUN/batch-predictions.jsonl" --vis_dir "$RUN/batch-vis" \
   --opts runtime.platform "$PLATFORM" "${INFER_OPTS[@]}"
-
-# 查看预测条数和可视化文件。
 wc -l "$RUN/batch-predictions.jsonl"
-ls "$RUN/batch-vis"
 ```
 
 ### 新平台适配

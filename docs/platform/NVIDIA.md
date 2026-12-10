@@ -1,18 +1,29 @@
 # NVIDIA 环境安装
 
+```bash
+# 定位共享环境、训练数据和自己的工作目录。
+AFS_MOUNT=${AFS_MOUNT:-/mnt/data}
+export DATA_ROOT="${DATA_ROOT:-$AFS_MOUNT/oujingfeng/up}"
+export UP_ROOT="${UP_ROOT:-$AFS_MOUNT/oujingfeng/up-work-$(id -un)}"
+# A800 的实验文件与数据在本机挂载的 AFS 上。
+export ASSETS="$DATA_ROOT/assets/main-recipes-20261208"
+export CHECKPOINTS="$DATA_ROOT/assets/quickstart-20261209/checkpoints"
+export UP_IMAGENET_ROOT="$DATA_ROOT/datasets/imagenet-1k"
+export COCO_ROOT="$DATA_ROOT/datasets/coco2017"
+export PLATFORM=nvidia TORCH_CUDA_ARCH_LIST=8.0  # A800
+export CUDA_VISIBLE_DEVICES=0  # 四卡用 0,1,2,3
+```
+
 ## 激活已有 A800 环境
 
 ```bash
 # 定位 AFS 上已有的 Python 和 CUDA 12.6。
-AFS_MOUNT=${AFS_MOUNT:-/mnt/data}
-export DATA_ROOT="${DATA_ROOT:-$AFS_MOUNT/oujingfeng/up}"
 ENV="${ENV:-$DATA_ROOT/environments/a800-cu126-up871618a}"
-export UP_ROOT="${UP_ROOT:-$AFS_MOUNT/oujingfeng/up-work}"
 
 # 激活 Python 环境并加载 CUDA 编译器和共享库。
 source "$ENV/venv/bin/activate"
 export VIRTUAL_ENV="$ENV/venv"
-export PLATFORM=nvidia CUDA_HOME="$ENV/cuda-12.6" TORCH_CUDA_ARCH_LIST=8.0
+export CUDA_HOME="$ENV/cuda-12.6"
 export PATH="$VIRTUAL_ENV/bin:$CUDA_HOME/bin:$PATH"
 export LD_LIBRARY_PATH="$ENV/gl:$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 nvidia-smi
@@ -24,9 +35,6 @@ nvidia-smi
 
 ```bash
 # 安装系统依赖和 CUDA 12.6 编译工具。
-AFS_MOUNT=${AFS_MOUNT:-/mnt/data}
-export DATA_ROOT="${DATA_ROOT:-$AFS_MOUNT/oujingfeng/up}"
-export UP_ROOT="${UP_ROOT:-$AFS_MOUNT/oujingfeng/up-work}"
 export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda-12.6}"
 admin=()
 if (( EUID != 0 )); then admin=(sudo); fi
@@ -45,27 +53,9 @@ ENV="$DATA_ROOT/environments/nvidia"
 python3.12 -m venv "$ENV"
 source "$ENV/bin/activate"
 python -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cu126
-export VIRTUAL_ENV="$ENV" PLATFORM=nvidia
 export PATH="$VIRTUAL_ENV/bin:$CUDA_HOME/bin:$PATH"
 export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 nvidia-smi
 ```
-
-## 选择可见卡和实验文件
-
-```bash
-# 单卡用 0，四卡用 0,1,2,3。按实际分配的卡号填写。
-export CUDA_VISIBLE_DEVICES=0
-
-# 使用 AFS 上已有的训练数据、实验权重和模型文件。
-export DATA_ROOT="${DATA_ROOT:-$AFS_MOUNT/oujingfeng/up}"
-export ASSETS="${ASSETS:-$DATA_ROOT/assets/main-recipes-20261208}"
-export CHECKPOINTS="${CHECKPOINTS:-$DATA_ROOT/assets/quickstart-20261209/checkpoints}"
-export UP_IMAGENET_ROOT="${UP_IMAGENET_ROOT:-$DATA_ROOT/datasets/imagenet-1k}"
-export COCO_ROOT="${COCO_ROOT:-$DATA_ROOT/datasets/coco2017}"
-export TORCH_HOME="${TORCH_HOME:-$ASSETS/assets/torch}"
-```
-
-在新建环境中使用 A800 时，安装 UP 前执行 `export TORCH_CUDA_ARCH_LIST=8.0`。
 
 在当前终端继续[安装 UP](../../README.md#安装-up)。
