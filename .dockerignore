@@ -1,0 +1,9 @@
+*
+!setup.py
+!LICENSE
+!requirements/
+!up/
+!configs/
+**/__pycache__/
+**/*.pyc
+**/*.so
