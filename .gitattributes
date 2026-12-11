@@ -4,6 +4,7 @@
 *.md text eol=lf
 *.sh text eol=lf
 *.toml text eol=lf
+configs/quickstart/paths.conf text eol=lf
 # Preserve the original native source bytes, including existing mixed line endings.
 up/extensions/csrc/** -text
 # These upstream files are stored with CRLF in Git.
