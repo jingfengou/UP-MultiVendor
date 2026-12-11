@@ -12,8 +12,8 @@ export UP_ROOT="${UP_ROOT:-$AFS_MOUNT/oujingfeng/up-work-$(id -un)}"
 mkdir -p "$UP_ROOT"
 
 # 首次使用时校验并导入镜像。
-IMAGE=up-multivendor:c500-20261210.1
-ARCHIVE="up-multivendor-c500-20261210.1.tar.gz"
+IMAGE=up-multivendor:c500-20261211.2
+ARCHIVE="up-multivendor-c500-20261211.2.tar.gz"
 DOCKER=(docker)
 if (( EUID != 0 )); then DOCKER=(sudo docker); fi
 if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
