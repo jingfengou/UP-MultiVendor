@@ -14,7 +14,6 @@ from PIL import Image
 
 from up.utils.env.dist_helper import barrier, env
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.petrel_helper import PetrelHelper
 
 try:
     import accimage
@@ -75,7 +74,7 @@ def count_dataset_size(meta_files):
     dataset_sizes = []
     for meta_file in meta_files:
         meta_size = 0
-        with PetrelHelper.open(meta_file) as f:
+        with open(meta_file) as f:
             try:
                 buf_gen = takewhile(lambda x: x, (f.read(buffer) for _ in repeat(None)))
                 size = sum(buf.count("\n") for buf in buf_gen)
@@ -186,7 +185,7 @@ def fake_metas_func(meta_info, task, idx=0, write_path=None):
 
     assert task in meta_templates
     metas = []
-    with PetrelHelper.open(meta_info) as f:
+    with open(meta_info) as f:
         for _, line in enumerate(f):
             ip = line.strip().replace("\n", "")
             meta_templates[task].update({"filename": ip})
@@ -255,7 +254,7 @@ def test_resume_init(
     if not rank_set:
         for fr in resume_fdict:
             file_path = os.path.join(resume_dir, resume_fdict[fr])
-            with PetrelHelper.open(file_path) as f:
+            with open(file_path) as f:
                 datas = f.readlines()
             # wait all process read the data done
             barrier()
@@ -270,7 +269,7 @@ def test_resume_init(
     else:
         fr = rank
         file_path = os.path.join(resume_dir, resume_fdict[fr])
-        with PetrelHelper.open(file_path) as f:
+        with open(file_path) as f:
             datas = f.readlines()
 
         writer = open(file_path, "w")

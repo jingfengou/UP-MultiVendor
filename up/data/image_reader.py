@@ -4,7 +4,6 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from up.utils.general.petrel_helper import PetrelHelper
 from up.utils.general.registry_factory import IMAGE_READER_REGISTRY
 
 __all__ = ["FileSystemCVReader", "FileSystemPILReader"]
@@ -130,79 +129,6 @@ class FileSystemPILReader(ImageReader):
         assert os.path.exists(filename), filename
         img = Image.open(filename).convert(self.color_mode)
         return img
-
-
-@IMAGE_READER_REGISTRY.register("ceph_opencv")
-class CephSystemCVReader(ImageReader):
-    def __init__(
-        self,
-        image_dir,
-        color_mode,
-        memcached=True,
-        conf_path=PetrelHelper.default_conf_path,
-        default_cluster="",
-    ):
-        super(CephSystemCVReader, self).__init__(image_dir, color_mode)
-        self.image_dir = image_dir
-        self.color_mode = color_mode
-        assert color_mode in ["RGB", "BGR", "GRAY"], "{} not supported".format(
-            color_mode
-        )
-        if color_mode != "BGR":
-            self.cvt_color = getattr(cv2, "COLOR_BGR2{}".format(color_mode))
-        else:
-            self.cvt_color = None
-        self.conf_path = os.path.expanduser(conf_path)
-        self.memcached = memcached
-        self.initialized = False
-        self.default_cluster = default_cluster
-
-    def image_directory(self):
-        return self.image_dir
-
-    def image_color(self):
-        return self.color_mode
-
-    def ceph_join(self, root, filename):
-        if "s3://" in filename:
-            abs_filename = filename
-        else:
-            abs_filename = os.path.join(root, filename.lstrip("/"))
-
-        if abs_filename.startswith("s3://") and self.default_cluster:
-            abs_filename = self.default_cluster + ":" + abs_filename
-        return abs_filename
-
-    def bytes_to_img(self, value):
-        img_array = np.frombuffer(value, np.uint8)
-        img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-        assert img is not None
-        return img
-
-    def __call__(self, filename, image_dir_idx=0):
-        image_dir = get_cur_image_dir(self.image_dir, image_dir_idx)
-        filename = self.ceph_join(image_dir, filename)
-        if not self.initialized:
-            self._init_memcached()
-        try:
-            value = self.mclient.Get(filename)
-            assert value is not None, filename
-            img = self.bytes_to_img(value)
-        except Exception as e:  # noqa
-            value = self.mclient.Get(filename, update_cache=True)
-            assert value is not None, filename
-            img = self.bytes_to_img(value)
-        if self.color_mode != "BGR":
-            img = cv2.cvtColor(img, self.cvt_color)
-        return img
-
-    def _init_memcached(self):
-        if not self.initialized:
-            from petrel_client.client import Client
-
-            # from petrel_client.mc_client import py_memcache as mc
-            self.mclient = Client(enable_mc=self.memcached, conf_path=self.conf_path)
-            self.initialized = True
 
 
 def build_image_reader(cfg_reader):

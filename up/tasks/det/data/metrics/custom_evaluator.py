@@ -17,7 +17,6 @@ from prettytable import PrettyTable
 from up.data.image_reader import build_image_reader
 from up.data.metrics.base_evaluator import Evaluator, Metric
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.petrel_helper import PetrelHelper
 from up.utils.general.registry_factory import EVALUATOR_REGISTRY
 from up.utils.general.vis_helper import vis_bad_case_with_text
 from up.utils.general.yaml_loader import IncludeLoader
@@ -93,7 +92,7 @@ class CustomEvaluator(Evaluator):
             gt_files = [gt_files]
         for gt_file_idx, gt_file in enumerate(gt_files):
             gt_img_ids = set()
-            with PetrelHelper.open(gt_file) as f:
+            with open(gt_file) as f:
                 for i, line in enumerate(f):
                     img = json.loads(line)
                     if self.label_mapping is not None:
@@ -982,7 +981,7 @@ class MREvaluator(CustomEvaluator):
     def get_classes(self, gt_file):
         all_classes = set()
 
-        with PetrelHelper.open(gt_file) as f:
+        with open(gt_file) as f:
             for line in f:
                 data = json.loads(line)
                 labels = set(

@@ -27,7 +27,6 @@ from up.data.datasets.base_dataset import BaseDataset
 from up.data.image_reader import get_cur_image_dir
 from up.utils.env.dist_helper import barrier, env
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.petrel_helper import PetrelHelper
 from up.utils.general.registry_factory import DATASET_REGISTRY
 
 # TODO: Check GPU usage after move this setting down from upper line
@@ -255,7 +254,7 @@ class CustomDataset(BaseDataset):
             self.label_mapping = self.cross_cfg.get("label_mapping", [[]])
             neg_targets = self.cross_cfg.get("neg_targets")
         for idx, meta_file in enumerate(self.meta_file):
-            with PetrelHelper.open(meta_file) as f:
+            with open(meta_file) as f:
                 for line in f:
                     data = json.loads(line)
                     if data["filename"] in self.done_imgs:
@@ -504,7 +503,7 @@ class RankCustomDataset(CustomDataset):
         rank_indices = set(rank_indices)
         _index = 0
         for idx, meta_file in enumerate(self.meta_file):
-            with PetrelHelper.open(meta_file) as f:
+            with open(meta_file) as f:
                 for line in f:
                     if _index in rank_indices:
                         data = json.loads(line)

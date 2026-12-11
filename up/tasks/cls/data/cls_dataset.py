@@ -18,7 +18,6 @@ from up.data.data_utils import (
 from up.data.datasets.base_dataset import BaseDataset
 from up.utils.env.dist_helper import barrier, env
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.petrel_helper import PetrelHelper
 from up.utils.general.registry import Registry
 from up.utils.general.registry_factory import DATASET_REGISTRY
 
@@ -54,7 +53,7 @@ class InferenceOnlyParser(BaseParser):
 class ImageNetParser(BaseParser):
     def parse(self, meta_file, idx, start_index=0, rank_indices=None):
         metas = []
-        with PetrelHelper.open(meta_file) as f:
+        with open(meta_file) as f:
             for index, line in enumerate(f):
                 if rank_indices is not None:
                     if (start_index + index) not in rank_indices:
@@ -72,7 +71,7 @@ class ImageNetParser(BaseParser):
 class CustomClsParser(BaseParser):
     def parse(self, meta_file, idx, start_index=0, rank_indices=None):
         metas = []
-        with PetrelHelper.open(meta_file) as f:
+        with open(meta_file) as f:
             for index, line in enumerate(f):
                 if rank_indices is not None:
                     if (start_index + index) not in rank_indices:
@@ -95,7 +94,7 @@ class CustomDetParser(BaseParser):
     def parse(self, meta_file, idx, start_index=0, rank_indices=None):
         min_size = self.extra_info.get("min_size", 40)
         metas = []
-        with PetrelHelper.open(meta_file) as f:
+        with open(meta_file) as f:
             for index, line in enumerate(f):
                 if rank_indices is not None:
                     if (start_index + index) not in rank_indices:
