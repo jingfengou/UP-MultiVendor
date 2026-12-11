@@ -18,26 +18,38 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ## Quickstart
 
-### 安装 UP
+### 准备环境
 
-| 平台 | 准备环境 |
-| --- | --- |
-| [沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) | 加载训练镜像，进入容器后直接从「选择模型」开始。 |
-| [NVIDIA](docs/platform/NVIDIA.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) | 激活平台环境，再执行下面的安装命令。 |
+| 平台指南 | 已有环境 | 新环境 |
+| --- | --- | --- |
+| [NVIDIA A800](docs/platform/NVIDIA.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) | 激活带 UP 和 YOLO26s 依赖的环境 | 创建 Python 环境 |
+| [沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) | 启动预装训练镜像 | 启动厂商基础镜像 |
+
+在同一个 Bash 终端继续。两种环境都要准备源码和配置。已有环境跳过「安装 UP」和「安装 YOLO26s 依赖」。
+
+### 准备源码和配置
 
 ```bash
-# 在自己的工作目录拉取 main。
-mkdir -p "$UP_ROOT/code"
-WORK=$(mktemp -d "$UP_ROOT/code/install.XXXXXX")
-REPO="$WORK/repo"
-git clone --depth 1 -b main "${REPO_URL:-https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git}" "$REPO"
-cd "$REPO"
+# 使用环境配套的源码，或在个人目录中拉取 main。
+REPO="${REPO:-$UP_ROOT/code/UP-MultiVendor}"
+if [[ ! -e "$REPO" ]]; then
+  mkdir -p "$(dirname "$REPO")"
+  git clone --depth 1 -b main \
+    "${REPO_URL:-https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git}" "$REPO"
+fi
+if [[ ! -r "$REPO/configs/quickstart/paths.conf" ]]; then
+  echo "找不到 $REPO/configs/quickstart/paths.conf，请检查 REPO" >&2
+  return 1 2>/dev/null || exit 1
+fi
+```
 
+### 安装 UP
+
+```bash
 # 安装运行依赖、UP 和当前平台的算子。
-python -m pip install -r requirements/runtime.txt 'setuptools>=64,<81' packaging ninja wheel
-UP_BUILD_PLATFORM=auto MAX_JOBS=4 python -m pip install --no-build-isolation --no-deps --target "$WORK/site-packages" .
-export PYTHONPATH="$WORK/site-packages${PYTHONPATH:+:$PYTHONPATH}"
-cd "$WORK"
+python -m pip install -r "$REPO/requirements/runtime.txt" 'setuptools>=64,<81' packaging ninja wheel
+UP_BUILD_PLATFORM=auto MAX_JOBS=4 \
+  python -m pip install --no-build-isolation --no-deps "$REPO"
 ```
 
 ### 选择模型
@@ -50,7 +62,7 @@ MODEL=resnet50  # resnet50、yolo26s 或 detr-r50
 NG=1            # 四卡时改为 4，并按平台指南开放四张卡
 mkdir -p "$UP_ROOT/runs"
 RUN=$(mktemp -d "$UP_ROOT/runs/$MODEL.XXXXXX")
-source "$REPO/configs/quickstart/paths.conf"
+source "${REPO:?请先准备源码和配置}/configs/quickstart/paths.conf"
 cd "$RUN"
 
 # 选择训练配置、验证图像和结果表对应的权重。
@@ -80,7 +92,9 @@ case "$MODEL" in
 esac
 ```
 
-使用源码安装且选择 YOLO26s 时，首次运行前安装额外依赖。C500 和 MLU590 训练镜像已包含这些包。
+### 安装 YOLO26s 依赖
+
+新环境选择 YOLO26s 时执行。
 
 ```bash
 python -m pip install --no-index --no-deps --find-links "$ASSETS/pypi-wheels" -r "$REPO/requirements/yolo26.txt"
