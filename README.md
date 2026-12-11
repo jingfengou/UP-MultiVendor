@@ -20,12 +20,13 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ### 准备环境
 
-| 平台指南 | 已有环境 | 新环境 |
+| 平台指南 | 已安装本项目 | 基础环境 |
 | --- | --- | --- |
-| [NVIDIA A800](docs/platform/NVIDIA.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) | 激活带 UP 和 YOLO26s 依赖的环境 | 创建 Python 环境 |
+| [NVIDIA A800](docs/platform/NVIDIA.md) | 激活带 UP 和 YOLO26s 依赖的环境 | 创建 Python 环境 |
+| [昇腾 910B](docs/platform/ASCEND_910B.md) | 激活带 UP 和 YOLO26s 依赖的环境 | 激活可用的 CANN、PyTorch 和 torch_npu 环境，再安装本项目 |
 | [沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) | 启动预装训练镜像 | 启动厂商基础镜像 |
 
-在同一个 Bash 终端继续。两种环境都要准备源码和配置。已有环境跳过「安装 UP」和「安装 YOLO26s 依赖」。
+在同一个 Bash 终端继续。两种环境都要准备源码和配置。已安装本项目的环境跳过「安装 UP」和「安装 YOLO26s 依赖」，基础环境按顺序执行安装。
 
 ### 准备源码和配置
 

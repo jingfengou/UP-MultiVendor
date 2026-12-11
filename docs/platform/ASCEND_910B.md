@@ -33,23 +33,25 @@ source "$ENV/bin/activate"
 
 继续 Quickstart 的[准备源码和配置](../../README.md#准备源码和配置)，然后直接[选择模型](../../README.md#选择模型)，跳过两处安装。
 
-## 创建新环境
+## 使用基础环境安装本项目
+
+适用于已经能正常使用 910B，但还没有安装 UP-MultiVendor 和 YOLO26s 依赖的环境。基础环境需要满足：
+
+- Ubuntu 22.04、Python 3.11。
+- CANN 8.5.0 与 910B 驱动可用。
+- `torch==2.7.1+cpu`、`torchvision==0.22.1+cpu`、`torch-npu==2.7.1.post2` 已安装。
+- `python -c 'import torch, torch_npu; print(torch.npu.device_count())'` 能识别到 NPU。
+- `git`、编译工具和 `libgl1` 可用。
+
+例如，使用算力平台提供的 `swr.cn-south-1.myhuaweicloud.com/ascendhub/cann:8.5.0-910b-ubuntu22.04-py3.11` 实例环境，并进入已经装好上述 PyTorch/NPU 组件的 Python 环境：
 
 ```bash
-# 在 CANN 实例内安装系统依赖。
-apt-get update
-apt-get install -y python3.11-venv git build-essential libgl1 libglib2.0-0 ca-certificates
-
-# 在 AFS 创建独立环境并安装配套的 PyTorch 和 NPU 扩展。
-mkdir -p "$DATA_ROOT/environments"
-ENV=$(mktemp -d "$DATA_ROOT/environments/ascend-910b.XXXXXX")
-python3.11 -m venv "$ENV"
+# 激活已有的 910B 基础 Python 环境。
+ENV=/path/to/ascend-910b-base
 source "$ENV/bin/activate"
-python -m pip install torch==2.7.1+cpu torchvision==0.22.1+cpu \
-  --index-url https://download.pytorch.org/whl/cpu
-python -m pip install 'numpy==1.26.4' torch-npu==2.7.1.post2 \
-  attrs cloudpickle decorator ml-dtypes psutil absl-py tornado
+
+# 确认 PyTorch、torch_npu 和设备可用。
 python -c 'import torch, torch_npu; print(torch.__version__, torch_npu.__version__, torch.npu.device_count())'
 ```
 
-从 Quickstart 的[准备源码和配置](../../README.md#准备源码和配置)继续，按顺序安装并运行。
+然后从 Quickstart 的[准备源码和配置](../../README.md#准备源码和配置)开始，执行「安装 UP」。选择 YOLO26s 时再执行「安装 YOLO26s 依赖」。
