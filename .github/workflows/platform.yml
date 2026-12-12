@@ -54,6 +54,8 @@ jobs:
           root = Path('configs')
           assert not (root / 'benchmarks').exists()
           for path in sorted(root.rglob('*.yaml')):
+              if path == root / 'quickstart/models.yaml':
+                  continue
               for for_inference in (False, True):
                   config = load_yaml(path, for_inference=for_inference)
                   assert 'runtime' in config and 'net' in config, (path, for_inference)
@@ -89,6 +91,9 @@ jobs:
           from up.runtime import register_backend
 
           assert Path(up.__file__).is_relative_to('/tmp/up-wheel-install')
+          from up.commands.quickstart import CONFIG_ROOT, MODELS
+          for model in MODELS.values():
+              assert (CONFIG_ROOT / model["config"]).is_file()
           register_backend('wheel_cpu', device_type='cpu', dist_backend='gloo')
           register_native_ops('wheel_cpu', NativeOps)
           runtime = setup_runtime({'runtime': {'platform': 'wheel_cpu'}}, purpose='inference')

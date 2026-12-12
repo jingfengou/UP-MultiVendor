@@ -11,8 +11,8 @@ from up.utils.general.global_flag import DIST_BACKEND
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import INFERENCER_REGISTRY, SUBCOMMAND_REGISTRY
 from up.utils.general.user_analysis_helper import send_info
-from up.utils.general.yaml_loader import load_yaml
 
+from .quickstart import add_recipe_arguments, load_recipe
 from .subcommand import Subcommand
 
 __all__ = ["Inference"]
@@ -66,18 +66,16 @@ class Inference(Subcommand):
         sub_parser.add_argument(
             "--port", dest="port", type=int, default=13333, help="dist port"
         )
-        sub_parser.add_argument(
-            "--config",
-            dest="config",
-            required=True,
-            help="settings of detection in yaml format",
+        add_recipe_arguments(sub_parser)
+        inputs = sub_parser.add_mutually_exclusive_group(required=True)
+        inputs.add_argument(
+            "-i", "--img_path", dest="image_path", help="image or directory"
+        )
+        inputs.add_argument(
+            "--split", choices=["val"], help="read the model's validation list"
         )
         sub_parser.add_argument(
-            "-i",
-            "--img_path",
-            dest="image_path",
-            required=True,
-            help="path of images needed to be inferenced",
+            "--limit", type=int, help="maximum number of input images"
         )
         sub_parser.add_argument(
             "-c", "--ckpt", dest="ckpt", required=True, help="path of model"
@@ -116,6 +114,8 @@ def main(args):
     cfg = args.inference_config
     cfg["args"] = {
         "image_path": args.image_path,
+        "image_list": getattr(args, "image_list", None),
+        "limit": args.limit,
         "ckpt": args.ckpt,
         "vis_dir": args.vis_dir,
         "batch_size": args.batch_size,
@@ -139,7 +139,7 @@ def _main(args):
     DIST_BACKEND.backend = args.backend
     # 独立推理和训练读取同一项 runtime.platform，设备选择不散落在模型中。
     args.inference_config = merge_opts_into_cfg(
-        args.opts, load_yaml(args.config, args.cfg_type, for_inference=True)
+        args.opts, load_recipe(args, inference=True)
     )
     runtime = setup_runtime(args.inference_config, purpose="inference")
     args.fork_method = runtime.required_start_method or args.fork_method

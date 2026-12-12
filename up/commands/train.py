@@ -14,9 +14,9 @@ from up.utils.general.cfg_helper import merge_opts_into_cfg
 from up.utils.general.global_flag import DIST_BACKEND
 from up.utils.general.registry_factory import RUNNER_REGISTRY, SUBCOMMAND_REGISTRY
 from up.utils.general.user_analysis_helper import send_info
-from up.utils.general.yaml_loader import load_yaml  # IncludeLoader
 
 # Import from local
+from .quickstart import add_recipe_arguments, load_recipe
 from .subcommand import Subcommand
 
 __all__ = ["Train"]
@@ -58,12 +58,7 @@ class Train(Subcommand):
             action="store_true",
             help="Whether to use cudnn backend or not. Please disable cudnn when running on V100",
         )
-        sub_parser.add_argument(
-            "--config",
-            dest="config",
-            required=True,
-            help="settings of detection in yaml format",
-        )
+        add_recipe_arguments(sub_parser)
         sub_parser.add_argument(
             "--display", dest="display", type=int, default=20, help="display intervel"
         )
@@ -142,7 +137,7 @@ def main(args):
 
 def _main(args):
     DIST_BACKEND.backend = args.backend
-    cfg = load_yaml(args.config, args.cfg_type)
+    cfg = load_recipe(args)
     cfg["args"] = {
         "ddp": args.backend == "dist",
         "config_path": args.config,

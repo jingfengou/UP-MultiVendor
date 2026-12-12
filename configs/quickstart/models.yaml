@@ -1,0 +1,17 @@
+resnet50:
+  config: cls/resnet/res50.yaml
+  val_root: ${UP_IMAGENET_ROOT}/val
+  val_list: ${UP_IMAGENET_ROOT}/meta/val.txt
+
+yolo26s:
+  config: det/yolo26/yolo26s.yaml
+  val_root: ${COCO_ROOT}
+  val_list: ${COCO_ROOT}/val2017.txt
+  train_options:
+    ascend_npu: [runtime.deterministic, "false", dataset.recipe.deterministic, "false"]
+  inference_options: [dataset.recipe.conf, "0.001"]
+
+detr-r50:
+  config: det/detr/detr_r50.yaml
+  val_root: ${COCO_ROOT}
+  val_list: ${COCO_ROOT}/val2017.txt

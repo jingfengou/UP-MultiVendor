@@ -1,6 +1,7 @@
 import json
 import os
 from contextlib import contextmanager, nullcontext
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -294,17 +295,34 @@ class BaseInference:
             )
         return records
 
+    def input_images(self):
+        manifest = self.args.get("image_list")
+        if manifest:
+            with open(manifest, encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    relative = Path(line.split()[0])
+                    if relative.is_absolute() or ".." in relative.parts:
+                        raise ValueError(
+                            f"Expected a relative image path in {manifest}"
+                        )
+                    yield str(Path(self.image_path) / relative)
+        elif os.path.isdir(self.image_path):
+            yield from self.iterate_image(self.image_path)
+        else:
+            yield self.image_path
+
     def predict(self):
         """Predict from images, optionally writing JSONL or visualizations."""
         if not self.image_path or not os.path.exists(self.image_path):
             raise ValueError(f"Invalid image path: {self.image_path}")
         if self.batch_size < 1:
             raise ValueError("--batch-size must be positive")
-        files = (
-            list(self.iterate_image(self.image_path))
-            if os.path.isdir(self.image_path)
-            else [self.image_path]
-        )
+        limit = self.args.get("limit")
+        if limit is not None and limit < 1:
+            raise ValueError("--limit must be positive")
+        files = list(islice(self.input_images(), limit))
         if not files:
             raise ValueError(f"No images in {self.image_path}")
         if self.output_path and Path(self.output_path).exists():
