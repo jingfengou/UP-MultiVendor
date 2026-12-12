@@ -1,4 +1,4 @@
-"""Python install by default; explicitly build UP kernels for one vendor."""
+"""Install UP and the kernels selected by the platform environment."""
 
 import copy
 import os
@@ -8,8 +8,13 @@ from pathlib import Path
 from setuptools import find_packages, setup
 
 
+def requirements(name):
+    lines = Path("requirements", name).read_text(encoding="utf-8").splitlines()
+    return [line for line in lines if line and not line.startswith("#")]
+
+
 def extensions():
-    build = os.environ.get("UP_BUILD_PLATFORM", "none")
+    build = os.getenv("UP_BUILD_PLATFORM", "auto" if os.getenv("PLATFORM") else "none")
     platform = os.environ.get("PLATFORM") if build == "auto" else build
     if not platform:
         raise ValueError(
@@ -142,13 +147,18 @@ version = re.search(
 setup(
     name="UP",
     version=version,
-    packages=find_packages(),
+    packages=find_packages() + ["up.configs"],
+    package_dir={"up.configs": "configs"},
+    install_requires=requirements("runtime.txt") + requirements("yolo26.txt"),
     python_requires=">=3.10",
     description="UP with config-selected accelerator runtimes and official model plugins",
     ext_modules=ext_modules,
     cmdclass=cmdclass,
     include_package_data=True,
-    package_data={"up.tasks.det.plugins.detr.official": ["LICENSE"]},
+    package_data={
+        "up.tasks.det.plugins.detr.official": ["LICENSE"],
+        "up.configs": ["quickstart/models.yaml", "cls/*/*.yaml", "det/*/*.yaml"],
+    },
     extras_require={
         "yolo11": ["ultralytics==8.3.225"],
         "onnx": ["onnx>=1.16,<2", "onnxruntime>=1.18,<2"],

@@ -18,10 +18,10 @@ RUN python -m pip install --no-cache-dir -r requirements/runtime.txt 'setuptools
     && python -m pip install --no-cache-dir --no-deps -r requirements/yolo26.txt
 COPY setup.py LICENSE ./
 COPY up/ up/
+COPY configs/ configs/
 RUN if [ "$PLATFORM" = metax_cuda ]; then export CUDA_HOME=/opt/maca/tools/cu-bridge; fi \
     && UP_BUILD_PLATFORM=auto MAX_JOBS=4 python -m pip install --no-cache-dir --no-deps --no-build-isolation . \
     && rm -rf build
-COPY configs/ configs/
 WORKDIR /workspace
 ENTRYPOINT []
 CMD ["bash"]
