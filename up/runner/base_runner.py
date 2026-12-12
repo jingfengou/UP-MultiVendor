@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+import subprocess
 import time
 from collections import defaultdict
 
@@ -420,14 +421,17 @@ class BaseRunner(object):
         self.saver = saver
 
     def get_git_version(self):
+        root = os.environ.get("ROOT", os.path.dirname(__file__))
         try:
-            root = os.path.dirname(__file__)
-            root = os.environ.get("ROOT", root)
-            cmd = f"cd {root} && git describe --tags"
-            git_version = os.popen(cmd).read().strip()
-        except:  # noqa
-            git_version = ""
-        logger.info("current git version {}".format(git_version))
+            version = subprocess.check_output(
+                ["git", "describe", "--tags", "--always"],
+                cwd=root,
+                stderr=subprocess.DEVNULL,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError):
+            return
+        logger.info("current git version %s", version.strip())
 
     def upgrade_config(self, config):
         opts = config.get("args", {}).get("opts", [])
