@@ -18,114 +18,69 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ## Quickstart
 
-### 准备环境
+### 安装
 
-| 平台指南 | 已安装本项目 | 基础环境 |
-| --- | --- | --- |
-| [NVIDIA A800](docs/platform/NVIDIA.md) | 激活带 UP 和 YOLO26s 依赖的环境 | 创建 Python 环境 |
-| [昇腾 910B](docs/platform/ASCEND_910B.md) | 激活带 UP 和 YOLO26s 依赖的环境 | 激活可用的 CANN、PyTorch 和 torch_npu 环境，再安装本项目 |
-| [沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) | 启动预装训练镜像 | 启动厂商基础镜像 |
+按平台指南选卡并进入环境。预装环境可直接[选择模型](#选择模型)。
 
-在同一个 Bash 终端继续。两种环境都要准备源码和配置。已安装本项目的环境跳过「安装 UP」和「安装 YOLO26s 依赖」，基础环境按顺序执行安装。
+[沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) · [NVIDIA](docs/platform/NVIDIA.md)
 
-### 准备源码和配置
+使用基础环境时，在可写目录下执行。镜像连接超时可用下方的 GitHub 直连命令。
 
 ```bash
-# 使用环境配套的源码，或在个人目录中拉取 main。
-REPO="${REPO:-$UP_ROOT/code/UP-MultiVendor}"
-if [[ ! -e "$REPO" ]]; then
-  mkdir -p "$(dirname "$REPO")"
-  git clone --depth 1 -b main \
-    "${REPO_URL:-https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git}" "$REPO"
-fi
-if [[ ! -r "$REPO/configs/quickstart/paths.conf" ]]; then
-  echo "找不到 $REPO/configs/quickstart/paths.conf，请检查 REPO" >&2
-  return 1 2>/dev/null || exit 1
-fi
+# 从镜像下载源码并安装到当前环境。
+git clone --depth 1 https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git
+python -m pip install ./UP-MultiVendor --no-build-isolation
 ```
 
-### 安装 UP
+<details>
+<summary>从 GitHub 直接下载源码</summary>
 
 ```bash
-# 安装运行依赖、UP 和当前平台的算子。
-python -m pip install -r "$REPO/requirements/runtime.txt" 'setuptools>=64,<81' packaging ninja wheel
-UP_BUILD_PLATFORM=auto MAX_JOBS=4 \
-  python -m pip install --no-build-isolation --no-deps "$REPO"
+git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
+python -m pip install ./UP-MultiVendor --no-build-isolation
 ```
+
+</details>
 
 ### 选择模型
 
-`UP_ROOT` 存放个人运行输出，`DATA_ROOT` 存放共享环境、数据和实验权重。数据集和模型文件的默认路径集中在 [Quickstart 配置](configs/quickstart/paths.conf)。
+平台指南已设置共享数据目录 `DATA_ROOT` 和个人工作目录 `UP_ROOT`。使用自己的数据时，参见[数据与权重准备](docs/platform/DATA.md)。
 
 ```bash
-# 选模型和卡数，为本次运行创建独立目录。
+# 选择模型和训练卡数。
 MODEL=resnet50  # resnet50、yolo26s 或 detr-r50
-NG=1            # 四卡时改为 4，并按平台指南开放四张卡
-mkdir -p "$UP_ROOT/runs"
-RUN=$(mktemp -d "$UP_ROOT/runs/$MODEL.XXXXXX")
-source "${REPO:?请先准备源码和配置}/configs/quickstart/paths.conf"
-cd "$RUN"
-
-# 选择训练配置、验证图像和结果表对应的权重。
-CKPT="$CHECKPOINTS/$MODEL.pth"
-TRAIN_OPTS=()
-INFER_OPTS=()
-IMAGE_ROOT="$COCO_ROOT"
-IMAGE_LIST="$COCO_ROOT/val2017.txt"
-case "$MODEL" in
-  resnet50)
-    CONFIG="$REPO/configs/cls/resnet/res50.yaml"
-    IMAGE_ROOT="$UP_IMAGENET_ROOT/val"
-    IMAGE_LIST="$UP_IMAGENET_ROOT/meta/val.txt"
-    ;;
-  detr-r50) CONFIG="$REPO/configs/det/detr/detr_r50.yaml" ;;
-  yolo26s)
-    CONFIG="$REPO/configs/det/yolo26/yolo26s.yaml"
-    mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
-    cp "$ASSETS/assets/settings/Ultralytics/Arial.ttf" "$YOLO_CONFIG_DIR/Ultralytics/"
-    awk -v root="$COCO_ROOT" '/^path:/ {$0 = "path: " root} {print}' "$COCO_ROOT/coco.yaml" > "$COCO_YOLO_YAML"
-    BATCH=$((32 * NG))
-    TRAIN_OPTS=(dataset.recipe.batch "$BATCH" net.official_yolo26-kwargs.recipe.batch "$BATCH"
-                trainer.lr_scheduler.kwargs.batch "$BATCH" "${YOLO26_PLATFORM_TRAIN_OPTS[@]}")
-    INFER_OPTS=(dataset.recipe.conf 0.001)
-    ;;
-  *) echo "未知模型 $MODEL" >&2; return 1 2>/dev/null || exit 1 ;;
-esac
+NG=1            # 四卡用 4，先在平台指南中开放四张卡
 ```
 
-### 安装 YOLO26s 依赖
-
-新环境选择 YOLO26s 时执行。
+### 训练
 
 ```bash
-python -m pip install --no-index --no-deps --find-links "$ASSETS/pypi-wheels" -r "$REPO/requirements/yolo26.txt"
+# 按模型的完整训练配置启动。
+python -m up train --model "$MODEL" --ng "$NG"
 ```
 
-### 全量训练
+### 推理
 
 ```bash
-# 按任务 YAML 启动训练，权重和验证结果写入本次运行目录。
-python -m up train --config "$CONFIG" --ng "$NG" --launch pytorch \
-  --opts runtime.platform "$PLATFORM" runtime.expected_world_size "$NG" \
-  saver.save_dir "$RUN/checkpoints" saver.results_dir "$RUN/results" "${TRAIN_OPTS[@]}"
+# 用结果表对应的权重，推理验证集的前 8 张图。
+python -m up inference --model "$MODEL" \
+  --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth" \
+  --split val --limit 8 --batch-size 8
 ```
 
-### 批量推理
+<details>
+<summary>使用自己的图片或目录</summary>
 
 ```bash
-# 从验证清单选 8 张图，用已有实验权重预测。
-BATCH_IMAGES=$(mktemp -d "$RUN/images.XXXXXX")
-head -n 8 "$IMAGE_LIST" | while read -r image_rel _; do
-  cp "$IMAGE_ROOT/$image_rel" "$BATCH_IMAGES/" || exit 1
-done
-python -m up inference --config "$CONFIG" --ng 1 --launch pytorch \
-  --ckpt "$CKPT" --img_path "$BATCH_IMAGES" --batch-size 8 \
-  --output "$RUN/batch-predictions.jsonl" --vis_dir "$RUN/batch-vis" \
-  --opts runtime.platform "$PLATFORM" "${INFER_OPTS[@]}"
-wc -l "$RUN/batch-predictions.jsonl"
+python -m up inference --model "$MODEL" \
+  --ckpt /path/to/checkpoint.pth --img_path /path/to/images
 ```
 
-### 新平台适配
+</details>
+
+每次运行在 `$UP_ROOT/runs/$MODEL/` 下创建独立目录。训练权重写入 `checkpoints/`，推理结果写入 `predictions.jsonl` 和 `vis/`。
+
+## 新平台适配
 
 - **运行时**用 `register_backend()` 注册设备和通信后端，按平台需要适配 `set_device()`、`configure_dnn()`、`sync_batch_norm()`。
 - **专用算子**按模型需要实现 `overlap()`、`naive_nms()`、`roi_align()` 等，用 `register_native_ops()` 注册。
