@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="1440" viewBox="0 0 1240 1440" role="img" aria-labelledby="title desc">
+  <title id="title">UP 的训练后处理与 PPO 搜索</title>
+  <desc id="desc">以 RetinaNet 为例。每组参数启动一次 UP 训练，BaseRunner 取批次、前向、反向并更新检测器。Head 内部分配标签并计算 PAP 损失。仅搜索时，留出集 AP 会返回给独立的 PPO 策略。</desc>
+  <defs>
+    <style>
+      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#163349;font-size:23px}
+      .h1{font-size:36px;font-weight:700}
+      .h2{font-size:26px;font-weight:700}
+      .b{font-weight:700}
+      .white{fill:#fff}
+      .note{font-size:21px;fill:#485f74}
+      .code{font-family:Consolas,"Liberation Mono",monospace;font-size:21px}
+      .teal{fill:#006e65}
+      .blue{fill:#165e9b}
+      .tag{fill:#854600;font-weight:700}
+      .base{fill:#f3f7fa;stroke:#bdcdd8;stroke-width:2}
+      .train{fill:#ecf9f6;stroke:#6fbeb1;stroke-width:2}
+      .policy{fill:#edf5ff;stroke:#7daed9;stroke-width:2}
+      .flow,.reward,.repeat{fill:none;stroke-width:3;stroke-linejoin:round}
+      .flow{stroke:#4b6679;marker-end:url(#arrow)}
+      .repeat{stroke:#008675;marker-end:url(#greenArrow)}
+      .reward{stroke:#246aa8;marker-end:url(#blueArrow)}
+    </style>
+    <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L12 6 0 12Z" fill="#4b6679"/></marker>
+    <marker id="greenArrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L12 6 0 12Z" fill="#008675"/></marker>
+    <marker id="blueArrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L12 6 0 12Z" fill="#246aa8"/></marker>
+  </defs>
+  <rect width="1240" height="1440" fill="white"/>
+  <text x="38" y="57" class="h1">UP 训练流程与 PAP 接入位置</text>
+  <text x="1200" y="55" text-anchor="end" class="note">以 RetinaNet-R50 为例</text>
+  <path d="M38 81H1202" stroke="#bfcfd9" stroke-width="2"/>
+
+  <g text-anchor="middle">
+    <rect x="68" y="110" width="668" height="96" rx="10" fill="#455e78"/>
+    <text x="402" y="149" class="h2 white">YAML 配置与训练入口</text>
+    <text x="402" y="183" class="white">模型、数据、损失参数 → up train → BaseRunner</text>
+    <path class="flow" d="M402 206V241"/>
+    <rect x="68" y="245" width="668" height="198" rx="10" class="base"/>
+    <text x="402" y="282" class="h2">BaseRunner.build()</text>
+    <text x="402" y="318">初始化环境 → 构建模型 → 构建数据加载器</text>
+    <text x="402" y="353">创建优化器与学习率调度器 → 加载保存器与钩子</text>
+    <rect x="93" y="372" width="618" height="52" rx="6" fill="#dee9f2"/>
+    <text x="402" y="406" class="b">ModelHelper 按 YAML 顺序从注册器构建模型模块</text>
+    <path class="flow" d="M402 443V478"/>
+
+    <rect x="68" y="482" width="668" height="81" rx="9" fill="#087f72"/>
+    <text x="402" y="515" class="h2 white">BaseRunner.train() → get_batch()</text>
+    <text x="402" y="546" class="white">读取经过增强、缩放和归一化的图像与标注</text>
+    <path class="flow" d="M402 563V596"/>
+    <rect x="68" y="600" width="668" height="386" rx="10" class="train"/>
+    <text x="402" y="638" class="h2 teal">forward_train() · 模型前向</text>
+    <rect x="95" y="661" width="284" height="83" rx="7" fill="#fff" stroke="#78bfb3" stroke-width="2"/>
+    <text x="237" y="694" class="b">Backbone 提取特征</text>
+    <text x="237" y="725" class="code teal">pap_resnet50</text>
+    <path class="flow" d="M379 702H421"/>
+    <rect x="425" y="661" width="284" height="83" rx="7" fill="#fff" stroke="#78bfb3" stroke-width="2"/>
+    <text x="567" y="694" class="b">Neck 融合多尺度特征</text>
+    <text x="567" y="725" class="code teal">pap_fpn</text>
+    <path class="flow" d="M567 744V771"/>
+    <rect x="95" y="775" width="614" height="187" rx="8" fill="white" stroke="#4b9f92" stroke-width="2"/>
+    <text x="402" y="811" class="b">pap_retina_head · 预测类别与边框</text>
+    <path class="flow" d="M402 822V845"/>
+    <rect x="114" y="849" width="576" height="95" rx="6" fill="#fff3d7" stroke="#cd8c2c" stroke-width="2"/>
+    <text x="402" y="885" class="tag">训练后处理 · 标签分配与损失计算</text>
+    <text x="402" y="921">匹配锚框与标注 → 计算 PAP Loss → model.loss</text>
+    <path class="flow" d="M402 986V1020"/>
+    <rect x="68" y="1024" width="668" height="87" rx="9" fill="#087f72"/>
+    <text x="402" y="1060" class="h2 white">backward(loss) → update()</text>
+    <text x="402" y="1093" class="white">反向传播，在梯度累积窗口结束时更新检测器权重</text>
+    <path class="repeat" d="M68 1067H25V521H64"/>
+    <text class="note teal" transform="translate(33 794) rotate(-90)" style="paint-order:stroke;stroke:white;stroke-width:12px">下一批数据</text>
+    <path class="flow" d="M402 1111V1153"/>
+    <text x="488" y="1140" class="note">每轮结束</text>
+    <rect x="68" y="1157" width="668" height="97" rx="9" class="base"/>
+    <text x="402" y="1195" class="h2">调整学习率 → evaluate() → 按配置保存</text>
+    <text x="402" y="1232">搜索用训练集留出图像，正式复训用 COCO val2017</text>
+
+    <rect x="828" y="110" width="338" height="183" rx="10" class="policy"/>
+    <text x="997" y="147" class="h2 blue">PPO 搜索 · 外层</text>
+    <text x="997" y="182" class="code blue">tools/search_pap.py</text>
+    <text x="997" y="220">每轮采样 8 组损失参数</text>
+    <text x="997" y="256">每组独立训练 1 个 epoch</text>
+    <path class="reward" d="M828 166H740"/>
+    <text x="782" y="147" class="note blue">写入</text>
+    <path class="reward" d="M1166 1199H1204V191H1170"/>
+    <text class="blue b" transform="translate(1212 692) rotate(-90)" style="paint-order:stroke;stroke:white;stroke-width:12px">下一轮采样</text>
+
+    <rect x="828" y="344" width="338" height="202" rx="9" fill="#f5f8fb"/>
+    <text x="997" y="386" class="b">一组参数决定什么？</text>
+    <text x="997" y="427">5 条分段曲线的形状</text>
+    <text x="997" y="462">以及框回归的梯度权重</text>
+    <text x="997" y="508" class="note">共 41 维，候选训练时固定</text>
+
+    <rect x="828" y="600" width="338" height="386" rx="9" fill="#fffbf1" stroke="#e1b872" stroke-width="2"/>
+    <text x="997" y="644" class="h2 tag">后处理在哪里？</text>
+    <text x="997" y="693" class="b">UP 原生 YOLOX</text>
+    <text x="997" y="728">独立节点 yolox_post</text>
+    <text x="997" y="762" class="note">分配标签并计算损失</text>
+    <path d="M852 787H1142" stroke="#e1c999" stroke-width="2"/>
+    <text x="997" y="827" class="b">本次 PAP 适配</text>
+    <text x="997" y="864">RetinaNet：在 Head 内</text>
+    <text x="997" y="900">DETR：在 PAPCriterion 内</text>
+    <text x="997" y="947" class="tag">未单独注册 pap_post</text>
+    <path d="M690 895H828" stroke="#b27b20" stroke-width="2.5" stroke-dasharray="7 6"/>
+    <circle cx="690" cy="895" r="5" fill="#b27b20"/>
+
+    <rect x="828" y="1042" width="338" height="212" rx="10" class="policy"/>
+    <text x="997" y="1084" class="h2 blue">用 AP 更新搜索策略</text>
+    <text x="997" y="1127">收齐 8 个候选的 AP</text>
+    <text x="997" y="1163" class="code blue">policy.update()</text>
+    <text x="997" y="1207">更新采样分布，共 40 轮</text>
+    <path class="reward" d="M736 1210H824"/>
+    <text x="782" y="1193" class="note blue">奖励</text>
+  </g>
+  <path d="M38 1290H1202" stroke="#bfcfd9" stroke-width="2"/>
+  <text x="68" y="1340" class="b blue">搜索输出</text>
+  <text x="212" y="1340">best.json 记录得分最高的参数；policy.json 记录策略均值对应的参数。</text>
+  <text x="68" y="1392" class="b teal">正式复训</text>
+  <text x="212" y="1392">单独启动左侧训练流程，使用固定的 PAP 参数，不运行右侧 PPO 循环。</text>
+</svg>
