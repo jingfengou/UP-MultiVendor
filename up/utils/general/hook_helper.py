@@ -191,6 +191,11 @@ class TrainEvalLogger(Hook):
         self.t_after_backward = 0
         self.t_after_forward = 0
 
+    def after_train(self):
+        writer = getattr(self, "summary_writer", None)
+        if writer is not None:
+            writer.close()
+
     def before_data(self, cur_iter):
         self.t_before_data = time.time()
 

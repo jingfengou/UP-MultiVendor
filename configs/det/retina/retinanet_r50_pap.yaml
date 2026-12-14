@@ -1,0 +1,54 @@
+# PAP RetinaNet R50-FPN, NeurIPS 2021. PAP_SOURCE points to the authors' checkout.
+num_classes: 80
+runtime:
+  platform: nvidia
+  task_names: det
+  runner: {type: base}
+  fp16: false
+  expected_world_size: 4
+  rank_init: true
+  random_seed: 42
+  dnn: {benchmark: false, deterministic: false, allow_tf32: false, conv_allow_tf32: true}
+  ddp: {broadcast_buffers: false}
+dataset:
+  builder_type: pap_retina_coco
+  coco_path: "${COCO_ROOT}"
+  search: false
+  num_workers: 4
+  seed: 42
+  train: {batch_size: 8, accumulate: 2}
+  test: {batch_size: 1}
+net:
+- name: backbone
+  type: pap_resnet50
+  kwargs: {}
+- name: neck
+  type: pap_fpn
+  kwargs: {}
+- name: head
+  type: pap_retina_head
+  kwargs: {score_thr: 0.05}
+trainer:
+  max_epoch: 100
+  test_freq: 1
+  save_freq: 1
+  execution:
+    model_first: true
+    loss_key: model.loss
+    scheduler_interval: epoch_end
+    zero_grad_before_backward: false
+  optimizer:
+    register_type: base
+    type: SGD
+    kwargs: {lr: 0.016, momentum: 0.9, weight_decay: 0.0001}
+  lr_scheduler:
+    lr_register_type: pap_retina
+    type: pap_retina
+    kwargs: {milestones: [60, 80], search: false}
+hooks:
+- type: auto_save_best
+saver:
+  save_dir: outputs/retinanet-pap/checkpoints
+  results_dir: outputs/retinanet-pap/results
+  auto_resume: false
+  require_empty: true

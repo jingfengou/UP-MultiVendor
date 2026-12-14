@@ -5,3 +5,4 @@ from .act_fn import *  # noqa
 from .initializer import *  # noqa
 from .normalize import *  # noqa
 from .pos_embed import *  # noqa
+from .ppo_search import TruncatedPPO2  # noqa: F401
