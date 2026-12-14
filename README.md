@@ -4,7 +4,7 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ![YAML 配置示例：选择沐曦 C500、COCO 2017、YOLOX-S 和目标检测，构建 BaseRunner](docs/platform/images/up-framework.png)
 
-[中文使用指南](https://jingfengou.github.io/UP-MultiVendor/) · [各层接口与输入输出](docs/FRAMEWORK.md)
+[新机器快速开始](#quickstart) · [数据与权重](docs/platform/DATA.md) · [各层接口与输入输出](docs/FRAMEWORK.md) · [中文使用指南](https://jingfengou.github.io/UP-MultiVendor/)
 
 ## 适配结果
 
@@ -18,53 +18,75 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ## Quickstart
 
+以下以 **DETR-R50** 为例，在 Linux 上从空目录开始准备 COCO 2017、训练并推理。
+
+### 准备环境
+
+从已安装驱动的 Linux 服务器开始。NVIDIA 和昇腾直接使用 Python 虚拟环境，无需 Docker；沐曦和寒武纪使用厂商镜像。首次使用按第二列操作，已有项目环境或镜像包时可选第三列。
+
+| 平台 | 新机器：准备运行环境 | 可选：复用项目环境 |
+| --- | --- | --- |
+| NVIDIA | [CUDA 与 PyTorch](docs/platform/NVIDIA.md) | [预装 Python 环境](docs/platform/NVIDIA.md#复用预装环境) |
+| 沐曦 C500 | [沐曦开发者平台：登录与拉取](docs/platform/METAX_C500.md) | [UP 镜像包](docs/platform/METAX_C500.md#复用预装镜像) |
+| 寒武纪 MLU590 | [寒武纪开发者社区：获取与导入](docs/platform/CAMBRICON_MLU590.md) | [UP 镜像包](docs/platform/CAMBRICON_MLU590.md#复用预装镜像) |
+| 昇腾 910B | [CANN 与 torch-npu](docs/platform/ASCEND_910B.md) | [预装 Python 环境](docs/platform/ASCEND_910B.md#复用预装环境) |
+
 ### 安装
 
-按平台指南选卡并进入环境。预装环境可直接[选择模型](#选择模型)。
+使用 NVIDIA 或昇腾的项目预装环境时，激活后直接[准备数据](#下载数据与初始权重)，无需安装 UP。使用项目镜像时，若 `python -m up --help` 列出 `prepare`，也可跳过安装。
 
-[沐曦 C500](docs/platform/METAX_C500.md) · [寒武纪 MLU590](docs/platform/CAMBRICON_MLU590.md) · [昇腾 910B](docs/platform/ASCEND_910B.md) · [NVIDIA](docs/platform/NVIDIA.md)
-
-使用基础环境时，在可写目录下执行。镜像连接超时可用下方的 GitHub 直连命令。
-
-```bash
-# 从镜像下载源码并安装到当前环境。
-git clone --depth 1 https://ghfast.top/https://github.com/jingfengou/UP-MultiVendor.git
-python -m pip install ./UP-MultiVendor --no-build-isolation
-```
-
-<details>
-<summary>从 GitHub 直接下载源码</summary>
+新环境只需安装一次。保留平台指南设置的 `PLATFORM`，在**同一可写工作目录**执行以下命令，不要进入源码目录。已解压源码包到 `./UP-MultiVendor/` 时跳过 `git clone`。
 
 ```bash
 git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
+python -m pip install 'setuptools>=64,<81' wheel ninja
 python -m pip install ./UP-MultiVendor --no-build-isolation
+python -m up prepare --help
 ```
 
-</details>
+### 下载数据与初始权重
+
+第一次运行选择数据盘。下例在当前目录下建立 `up-data/`，也可以把 `--root` 改为其他可写路径。COCO 压缩包、解压后的图像和预训练骨干建议预留 **50 GB**，训练输出另计。
+
+```bash
+python -m up prepare --model detr-r50 --root "$PWD/up-data" --download
+```
+
+命令会下载 COCO 2017 训练集、验证集、实例标注和 ResNet-50 骨干。检查成功后，UP 将绝对路径写入当前目录的 `.up-data-root`。在这里运行 `--model` 命令，无需手填 `DATA_ROOT` 或修改 YAML。已有完整数据时去掉 `--download`；显式设置的环境变量优先。目录结构和其他模型见[数据准备](docs/platform/DATA.md)。
 
 ### 选择模型
 
-平台指南已设置共享数据目录 `DATA_ROOT` 和个人工作目录 `UP_ROOT`。使用自己的数据时，参见[数据与权重准备](docs/platform/DATA.md)。
+| `--model` | 数据 | 训练初始化 |
+| --- | --- | --- |
+| `detr-r50` | COCO 2017，支持上面的自动下载 | ResNet-50 ImageNet 权重 |
+| `resnet50` | 自备获授权的 ImageNet-1K | 随机初始化 |
+| `yolo26s` | 自备 YOLO 格式 COCO 2017 | 指定版本的源码、Objects365 权重和字体 |
 
 ```bash
-# 选择模型和训练卡数。
-MODEL=resnet50  # resnet50、yolo26s 或 detr-r50
-NG=1            # 四卡用 4，先在平台指南中开放四张卡
+MODEL=detr-r50
 ```
 
 ### 训练
 
 ```bash
-# 按模型的完整训练配置启动。
-python -m up train --model "$MODEL" --ng "$NG"
+python -m up train --model "$MODEL" --ng 1 --opts trainer.run_epochs 1
+```
+
+单轮训练完成后可直接[推理](#推理)。要从头正式训练 DETR-R50，下面的命令会新建运行目录，训练 150 个 epoch。示例使用 **4 张可见卡，每卡 8 张图，全局 batch 32**。只有一张卡时改为 `--ng 1`，全局 batch 变为 8。
+
+```bash
+python -m up train --model "$MODEL" --ng 4
 ```
 
 ### 推理
 
+训练启动时会打印 `Run directory:`。将下方 `RUN` 设为对应路径，使用该次训练产生的检测器权重，而非下载的骨干权重。
+
 ```bash
-# 用结果表对应的权重，推理验证集的前 8 张图。
+RUN=/path/to/runs/detr-r50/train-xxxx
+ls "$RUN/checkpoints"
 python -m up inference --model "$MODEL" \
-  --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth" \
+  --ckpt "$RUN/checkpoints/ckpt_best.pth" \
   --split val --limit 8 --batch-size 8
 ```
 
@@ -78,7 +100,7 @@ python -m up inference --model "$MODEL" \
 
 </details>
 
-每次运行在 `$UP_ROOT/runs/$MODEL/` 下创建独立目录。训练权重写入 `checkpoints/`，推理结果写入 `predictions.jsonl` 和 `vis/`。
+运行目录默认为 `./runs/$MODEL/` 下的独立子目录。设置 `UP_ROOT` 可修改输出根目录。推理结果写入本次推理目录中的 `predictions.jsonl` 和 `vis/`。
 
 ## 新平台适配
 

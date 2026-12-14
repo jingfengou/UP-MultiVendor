@@ -1,11 +1,27 @@
 # 数据与权重准备
 
-使用平台指南中的共享 AFS 时，直接[选择模型](../../README.md#选择模型)。自备数据时，在当前环境设置两个目录。
+## 新机器：DETR-R50
+
+在安装 UP 后的工作目录运行，选择能存放至少 50 GB 数据的可写位置。下例下载 [COCO 2017](https://cocodataset.org/#download) 及 [ResNet-50 初始权重](https://download.pytorch.org/models/resnet50-0676ba61.pth)，不下载训练好的检测器。
 
 ```bash
-# DATA_ROOT 存放数据和权重，UP_ROOT 存放个人运行结果。
-export DATA_ROOT=/path/to/data
-export UP_ROOT=/path/to/work
+python -m up prepare --model detr-r50 --root "$PWD/up-data" --download
+cat .up-data-root
+python -m up prepare --model detr-r50
+```
+
+第一条命令准备训练与验证图像、实例标注和骨干权重。压缩包缓存在根目录下的 `.downloads/`，网络中断可重跑同一命令续传。最后一条命令不联网，核对标注列出的 118,287 张训练图像、5,000 张验证图像是否存在且非空，并检查骨干权重的 SHA-256，不逐张解码图像。
+
+`prepare` 成功后将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可；若更换目录或容器挂载点，重新执行 `prepare --root /新路径`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
+
+## 已有数据
+
+`--root` 指向包含 `datasets/` 和 `pretrained/` 的上层目录。只需准备所选模型的文件。以下命令任选一条，不加 `--download` 不会联网。
+
+```bash
+python -m up prepare --model detr-r50 --root /data/up
+python -m up prepare --model resnet50 --root /data/up
+python -m up prepare --model yolo26s --root /data/up
 ```
 
 ```text
@@ -18,17 +34,13 @@ $DATA_ROOT/
 │       ├── annotations/               # instances_train2017.json、instances_val2017.json
 │       ├── train2017/  val2017/       # DETR 使用的图像目录
 │       ├── images/  labels/           # YOLO26s 使用的图像和标签
-│       ├── train2017.txt  val2017.txt
-│       └── coco.yaml
-├── pretrained/
-│   ├── torch/hub/checkpoints/resnet50-0676ba61.pth
-│   ├── yolo26-detect/ultralytics/
-│   ├── yolo26s-objv1-150.pt
-│   └── Arial.ttf
-└── checkpoints/
-    ├── resnet50.pth
-    ├── yolo26s.pth
-    └── detr-r50.pth
+│       ├── train2017.txt  val2017.txt # 仅 YOLO26s 必需
+│       └── coco.yaml                  # 仅 YOLO26s 必需
+└── pretrained/
+    ├── torch/hub/checkpoints/resnet50-0676ba61.pth
+    ├── yolo26-detect/ultralytics/
+    ├── yolo26s-objv1-150.pt
+    └── Arial.ttf
 ```
 
 | 模型 | 训练数据 | 初始权重和依赖 |
@@ -37,9 +49,11 @@ $DATA_ROOT/
 | [YOLO26s](../../configs/det/yolo26/yolo26s.yaml) | COCO 2017，`coco.yaml` 的 `train` 和 `val` 指向对应清单 | Objects365 权重、与 YAML 中摘要匹配的 Ultralytics 源码、Arial 字体 |
 | [DETR R50](../../configs/det/detr/detr_r50.yaml) | COCO 2017，训练使用原始标注 | ImageNet 预训练的 ResNet50 骨干 |
 
-COCO 的 `val2017.txt` 每行写相对 `coco/` 的图片路径，如 `./images/val2017/000000000139.jpg`。`train2017/` 和 `val2017/` 可分别软链接到 `images/` 下的同名目录。
+**ImageNet-1K**：通过 [ImageNet](https://www.image-net.org/download.php) 申请数据访问，按授权获取训练集和验证集。清单路径分别相对 `train/` 和 `val/`，类别编号使用同一套 0 到 999 的映射，例如 `n01440764/example.JPEG 0`。验证集不要按文件名顺序猜测类别。
 
-`--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。用 `--img_path` 指定图片或目录时可跳过数据集准备。YOLO26s 推理还需要 `pretrained/yolo26-detect/` 下的源码。
+**YOLO26s**：参照 [Ultralytics COCO 配置](https://github.com/ultralytics/ultralytics/blob/v8.4.0/ultralytics/cfg/datasets/coco.yaml) 准备 `images/`、`labels/` 和清单。`val2017.txt` 每行写相对 `coco/` 的图片路径，如 `./images/val2017/000000000139.jpg`。DETR 可用软链接复用 `images/` 下两个同名图像目录。COCO 的 JSON 不能直接代替 YOLO 标签。源码和初始权重还要通过训练配置里的摘要校验。
+
+`--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。标准 COCO 解压后没有 `val2017.txt`，此时 DETR 直接读取 `val2017/`，不必向已有数据盘写入文件。用 `--img_path` 指定图片或目录时可跳过数据集准备。YOLO26s 推理还需要 `pretrained/yolo26-detect/` 下的源码。
 
 <details>
 <summary>复用已有的数据目录</summary>
@@ -49,6 +63,6 @@ COCO 的 `val2017.txt` 每行写相对 `coco/` 的图片路径，如 `./images/v
 export DATA_DIR=/path/to/datasets
 ```
 
-两个数据集分开存放时，可分别设置 `UP_IMAGENET_ROOT` 和 `COCO_ROOT`。容器内需要能访问软链接指向的原始目录。
+两个数据集分开存放时，可分别设置 `UP_IMAGENET_ROOT` 和 `COCO_ROOT`。这些变量以及 `DATA_DIR`、`TORCH_HOME` 等单项设置高于根目录推导值，不写入 `.up-data-root`，准备和训练时请保持一致。容器内需要能访问软链接指向的原始目录。`UP_ROOT` 单独控制训练和推理输出，默认使用当前工作目录。
 
 </details>

@@ -27,6 +27,7 @@ jobs:
         run: |
           python -m compileall -q up tools
           python -m up --help
+          python -m up prepare --help
           python -m up train --help
           python -m up inference --help
           python -m up eval --help
