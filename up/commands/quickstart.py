@@ -15,6 +15,29 @@ CONFIG_ROOT = PACKAGE / "configs"
 if not CONFIG_ROOT.is_dir():
     CONFIG_ROOT = PACKAGE.parent / "configs"
 MODELS = yaml.safe_load((CONFIG_ROOT / "quickstart/models.yaml").read_text("utf-8"))
+ROOT_FILE = Path(".up-data-root")
+
+
+def data_root():
+    configured = os.getenv("DATA_ROOT")
+    if not configured and ROOT_FILE.is_file():
+        configured = ROOT_FILE.read_text("utf-8").strip()
+    return Path(configured or ".").expanduser().absolute()
+
+
+def data_paths(root):
+    datasets = Path(os.getenv("DATA_DIR", root / "datasets"))
+    assets = root / "pretrained"
+    defaults = {
+        "UP_IMAGENET_ROOT": datasets / "imagenet",
+        "COCO_ROOT": datasets / "coco",
+        "TORCH_HOME": assets / "torch",
+        "YOLO26_DETECT_SOURCE": assets / "yolo26-detect",
+    }
+    return {
+        key: Path(os.getenv(key, path)).expanduser().absolute()
+        for key, path in defaults.items()
+    }
 
 
 def add_recipe_arguments(parser):
@@ -43,16 +66,13 @@ def prepare_yolo_training(coco, pretrained, run):
 
 
 def prepare_run(args, inference):
-    root = Path(os.environ.get("DATA_ROOT", ".")).absolute()
-    data = Path(os.environ.get("DATA_DIR", root / "datasets"))
-    pretrained = root / "pretrained"
-    os.environ.setdefault("UP_IMAGENET_ROOT", str(data / "imagenet"))
-    os.environ.setdefault("COCO_ROOT", str(data / "coco"))
-    os.environ.setdefault("TORCH_HOME", str(pretrained / "torch"))
+    root = data_root()
+    print(f"DATA_ROOT: {root}", flush=True)
+    for key, path in data_paths(root).items():
+        os.environ[key] = str(path)
     os.environ.setdefault(
         "DETR_SOURCE", str(PACKAGE / "tasks/det/plugins/detr/official")
     )
-    os.environ.setdefault("YOLO26_DETECT_SOURCE", str(pretrained / "yolo26-detect"))
 
     runs = Path(os.environ.get("UP_ROOT", ".")).absolute() / "runs" / args.model
     runs.mkdir(parents=True, exist_ok=True)
@@ -61,7 +81,9 @@ def prepare_run(args, inference):
     if not inference:
         os.environ["UP_FAIR_OUTPUT_ROOT"] = str(run)
         if args.model == "yolo26s":
-            prepare_yolo_training(Path(os.environ["COCO_ROOT"]), pretrained, run)
+            prepare_yolo_training(
+                Path(os.environ["COCO_ROOT"]), root / "pretrained", run
+            )
     return run
 
 
@@ -69,6 +91,10 @@ def configure_inference(args, cfg, model, run):
     if args.split:
         args.image_path = os.path.expandvars(model["val_root"])
         args.image_list = os.path.expandvars(model["val_list"])
+        # Standard COCO archives contain a val2017 directory, not a YOLO list.
+        if args.model == "detr-r50" and not Path(args.image_list).is_file():
+            args.image_path = str(Path(args.image_path) / "val2017")
+            args.image_list = None
     if not args.output and not args.vis_dir:
         args.output = str(run / "predictions.jsonl")
         args.vis_dir = str(run / "vis")

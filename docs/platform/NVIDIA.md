@@ -1,58 +1,75 @@
 # NVIDIA 环境
 
-## 环境要求
+在 Linux 服务器上直接使用 Python 环境。不同型号的 NVIDIA GPU 统一设置 `PLATFORM=nvidia`。已有项目共享环境时，直接看[复用预装环境](#复用预装环境)。
 
-使用 NVIDIA PyTorch 25.06 环境（Ubuntu 24.04、Python 3.12、CUDA 12.9）。使用共享数据时，把 AFS 挂载到 `/mnt/data`，把 ImageNet 和 COCO 所在的 AOSS 挂载到 `/mnt/aoss`。
+## 准备服务器
+
+需要 NVIDIA 驱动、[CUDA Toolkit](https://developer.nvidia.com/cuda-toolkit-archive)（含 `nvcc`）、Python 3.10+（含 `venv` 和开发头文件）、Git、G++ 和 OpenCV 所需的 `libGL`、GLib。`nvidia-smi` 能看到显卡不代表已安装编译工具。若服务器使用非默认 CUDA 路径，先将 `CUDA_HOME` 设为实际安装目录。
 
 ```bash
-# 查看设备，按分配的卡号选卡。
 nvidia-smi
-export PLATFORM=nvidia
-export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"  # 四卡示例为 0,1,2,3
-
-# 设置共享目录和个人工作目录。
-AFS_MOUNT=${AFS_MOUNT:-/mnt/data}
-export DATA_ROOT="${DATA_ROOT:-$AFS_MOUNT/oujingfeng/up}"
-export UP_ROOT="${UP_ROOT:-$AFS_MOUNT/oujingfeng/up-work-$(id -un)}"
+export PLATFORM=nvidia CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}" MAX_JOBS=4
+export PATH="$CUDA_HOME/bin:$PATH"
+nvcc --version
+WORK="$HOME/up-work"
+mkdir -p "$WORK"
+cd "$WORK"
 ```
 
-以下两种环境任选一种。
+## 新建个人环境
 
-## 预装环境（推荐）
+以下以 Linux x86_64、Python 3.11 和 CUDA 12.9 为例。其他版本请从 [PyTorch 官方安装表](https://pytorch.org/get-started/previous-versions/) 选择与显卡、驱动及本机 Toolkit 匹配的组合。已有配套的个人环境可直接激活，跳到[安装前检查](#安装前检查)。
 
 ```bash
-# 激活已安装 UP、CUDA 算子和 YOLO26s 依赖的环境。
-ENV="$DATA_ROOT/environments/nvidia-20261212"
+python3.11 -m venv .venv-nvidia
+source .venv-nvidia/bin/activate
+python -m pip install torch==2.8.0 torchvision==0.23.0 \
+  --index-url https://download.pytorch.org/whl/cu129
+```
+
+## 安装前检查
+
+仅在有权使用的设备上训练。调度器已设置 `CUDA_VISIBLE_DEVICES` 时保留原值。不要沿用其他机器的 CUDA 架构设置；在目标机可见 GPU 的环境里编译扩展。
+
+```bash
+python - <<'PY'
+import torch, torchvision
+assert torch.cuda.is_available(), "No CUDA device visible to PyTorch"
+print("torch", torch.__version__, "torchvision", torchvision.__version__, "CUDA", torch.version.cuda)
+for i in range(torch.cuda.device_count()):
+    print(i, torch.cuda.get_device_name(i), torch.cuda.get_device_capability(i))
+    assert (torch.ones(1, device=f"cuda:{i}") + 1).item() == 2
+PY
+```
+
+确认卡型、数量与分配一致，再按 [README 安装 UP](../../README.md#安装)。重新登录后，执行[准备服务器](#准备服务器)中的环境和目录设置，再运行 `source .venv-nvidia/bin/activate`，无需重复安装。
+
+## 复用预装环境
+
+<details>
+<summary>可选：在已挂载项目共享目录的兼容实例中激活 NVIDIA 环境</summary>
+
+先按[准备服务器](#准备服务器)设置 CUDA 和工作目录。预装环境使用服务器上的 Python 3.12 和 PyTorch，需挂载项目共享目录并使用兼容的基础环境。
+
+```bash
+ENV=/mnt/data/oujingfeng/up/environments/nvidia-20261214
 source "$ENV/bin/activate"
 export LD_LIBRARY_PATH="$ENV/gl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 ```
 
-激活后直接[验证环境](#验证环境)。
-
-## 基础环境
-
-需要 Git、G++、`nvcc` 和 `venv`。共享环境已提供 OpenGL 库。自建环境可用 `apt-get install -y libgl1 libglib2.0-0t64` 安装。
+环境已包含 UP 和 CUDA 扩展。若同时挂载了项目数据，在工作目录执行以下命令，完成后直接[选择模型](../../README.md#选择模型)。
 
 ```bash
-# 在个人目录创建环境，复用镜像内的 PyTorch 和 torchvision。
-mkdir -p "$UP_ROOT/environments"
-ENV="$UP_ROOT/environments/nvidia"
-python3 -m venv --system-site-packages "$ENV"
-source "$ENV/bin/activate"
-
-# 加载 CUDA 工具链和共享目录中的 OpenGL 库。
-export CUDA_HOME="${CUDA_HOME:-/usr/local/cuda}" MAX_JOBS=4
-export PATH="$CUDA_HOME/bin:$PATH"
-export LD_LIBRARY_PATH="$DATA_ROOT/environments/nvidia-20261212/gl:$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-export PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+python -m up prepare --model detr-r50 --root /mnt/data/oujingfeng/up
 ```
 
-按 [README 安装 UP](../../README.md#安装)。当前集群可展开“从 GitHub 直接下载源码”。
+</details>
 
 ## 验证环境
 
 ```bash
 python -c 'import up.extensions._C, torch; from up.runtime import setup_runtime; print(setup_runtime({}, purpose="inference").platform, torch.cuda.get_device_name(0))'
+python -m up prepare --help
 ```
 
-输出 `nvidia` 和显卡型号后，回到 [Quickstart 选择模型](../../README.md#选择模型)。自备数据见[数据与权重准备](DATA.md)。
+确认输出 `nvidia`、实际显卡型号和 `prepare` 帮助。尚未准备数据时，继续[下载数据与初始权重](../../README.md#下载数据与初始权重)。

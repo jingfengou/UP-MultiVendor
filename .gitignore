@@ -27,6 +27,9 @@ build
 *.onnx
 *.onnx.data
 .venv*/
+/.up-data-root
+/up-data/
+/runs/
 .pytest_cache/
 *.egg-info/
 toonnx/
