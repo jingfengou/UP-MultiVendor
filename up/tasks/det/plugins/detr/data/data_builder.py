@@ -131,4 +131,6 @@ class DetrDataBuilder:
             collate_fn=collate_fn,
             num_workers=config["num_workers"],
         )
-        return DetrLoader(loader, config["train"].get("accumulate", 1) if training else 1)
+        return DetrLoader(
+            loader, config["train"].get("accumulate", 1) if training else 1
+        )
