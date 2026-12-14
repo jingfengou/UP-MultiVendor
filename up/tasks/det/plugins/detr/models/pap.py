@@ -7,6 +7,7 @@ curves are digitized from supplementary Fig. 1d, reordered to match paploss.py.
 import torch
 from torch import nn
 
+from up.runtime import get_runtime
 from up.utils.general.registry_factory import LOSSES_REGISTRY
 
 from ..official.box_ops import box_cxcywh_to_xyxy, generalized_box_iou
@@ -86,6 +87,10 @@ DEFORMABLE_CURVES = (
 
 
 def _linear(x, curve):
+    if x.device.type != "cpu":
+        result = get_runtime().native_ops.pap_linear(x, curve)
+        if result is not None:
+            return result
     knots, values = curve[0::2], curve[1::2]
     # Left segment at interior knots, including the reference gradient.
     i = torch.bucketize(x.contiguous(), knots[1:-1].contiguous())
