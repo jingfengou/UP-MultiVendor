@@ -5,6 +5,7 @@ import json
 import math
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -80,6 +81,7 @@ def claim(path, worker):
 def run(search, cfg, loader, rank, folder, worker, build, train_epoch):
     assert cfg.total_epochs == 1 and cfg.sample_times == 40 and cfg.num_samples == 8
     lead = worker == "leader" and rank == 0
+    pending = os.environ.get("PAP_PENDING_REWARDS")
     for index in range(cfg.sample_times):
         root = folder / f"round-{index:02}"
         root.mkdir(exist_ok=True)
@@ -136,9 +138,11 @@ def run(search, cfg, loader, rank, folder, worker, build, train_epoch):
             )
             if rank == 0:
                 assert math.isfinite(ap) and 0 <= ap <= 1
-                publish(
-                    results[j], dict(ap=ap, worker=worker, seed=seed, trained=trained)
-                )
+                dest = results[j]
+                if pending:
+                    dest = Path(pending) / root.name / dest.name
+                    dest.parent.mkdir(exist_ok=True)
+                publish(dest, dict(ap=ap, worker=worker, seed=seed, trained=trained))
                 report(
                     "reward", round=index + 1, candidate=j + 1, ap=ap, trained=trained
                 )
@@ -146,6 +150,8 @@ def run(search, cfg, loader, rank, folder, worker, build, train_epoch):
             gc.collect()
             torch.cuda.empty_cache()
             dist.barrier()
+            if pending:
+                return
     if lead:
         history = [
             json.loads((folder / f"round-{i:02}/updated.json").read_text())

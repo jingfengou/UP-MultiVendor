@@ -4,19 +4,10 @@ import os
 
 import torch
 
-
-def _indexed_linear(x, curve):
-    """Reference implementation retained for numerical A/B checks."""
-    knots, values = curve[0::2].contiguous(), curve[1::2].contiguous()
-    inner = knots[1:-1]
-    segment = sum((x > knot).int() for knot in inner.unbind())
-    zeros = (inner == 0).sum(dtype=torch.int32)
-    index = torch.where(x == 0, zeros, segment).flatten()
-    slopes = (values[1:] - values[:-1]) / (knots[1:] - knots[:-1])
-    left = knots.index_select(0, index).view_as(x)
-    base = values.index_select(0, index).view_as(x)
-    slope = slopes.index_select(0, index).view_as(x)
-    return slope * (x - left) + base
+if __package__:
+    from ..pap_index import pap_linear as _indexed_linear
+else:  # Standalone paper reproduction bundle.
+    from pap_index import pap_linear as _indexed_linear
 
 
 def _where_linear(x, curve):
@@ -34,21 +25,18 @@ def _where_linear(x, curve):
     result = slopes[0] * (x - knots[0]) + values[0]
     for segment in range(1, slopes.numel()):
         current = slopes[segment] * (x - knots[segment]) + values[segment]
-        # Strict comparison preserves the left derivative at interior knots.
-        result = torch.where(x > knots[segment], current, result)
-
-    # Select the first segment leaving an initial zero plateau for x == 0.
-    leaves_zero = ((knots[:-1] == 0) & (knots[1:] > 0)).to(x.dtype)
-    zero_value = sum(
-        (slopes[i] * (x - knots[i]) + values[i]) * leaves_zero[i]
-        for i in range(slopes.numel())
-    )
-    return torch.where(x == 0, zero_value, result)
+        # Strict comparison except for repeated knots at the left endpoint.
+        use = (x > knots[segment]) | ((x == 0) & (knots[segment] == 0))
+        result = torch.where(use, current, result)
+    return result
 
 
 def pap_linear(x, curve):
     if curve.ndim != 1 or curve.numel() not in (8, 12, 16):
         raise ValueError("PAP requires 4, 6 or 8 (x, y) control points")
-    if os.getenv("UP_ASCEND_PAP_LINEAR", "where") == "index":
+    mode = os.getenv("UP_ASCEND_PAP_LINEAR", "index")
+    if mode == "index":
         return _indexed_linear(x, curve)
-    return _where_linear(x, curve)
+    if mode == "where":
+        return _where_linear(x, curve)
+    raise ValueError(f"Unknown interpolation: {mode}")

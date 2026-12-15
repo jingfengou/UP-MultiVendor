@@ -7,10 +7,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TARGETS = {
-    "A100": ("cuda", "nccl"),
-    "C500": ("cuda", "nccl"),
-    "MLU590": ("mlu", "cncl"),
-    "910B": ("npu", "hccl"),
+    "A100": ("nvidia", "cuda", "nccl"),
+    "C500": ("metax_cuda", "cuda", "nccl"),
+    "MLU590": ("cambricon_mlu", "mlu", "cncl"),
+    "910B": ("ascend_npu", "npu", "hccl"),
 }
 
 
@@ -31,9 +31,10 @@ def stage(source, work, side):
             "PAP_SOURCE must point to fundamentalvision/Parameterized-AP-Loss"
         )
     work.mkdir(parents=True, exist_ok=False)
-    device, backend = TARGETS[side]
+    platform, device, backend = TARGETS[side]
     (work / "target.py").write_text(
-        f"SIDE = {side!r}\nBACKEND = {backend!r}\n", encoding="utf-8"
+        f"SIDE = {side!r}\nPLATFORM = {platform!r}\nBACKEND = {backend!r}\n",
+        encoding="utf-8",
     )
 
     def emit(path, dest):
@@ -57,11 +58,19 @@ def stage(source, work, side):
     for name in ("LICENSE", "NOTICE"):
         if (source / name).is_file():
             shutil.copyfile(source / name, work / "src" / name)
-    if side == "910B":
-        shutil.copyfile(
-            HERE.parents[1] / "up/platform/ascend_npu/block_nms.py",
-            work / "block_nms.py",
-        )
+    # Preserve relative imports without loading UP or rewriting native operators.
+    ops = HERE.parents[1] / "up/platform"
+    if platform != "nvidia":
+        dest = work / "pap_ops" / platform
+        dest.mkdir(parents=True)
+        shutil.copyfile(ops / platform / "pap.py", dest / "pap.py")
+        if platform in ("ascend_npu", "metax_cuda"):
+            shutil.copyfile(ops / "pap_index.py", dest.parent / "pap_index.py")
+        if platform == "metax_cuda":
+            shutil.copyfile(ops / platform / "pap_search.py", dest / "pap_search.py")
+        if platform == "ascend_npu":
+            for name in ("pap_faster.py", "block_nms.py", "detection.py"):
+                shutil.copyfile(ops / platform / name, dest / name)
     print(f"Staged {side} in {work}")
 
 

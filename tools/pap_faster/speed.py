@@ -83,7 +83,7 @@ def check_grad(head):
 def evaluate(search, cfg, net, mode, profile=False, prefix_nms=False):
     dataset = search.build_dataset(cfg.data.val, dict(test_mode=True))
     loader = search.build_dataloader(
-        dataset, 1, 4, dist=True, shuffle=False, **vendor_ops.loader_options(False)
+        dataset, 1, 4, dist=True, shuffle=False, **vendor_ops.loader_options(False, 4)
     )
     vendor_ops.install(cfg, training=False)
     net.eval()
@@ -142,6 +142,7 @@ def measure(args, search, mode, rank):
     np.random.seed(42 + rank)
     torch.manual_seed(42 + rank)
     cfg = compat.config(search, mode, args.model)
+    vendor_ops.install(cfg, search=mode == "search")
     assert cfg.data.samples_per_gpu == 8 and cfg.optimizer.lr == (
         0.024 if args.model == "faster" else 0.016
     )
@@ -190,7 +191,7 @@ def measure(args, search, mode, rank):
         cfg.data.workers_per_gpu,
         dist=True,
         seed=42,
-        **vendor_ops.loader_options(True),
+        **vendor_ops.loader_options(True, cfg.data.workers_per_gpu),
     )
     steps = min(len(loader), args.steps or len(loader))
     assert steps > args.warmup and args.warmup % accum == 0
@@ -206,7 +207,6 @@ def measure(args, search, mode, rank):
         updates=math.ceil(len(loader) / accum),
         workers=cfg.data.workers_per_gpu,
     )
-    vendor_ops.install(cfg)
     ddp.train()
     torch.cuda.reset_peak_memory_stats()
     begin = sync()
@@ -237,6 +237,8 @@ def measure(args, search, mode, rank):
             (loss if group_size == 1 else loss / group_size).backward()
         if update:
             opt.step()
+            if vendor_ops.after_step is not None:
+                vendor_ops.after_step(i + 1, steps)
         step = i + 1
         if step == args.warmup:
             for old, w in zip(first, weights):

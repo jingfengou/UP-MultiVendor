@@ -1,112 +1,49 @@
-import os
+"""Dispatch to the selected UP platform in the isolated MMDetection copy."""
+
+import importlib
 import pickle
 import tempfile
-from functools import partial
 from pathlib import Path
 
 import torch
 import torch.distributed as dist
-import torchvision
-from target import BACKEND
-from target import SIDE as side
+from target import BACKEND, PLATFORM
 
-if side == "MLU590":
+if PLATFORM == "cambricon_mlu":
     import torch_mlu  # noqa: F401
-elif side == "910B":
+elif PLATFORM == "ascend_npu":
     import torch_npu  # noqa: F401
+
+pap = (
+    None if PLATFORM == "nvidia" else importlib.import_module(f"pap_ops.{PLATFORM}.pap")
+)
+after_step = getattr(pap, "trim_cache", None)
 
 
 def init_group(rank, **kwargs):
-    if side == "A100":
+    if PLATFORM == "nvidia":
         kwargs["device_id"] = torch.device("cuda", rank)
     dist.init_process_group(BACKEND, **kwargs)
 
 
-def loader_options(training):
-    if side != "MLU590":
-        return {}
-    return dict(multiprocessing_context="spawn", persistent_workers=training)
+def loader_options(training, workers):
+    if hasattr(pap, "loader_options"):
+        return pap.loader_options(training, workers)
+    return {}
 
 
-def cpu_nms(dets, threshold):
-    rows = dets.contiguous().cpu()
-    return torchvision.ops.nms(rows[:, :4], rows[:, 4], threshold).to(dets.device)
+def install(cfg, *, training=True, search=False):
+    if hasattr(pap, "pap_linear"):
+        loss = importlib.import_module("mmdet.models.losses.paploss")
+        loss._linear = pap.pap_linear
+    if PLATFORM == "ascend_npu":
+        from pap_ops.ascend_npu import pap_faster
 
-
-def grouped_rpn_nms(boxes, scores, levels, nms_cfg):
-    """NMS for clipped RPN boxes ordered by ascending FPN level."""
-    if len(boxes) == 0:
-        return torch.cat((boxes, scores[:, None]), dim=1), levels
-    level_values = levels.to(boxes)
-    offsets = level_values * (boxes.max() + 1)
-    # Keep upstream's shifted coordinates and rounding, with one host copy.
-    rows = torch.cat(
-        (boxes + offsets[:, None], scores[:, None], level_values[:, None]), dim=1
-    ).cpu()
-    _, counts = rows[:, 5].unique_consecutive(return_counts=True)
-    kept = []
-    start = 0
-    for group in rows.split(counts.tolist()):
-        indices = torchvision.ops.nms(group[:, :4], group[:, 4], nms_cfg["iou_thr"])
-        kept.append(indices + start)
-        start += len(group)
-
-    # Groups are traversed in input order and CPU NMS is stable within a group.
-    indices = torch.cat(kept)
-    order = rows[indices, 4].argsort(descending=True, stable=True)
-    keep = indices[order].to(boxes.device)
-    return torch.cat((boxes[keep], scores[keep, None]), dim=1), keep
-
-
-def block_rpn_nms(boxes, scores, levels, nms_cfg, *, limit):
-    from block_nms import block_nms
-
-    if not len(boxes):
-        return torch.cat((boxes, scores[:, None]), dim=1), levels
-    offsets = levels.to(boxes) * (boxes.max() + 1)
-    keep = block_nms(boxes + offsets[:, None], scores, nms_cfg["iou_thr"], limit=limit)
-    return torch.cat((boxes[keep], scores[keep, None]), dim=1), keep
-
-
-def install(cfg=None, *, training=True):
-    if side != "910B":
-        return
-    from mmdet.models.dense_heads import paploss_rpn_head
-    from mmdet.ops import batched_nms
-    from mmdet.ops.nms import nms_ext
-    from mmdet.ops.roi_align import RoIAlign
-    from torch_npu.contrib.module.roi_align import roi_align
-
-    def roi(layer, features, boxes):
-        return roi_align(
-            features.contiguous(),
-            boxes.contiguous(),
-            layer.out_size,
-            layer.spatial_scale,
-            layer.sample_num,
-            layer.aligned,
-        )
-
-    nms_ext.nms = cpu_nms
-    mode = os.getenv("PAP_910B_NMS", "cpu")
-    if mode == "hybrid":
-        mode = "block" if training else "grouped"
-    paploss_rpn_head.batched_nms = batched_nms
-    if mode == "grouped":
-        paploss_rpn_head.batched_nms = grouped_rpn_nms
-    elif mode == "block":
-        # Only the RPN consumes a fixed prefix. Never truncate a generic NMS call.
-        proposal = cfg.train_cfg.rpn_proposal if training else cfg.test_cfg.rpn
-        if proposal.nms_post <= 0:
-            raise ValueError("PAP block NMS requires positive RPN proposal limits")
-        paploss_rpn_head.batched_nms = partial(block_rpn_nms, limit=proposal.nms_post)
-    elif mode != "cpu":
-        raise ValueError(f"Unknown PAP_910B_NMS mode: {mode}")
-    RoIAlign.forward = roi
+        pap_faster.install(cfg, training=training, search=search)
 
 
 def gather(results, parts):
-    if side == "A100":
+    if PLATFORM == "nvidia":
         return dist.gather_object(results, parts, dst=0)
     # One local node. Avoid gather_object, which is not supported on all backends.
     folders = [tempfile.mkdtemp(prefix="pap-eval-") if dist.get_rank() == 0 else None]

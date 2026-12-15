@@ -63,6 +63,16 @@ python -m torch.distributed.run --standalone --nproc_per_node=4 live.py fixed le
 python -m torch.distributed.run --standalone --nproc_per_node=4 live.py search leader
 ```
 
-[stage.py](../../tools/pap_faster/stage.py) 支持 `A100`、`C500`、`MLU590` 和 `910B`，在新目录准备运行副本，不改作者仓库。需要相应的厂商运行环境。910B 可设置 `PAP_910B_NMS=grouped`，它只改变 RPN 的 NMS 执行方式，不参与 PPO。
+[stage.py](../../tools/pap_faster/stage.py) 支持 `A100`、`C500`、`MLU590` 和 `910B`。把示例的 `A100` 换成目标卡型，使用独立工作目录及对应厂商运行环境。打包只复制目标平台所需代码到 `pap_ops/`，不修改作者仓库或已有运行副本。
+
+| 平台 | Faster R-CNN 训练与搜索 |
+| --- | --- |
+| [昇腾 910B](../../up/platform/ascend_npu/pap_faster.py) | 使用[索引插值](../../up/platform/ascend_npu/pap.py)和 NPU RoIAlign。固定参数复训开启[锚框缓存和向量化 IoU 匹配](../../up/platform/ascend_npu/detection.py)，验证和搜索默认使用原匹配。RPN 默认按 FPN 层分组在 CPU 上做 NMS。 |
+| [沐曦 C500](../../up/platform/metax_cuda/pap.py) | 与昇腾共用[分段索引插值](../../up/platform/pap_index.py)。优化器更新后，预留显存达到 28 GiB 或轮次结束时释放空闲缓存。该操作不解决主机锁页内存不足。 |
+| [寒武纪 MLU590](../../up/platform/cambricon_mlu/pap.py) | 有数据加载进程时使用 `spawn`，训练时保留工作进程，验证结束后释放。两组四卡通过同一个 PPO 队列并行评估候选，只由 `leader` 更新策略。 |
+
+910B 单项对照：`UP_ASCEND_PAP_LINEAR=index` 或 `where`，`PAP_910B_DETECTION=base`、`cache`、`match` 或 `both`。`PAP_910B_NMS=hybrid` 仅训练时用设备分块 NMS，验证仍按层分组。没有改变通用 UP NMS 的默认设置。
+
+C500 单组四卡搜索可在打包目录中改用 `python -m pap_ops.metax_cuda.pap_search` **替代** `live.py search leader`。每个候选重启一次进程组。所有进程正常退出且日志未报告传输错误后，才向队列发布奖励。队列目录须支持文件锁和硬链接。发生错误时先检查 MACA 日志和容器 `memlock` 限额，修复后使用同一队列重新运行。不要同时启动两个 leader。
 
 固定复训使用作者公开参数，断点读取 `$PAP_SHARE/fixed/latest.pth`。搜索结果在 `$PAP_SHARE/search/round-*/`。并行搜索时保持一个 `leader`，第二组四卡在另一实例准备相同代码和数据，共用支持排他创建文件的 `PAP_SHARE`，运行 `python -m torch.distributed.run --standalone --nproc_per_node=4 live.py search worker2`。不要让不同实验共用同一队列。

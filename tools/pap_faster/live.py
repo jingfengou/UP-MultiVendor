@@ -41,7 +41,7 @@ def build(search, cfg, rank, seed, action=None):
 
 
 def train_epoch(ddp, opt, loader, cfg, epoch, schedule=None):
-    vendor_ops.install(cfg)
+    vendor_ops.install(cfg, search=schedule is not None)
     ddp.train()
     loader.sampler.set_epoch(epoch)
     started = sync()
@@ -85,6 +85,8 @@ def train_epoch(ddp, opt, loader, cfg, epoch, schedule=None):
                 return False
         loss.backward()
         opt.step()
+        if vendor_ops.after_step is not None:
+            vendor_ops.after_step(i + 1, len(loader))
         if i in (0, 9) or (i + 1) % 50 == 0 or i + 1 == len(loader):
             seconds = sync() - started
             report(
@@ -159,7 +161,7 @@ if __name__ == "__main__":
         cfg.data.workers_per_gpu,
         dist=True,
         seed=42,
-        **vendor_ops.loader_options(True),
+        **vendor_ops.loader_options(True, cfg.data.workers_per_gpu),
     )
     report(
         "setup",
