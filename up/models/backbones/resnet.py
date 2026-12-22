@@ -1,10 +1,12 @@
 # Standard Library
 from collections.abc import Iterable
+from itertools import pairwise
 
 # Import from third library
 import torch
 import torch.nn as nn
 import torch.utils.model_zoo as model_zoo
+from torch.nn.utils import fuse_conv_bn_eval
 
 try:
     from up.extensions import DeformableConv
@@ -857,6 +859,21 @@ class ResNet(nn.Module):
         """
 
         return torch.tensor(self.out_strides, dtype=torch.int)
+
+    def fuse_conv_bn(self):
+        """Fold adjacent Conv-BN pairs in the stem, shortcuts and residual blocks."""
+        for module in self.modules():
+            if type(module) not in (nn.Sequential, Bottleneck, BasicBlock):
+                continue
+            children = list(module.named_children())
+            for (conv_name, conv), (bn_name, bn) in pairwise(children):
+                if (
+                    type(conv) is nn.Conv2d
+                    and type(bn) is nn.BatchNorm2d
+                    and bn.track_running_stats
+                ):
+                    setattr(module, conv_name, fuse_conv_bn_eval(conv, bn))
+                    setattr(module, bn_name, nn.Identity().eval())
 
     def forward(self, input):
         """

@@ -3,6 +3,7 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
+from torch.nn.utils import fuse_conv_bn_eval
 
 from .blocks import C2PSA, SPPF, C3k2, Concat, Conv
 from .head import Classify, Detect
@@ -121,6 +122,17 @@ class YOLO26Network(nn.Module):
             if key in target and value.shape == target[key].shape
         }
         self.load_state_dict(compatible, strict=False)
+
+    def fuse_conv_bn(self):
+        """Fold all inference-time convolution and BatchNorm pairs."""
+        count = 0
+        for module in self.modules():
+            if not isinstance(module, Conv) or type(module.bn) is not nn.BatchNorm2d:
+                continue
+            module.conv = fuse_conv_bn_eval(module.conv, module.bn)
+            module.bn = nn.Identity()
+            count += 1
+        return count
 
 
 def classification_loss(predictions, batch):

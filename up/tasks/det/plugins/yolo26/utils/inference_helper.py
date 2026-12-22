@@ -78,9 +78,16 @@ class YOLO26Inference(BaseInference):
     def export_class_id(self, label):
         return self.category_ids[int(label)]
 
-    def fetch(self, filenames):
+    def prepare_image(self, filename):
+        with Image.open(filename) as image:
+            return image.convert("RGB")
+
+    def _to_device(self, data):
+        # Rectangular letterboxing needs all the original sizes before transfer.
+        return data
+
+    def collate_images(self, filenames, originals):
         tensors = []
-        originals = [Image.open(filename).convert("RGB") for filename in filenames]
         rectangular = len({image.size for image in originals}) == 1
         for image in originals:
             if self.task == "classify":

@@ -81,14 +81,15 @@ class Detect(nn.Module):
 
     def forward(self, features):
         detached = [x.detach() for x in features]
+        if not self.training and self.export:
+            return self.decode(self._predict(detached, **self.one2one))
         predictions = {
             "one2many": self._predict(features, **self.one2many),
             "one2one": self._predict(detached, **self.one2one),
         }
         if self.training:
             return predictions
-        output = self.decode(predictions["one2one"])
-        return output if self.export else (output, predictions)
+        return self.decode(predictions["one2one"]), predictions
 
     def decode(self, predictions):
         features = predictions["feats"]
@@ -112,10 +113,10 @@ class Detect(nn.Module):
         boxes = boxes.transpose(1, 2)
         count = min(self.max_det, scores.shape[1])
         indices = scores.amax(dim=-1).topk(count)[1].unsqueeze(-1)
-        candidates = scores.gather(1, indices.repeat(1, 1, self.nc))
+        candidates = scores.gather(1, indices.expand(-1, -1, self.nc))
         values, classes = candidates.flatten(1).topk(count)
         indices = indices.gather(1, (classes // self.nc).unsqueeze(-1))
-        boxes = boxes.gather(1, indices.repeat(1, 1, 4))
+        boxes = boxes.gather(1, indices.expand(-1, -1, 4))
         return torch.cat(
             (boxes, values.unsqueeze(-1), (classes % self.nc).unsqueeze(-1).float()), -1
         )

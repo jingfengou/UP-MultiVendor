@@ -1,6 +1,7 @@
 import json
 import os
-from contextlib import contextmanager, nullcontext
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -67,6 +68,10 @@ class BaseInference:
             None if self.output_path else "vis_dir"
         )
         self.batch_size = self.args.get("batch_size", 1)
+        self.fuse_modules = (
+            config.get("fuse_conv_bn", []) if self.runtime.use_fused_inference else []
+        )
+        self.image_workers = config.get("image_workers", 1) if self.fuse_modules else 1
         self.ckpt = self.args["ckpt"]
         self.image_path = self.args.get("image_path")
         self.task_type = get_task_from_cfg(config)
@@ -75,6 +80,7 @@ class BaseInference:
         self.build_data()
         self.build_model()
         self.build_saver()
+        self._fused = False
         self.resume()
 
     def tensor2numpy(self, x):
@@ -94,8 +100,17 @@ class BaseInference:
             if ema
             else checkpoint.get("model", checkpoint.get("state_dict", {}))
         )
+        # Checkpoints store separate convolution and BatchNorm parameters.
+        if self._fused:
+            self.build_model()
+            self._fused = False
         # Transfer learning may load part of a model. Published inference must not.
         self.detector.load_state_dict(state_dict.copy(), strict=True)
+        for name in self.fuse_modules:
+            module = getattr(self.detector, name)
+            module.fuse_conv_bn()
+            self.runtime.optimize_fused_inference(module)
+            self._fused = True
 
     def build_saver(self):
         if "saver" not in self.config:
@@ -177,7 +192,8 @@ class BaseInference:
 
         return output_list
 
-    def fetch_single(self, filename):
+    def prepare_image(self, filename):
+        """Read and transform a single image on the CPU."""
         if isinstance(filename, str):
             img = self.image_reader.read(filename)
             data = EasyDict(
@@ -218,21 +234,51 @@ class BaseInference:
             pad_h,
             filename,
         ]
+        return data
+
+    def _to_device(self, data):
         data.image = data.image.to(self.runtime.device)
         return data
 
+    def fetch_single(self, filename):
+        return self._to_device(self.prepare_image(filename))
+
+    def collate_images(self, filenames, samples):
+        data = EasyDict({key: [s.get(key) for s in samples] for key in samples[0]})
+        return self.batch_pad(data)
+
     def fetch(self, filename_list):
-        batch = [self.fetch_single(filename) for filename in filename_list]
+        samples = [self.fetch_single(name) for name in filename_list]
+        return self.collate_images(filename_list, samples)
 
-        batch_keys = list(batch[0].keys())
+    def _image_batches(self, files):
+        """Yield local paths and optional CPU samples, prefetching one batch."""
+        step = self.batch_size * env.world_size
+        offset = self.batch_size * env.rank
+        batches = (
+            files[i + offset : i + offset + self.batch_size]
+            for i in range(0, len(files), step)
+        )
+        if self.image_workers <= 1 or len(files) <= step:
+            for paths in batches:
+                yield paths, None
+            return
 
-        def batch_value(key, default=None):
-            return [_.get(key, default) for _ in batch]
+        with ThreadPoolExecutor(max_workers=self.image_workers) as pool:
+            paths = next(batches)
+            pending = pool.map(self.prepare_image, paths)
+            for following in batches:
+                ready = list(pending)
+                pending = pool.map(self.prepare_image, following)
+                yield paths, ready
+                paths = following
+            # Ranks with an empty tail must still participate in gather_pk.
+            yield paths, list(pending)
 
-        data = EasyDict({k: batch_value(k) for k in batch_keys})
-        data = self.batch_pad(data)
-
-        return data
+    @torch.no_grad()
+    def _forward(self, inputs):
+        output = self.detector(inputs)
+        return self.map_back(output) if self.task_type == "det" else output
 
     @torch.no_grad()
     def predict_batch(self, filenames):
@@ -240,8 +286,7 @@ class BaseInference:
         paths = [os.fspath(name) for name in filenames]
         if not paths:
             raise ValueError("An inference batch needs at least one image")
-        output = self.detector(self.fetch(paths))
-        return self.map_back(output) if self.task_type == "det" else output
+        return self._forward(self.fetch(paths))
 
     def predict_image(self, filename):
         return self.predict_batch([filename])
@@ -341,14 +386,17 @@ class BaseInference:
             if self.output_path and env.is_master()
             else nullcontext()
         )
-        rank, world = env.rank, env.world_size
-        with target as stream:
-            for start in range(0, len(files), self.batch_size * world):
-                first = start + rank * self.batch_size
-                batch = files[first : first + self.batch_size]
+        with target as stream, closing(self._image_batches(files)) as batches:
+            for batch, samples in batches:
                 records = []
                 if batch:
-                    output = self.predict_batch(batch)
+                    if samples is None:
+                        output = self.predict_batch(batch)
+                    else:
+                        inputs = self.collate_images(
+                            batch, [self._to_device(s) for s in samples]
+                        )
+                        output = self._forward(inputs)
                     if self.output_path:
                         records = self.prediction_records(batch, output)
                     if self.vis_dir:

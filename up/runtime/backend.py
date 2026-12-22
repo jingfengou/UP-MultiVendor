@@ -16,6 +16,7 @@ class RuntimeBackend:
     """进程内的设备与通信配置。platform 区分共用同一设备类型的厂商。"""
 
     required_start_method = "spawn"
+    use_fused_inference = False
 
     def __init__(self, platform, *, purpose="training"):
         """加载注册平台的设备模块。purpose 区分训练和独立推理。"""
@@ -136,6 +137,9 @@ class RuntimeBackend:
             setattr(api, name, value)
         if matmul_tf32 is not None:
             torch.backends.cuda.matmul.allow_tf32 = matmul_tf32
+
+    def optimize_fused_inference(self, module):
+        """Apply platform-specific changes after folding inference weights."""
 
     def dnn_state(self):
         """Report the numerical policy exposed by this backend."""

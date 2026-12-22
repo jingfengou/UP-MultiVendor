@@ -235,6 +235,8 @@ net:
     pretrained_sha256: 9d879c1bf2f79703d0b6175220fb113c6d8b700d61d30fcf4e37a664911933f0
 inference:
   runtime: *runtime
+  fuse_conv_bn: [official]
+  image_workers: 4
   num_classes: *classes
   official: *official
   dataset:

@@ -115,6 +115,8 @@ export:
 
 inference:
   runtime: *runtime
+  fuse_conv_bn: [backbone]
+  image_workers: 4
   num_classes: *num_classes
   net: *net
   dataset:

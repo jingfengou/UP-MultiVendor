@@ -77,6 +77,12 @@ class YOLO26ForUP(nn.Module):
         self.network.nc = classes
         self.deploy = False
 
+    def fuse_conv_bn(self):
+        """Fold inference-time Conv-BN pairs after checkpoint loading."""
+        if self.training:
+            raise RuntimeError("Conv-BN fusion requires evaluation mode")
+        return self.network.fuse_conv_bn()
+
     @torch.no_grad()
     def check_amp(self):
         """Check the recipe model with the selected runtime's autocast."""
