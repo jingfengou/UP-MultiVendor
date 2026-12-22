@@ -13,3 +13,31 @@ class NativeOps(NativeOpsContract):
     naive_nms = staticmethod(naive_nms)
     overlap = staticmethod(torch_native.overlap)
     sigmoid_focal = staticmethod(torch_native.sigmoid_focal)
+
+    @staticmethod
+    def roi_align(
+        features,
+        rois,
+        pooled_h,
+        pooled_w,
+        spatial_scale,
+        sampling_ratio,
+        pooled_mode,
+        *,
+        aligned,
+    ):
+        """Use torch-npu's paired ROIAlign forward and feature backward."""
+        if pooled_mode != "AVG":
+            raise ValueError("UP RoIAlign supports AVG")
+        if not len(rois):
+            return features[:0, :, :1, :1].expand(0, -1, pooled_h, pooled_w)
+        from torch_npu.contrib.module.roi_align import roi_align
+
+        return roi_align(
+            features.contiguous(),
+            rois.detach().to(features).contiguous(),
+            (pooled_h, pooled_w),
+            spatial_scale,
+            sampling_ratio,
+            aligned,
+        )

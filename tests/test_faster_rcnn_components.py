@@ -11,6 +11,7 @@ from up import extensions
 from up.extensions.python.roi_align import RoIAlignFunction
 from up.models.model_helper import ModelHelper
 from up.platform import torch_native
+from up.platform.ascend_npu.native_ops import NativeOps as AscendOps
 from up.platform.cambricon_mlu.nms import naive_nms as mlu_naive_nms
 from up.tasks.det.models.utils import matcher as matcher_module
 from up.tasks.det.models.utils.bbox_helper import vanilla_bbox_iou_overlaps
@@ -134,6 +135,17 @@ class TestFasterRcnnTargets(unittest.TestCase):
 
 
 class TestFasterRcnnPrediction(unittest.TestCase):
+    def test_ascend_empty_regions_keep_gradient_and_index_contract(self):
+        ops = AscendOps("ascend_npu")
+        features = torch.randn(2, 4, 8, 8, requires_grad=True)
+        rois = torch.empty((0, 5))
+        result = ops.roi_align(features, rois, 7, 7, 0.25, 0, "AVG", aligned=False)
+        self.assertEqual(tuple(result.shape), (0, 4, 7, 7))
+        result.sum().backward()
+        torch.testing.assert_close(features.grad, torch.zeros_like(features))
+        kept = ops.naive_nms(rois, 0.7, offset=1)
+        torch.testing.assert_close(kept, torch.empty(0, dtype=torch.long))
+
     def test_presorted_nms_preserves_order_offset_and_empty_inputs(self):
         # Inclusive IoU is 1/2, continuous IoU is 1/3. Scores must not reorder ties.
         dets = torch.tensor([[0, 0, 2, 2, 0.8], [1, 0, 3, 2, 0.8], [8, 4, 9, 7, 0.1]])
