@@ -1,0 +1,265 @@
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import torch
+
+from up import extensions
+from up.extensions.python.roi_align import RoIAlignFunction
+from up.models.model_helper import ModelHelper
+from up.tasks.det.models.utils import matcher as matcher_module
+from up.tasks.det.models.utils.bbox_helper import vanilla_bbox_iou_overlaps
+from up.tasks.det.plugins.faster_rcnn.postprocess import BboxPost, BboxPredictor
+from up.tasks.det.plugins.faster_rcnn.supervisors import (
+    build_bbox_supervisor,
+)
+from up.utils.general.global_flag import ALIGNED_FLAG
+from up.utils.general.yaml_loader import check_cfg, load_yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CONFIG = REPO_ROOT / "configs/det/faster_rcnn/faster_rcnn_r50_fpn.yaml"
+
+
+def _baseline():
+    with patch.dict(os.environ, RESNET50_PRETRAINED="unused.pth"):
+        return load_yaml(CONFIG)
+
+
+def _matcher_config():
+    return {
+        "type": "max_iou",
+        "kwargs": {
+            "positive_iou_thresh": 0.5,
+            "negative_iou_thresh": 0.3,
+            "ignore_iou_thresh": -1,
+            "allow_low_quality_match": False,
+        },
+    }
+
+
+def _test_nms(boxes, threshold):
+    order = boxes[:, 4].argsort(descending=True)
+    kept = []
+    while order.numel():
+        index = order[0]
+        kept.append(index)
+        if order.numel() == 1:
+            break
+        overlaps = vanilla_bbox_iou_overlaps(
+            boxes[index : index + 1, :4], boxes[order[1:], :4]
+        ).reshape(-1)
+        order = order[1:][overlaps <= threshold]
+    return torch.stack(kept).long()
+
+
+def _test_roi_align(
+    features, rois, pooled_h, pooled_w, spatial_scale, sampling_ratio, pooled_mode
+):
+    outputs = []
+    for roi in rois:
+        batch = int(roi[0].item())
+        x1, y1, x2, y2 = (roi[1:5] * spatial_scale).round().long().tolist()
+        x1 = max(0, min(x1, features.shape[-1] - 1))
+        y1 = max(0, min(y1, features.shape[-2] - 1))
+        x2 = max(x1 + 1, min(x2 + 1, features.shape[-1]))
+        y2 = max(y1 + 1, min(y2 + 1, features.shape[-2]))
+        crop = features[batch : batch + 1, :, y1:y2, x1:x2]
+        outputs.append(
+            torch.nn.functional.adaptive_avg_pool2d(crop, (pooled_h, pooled_w))[0]
+        )
+    if not outputs:
+        return features.new_empty((0, features.shape[1], pooled_h, pooled_w))
+    return torch.stack(outputs)
+
+
+class TestFasterRcnnTargets(unittest.TestCase):
+    def test_rpn_targets_use_up_native_coder(self):
+        from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
+
+        supervisor = build_roi_supervisor(
+            {
+                "type": "rpn",
+                "kwargs": {
+                    "allowed_border": -1,
+                    "matcher": _matcher_config(),
+                    "sampler": {"type": "keep_all"},
+                },
+            }
+        )
+        anchor = torch.tensor([[0.0, 0.0, 10.0, 10.0]])
+        with (
+            patch.object(matcher_module, "cuda_memory_available", return_value=True),
+            patch.object(ALIGNED_FLAG, "offset", 0),
+        ):
+            targets = supervisor.get_targets(
+                [anchor],
+                {
+                    "gt_bboxes": [torch.tensor([[1.0, 1.0, 11.0, 11.0, 1.0]])],
+                    "image_info": [[20, 20, 1.0]],
+                },
+            )
+        torch.testing.assert_close(targets[1][0, 0], torch.tensor([0.1, 0.1, 0.0, 0.0]))
+
+    def test_roi_targets_apply_bbox_coder_std_once(self):
+        supervisor = build_bbox_supervisor(
+            {
+                "type": "faster",
+                "kwargs": {
+                    "bbox_normalize": {
+                        "means": [0, 0, 0, 0],
+                        "stds": [0.1, 0.1, 0.2, 0.2],
+                    },
+                    "matcher": _matcher_config(),
+                    "sampler": {"type": "keep_all"},
+                },
+            }
+        )
+        with (
+            patch.object(matcher_module, "cuda_memory_available", return_value=True),
+            patch.object(ALIGNED_FLAG, "offset", 0),
+        ):
+            targets = supervisor.get_targets(
+                {
+                    "dt_bboxes": torch.tensor([[0.0, 0.0, 0.0, 10.0, 10.0, 0.9, 1.0]]),
+                    "gt_bboxes": [torch.tensor([[1.0, 1.0, 11.0, 11.0, 1.0]])],
+                    "image_info": [[20, 20, 1.0]],
+                }
+            )
+        torch.testing.assert_close(targets[3][0], torch.tensor([1.0, 1.0, 0.0, 0.0]))
+
+
+class TestFasterRcnnPrediction(unittest.TestCase):
+    def test_class_scores_are_sorted_before_native_nms(self):
+        predictor = BboxPredictor(
+            bbox_normalize={"means": [0] * 4, "stds": [1] * 4},
+            bbox_score_thresh=0.0,
+            top_n=100,
+            nms={"type": "naive", "nms_iou_thresh": 0.5},
+        )
+        rois = torch.tensor([[0.0, 1, 1, 10, 10], [0.0, 1, 1, 10, 10]])
+        scores = torch.tensor([[0.8, 0.2], [0.1, 0.9]])
+        # UP's native NMS takes the first box when both boxes coincide.
+        with patch.object(
+            extensions, "naive_nms", return_value=torch.tensor([0])
+        ) as nms:
+            output = predictor.predict(
+                rois, (scores, torch.zeros(2, 8)), [[16, 16, 1]], 1
+            )
+        torch.testing.assert_close(
+            nms.call_args.args[0][:, 4], torch.tensor([0.9, 0.2])
+        )
+        torch.testing.assert_close(
+            output["dt_bboxes"][:, 5:], torch.tensor([[0.9, 1.0]])
+        )
+
+    def test_roi_regression_normalizes_over_all_sampled_rois(self):
+        post = BboxPost(_baseline()["net"][-1]["kwargs"]["cfg"])
+        # Recovery reverses the FPN order. Only the first sample is foreground.
+        data = {
+            "bbox_preds": (
+                torch.zeros(2, 2),
+                torch.tensor([[0.0] * 8, [0.0] * 4 + [1.0] * 4]),
+            ),
+            "recover_inds": torch.tensor([1, 0]),
+            "rois": torch.zeros(2, 5),
+            "cls_target": torch.tensor([1, 0]),
+            "loc_target": torch.zeros(2, 4),
+            "loc_weight": torch.tensor([[1.0] * 4, [0.0] * 4]),
+            "sample_record": [],
+        }
+        self.assertEqual(post(data)["BboxNet.loc_loss"].item(), 2.0)
+
+    def test_build_without_pap_or_search(self):
+        command = """
+import sys
+sys.modules['up.tasks.det.plugins.pap'] = None
+sys.modules['up.tasks.det.models.losses.parameterized_ap'] = None
+from up.models.model_helper import ModelHelper
+from up.utils.general.yaml_loader import load_yaml
+model = ModelHelper(load_yaml(sys.argv[1])['net'])
+assert model.bbox_head.fc_rcnn_cls.out_features == 81
+assert not any('pap' in k or 'reg_weight' in k for k in model.state_dict())
+assert not any('pap.search' in k for k in sys.modules)
+"""
+        subprocess.run(
+            [sys.executable, "-B", "-c", command, str(CONFIG)],
+            check=True,
+            cwd=REPO_ROOT,
+            env={**os.environ, "RESNET50_PRETRAINED": "unused.pth"},
+        )
+
+    def test_check_cfg_keeps_roi_classes_separate_from_rpn(self):
+        config = check_cfg(_baseline())
+        modules = {module["name"]: module["kwargs"] for module in config["net"]}
+        self.assertEqual(modules["roi_head"]["num_anchors"], 3)
+        self.assertEqual(modules["rpn_post_process"]["num_classes"], 2)
+        self.assertEqual(modules["bbox_head"]["num_classes"], 81)
+
+
+class TestFasterRcnnIntegration(unittest.TestCase):
+    def test_base_train_backward_and_eval_prediction(self):
+        config = _baseline()
+        aligned = config["runtime"]["aligned"]
+        modules = {module["name"]: module for module in config["net"]}
+        rpn_cfg = modules["rpn_post_process"]["kwargs"]["cfg"]
+        for phase in ("train", "test"):
+            predictor = rpn_cfg[phase]["roi_predictor"]["kwargs"]
+            predictor["pre_nms_top_n"] = 64
+            predictor["post_nms_top_n"] = 16
+            predictor["merger"]["kwargs"]["top_n"] = 16
+
+        torch.manual_seed(0)
+        model = ModelHelper(config["net"]).cpu().train()
+        image = torch.rand((1, 3, 128, 128))
+        training_input = {
+            "image": image,
+            "image_info": [[128, 128, 1.0]],
+            "gt_bboxes": [torch.tensor([[20.0, 20.0, 80.0, 80.0, 1.0]])],
+            "gt_ignores": [None],
+        }
+        with (
+            patch.object(extensions, "naive_nms", _test_nms),
+            patch.object(RoIAlignFunction, "apply", side_effect=_test_roi_align),
+            patch.object(matcher_module, "cuda_memory_available", return_value=True),
+            patch.object(ALIGNED_FLAG, "aligned", aligned),
+            patch.object(ALIGNED_FLAG, "offset", int(not aligned)),
+        ):
+            output = model(training_input)
+            losses = {
+                key: value
+                for key, value in output.items()
+                if torch.is_tensor(value) and value.ndim == 0 and key.endswith("loss")
+            }
+            expected = {
+                "RPN.cls_loss",
+                "RPN.loc_loss",
+                "BboxNet.cls_loss",
+                "BboxNet.loc_loss",
+            }
+            self.assertEqual(set(losses), expected)
+            total_loss = sum(losses.values())
+            self.assertTrue(torch.isfinite(total_loss))
+            total_loss.backward()
+
+            parameters = dict(model.named_parameters())
+            for name in (
+                "roi_head.conv_cls.weight",
+                "roi_head.conv_loc.weight",
+                "bbox_head.fc_rcnn_cls.weight",
+                "bbox_head.fc_rcnn_loc.weight",
+            ):
+                gradient = parameters[name].grad
+                self.assertIsNotNone(gradient)
+                self.assertGreater(gradient.abs().sum().item(), 0)
+
+            model.eval()
+            prediction = model({"image": image, "image_info": [[128, 128, 1.0]]})
+            self.assertEqual(prediction["dt_bboxes"].shape[1], 7)
+            self.assertTrue(torch.isfinite(prediction["dt_bboxes"]).all())
+
+
+if __name__ == "__main__":
+    unittest.main()

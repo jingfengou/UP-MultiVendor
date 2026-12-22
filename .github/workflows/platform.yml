@@ -40,6 +40,7 @@ jobs:
           UP_IMAGENET_ROOT: /tmp/up-config/imagenet
           UP_FAIR_OUTPUT_ROOT: /tmp/up-config/resnet50
           COCO_ROOT: /tmp/up-config/coco
+          RESNET50_PRETRAINED: /tmp/up-config/resnet50.pth
           DETR_SOURCE: /tmp/up-config/detr
           COCO_YOLO_YAML: /tmp/up-config/coco/coco.yaml
           YOLO26_DETECT_SOURCE: /tmp/up-config/ultralytics-detect

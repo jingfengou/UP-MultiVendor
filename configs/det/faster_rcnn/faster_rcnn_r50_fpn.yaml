@@ -1,0 +1,280 @@
+num_classes: &num_classes 81
+
+runtime:
+  platform: nvidia
+  task_names: det
+  fp16: false
+  aligned: false
+  random_seed: 42
+  rank_init: true
+  runner:
+    type: base
+
+dataset:
+  train:
+    dataset:
+      type: coco
+      kwargs:
+        source: train
+        meta_file: coco/annotations/instances_train2017.json
+        image_reader:
+          type: fs_opencv
+          kwargs:
+            image_dir: coco/train2017
+            color_mode: RGB
+        transformer:
+        - type: flip
+          kwargs:
+            flip_p: 0.5
+        - type: keep_ar_resize
+          kwargs:
+            scales: [640, 672, 704, 736, 768, 800]
+            max_size: 1333
+            separate_wh: true
+        - type: to_tensor
+        - type: normalize
+          kwargs:
+            mean: [0.485, 0.456, 0.406]
+            std: [0.229, 0.224, 0.225]
+    batch_sampler:
+      type: aspect_ratio_group
+      kwargs:
+        sampler:
+          type: dist
+          kwargs: {}
+        batch_size: 2
+        aspect_grouping: [1]
+  test:
+    dataset:
+      type: coco
+      kwargs:
+        source: val
+        meta_file: coco/annotations/instances_val2017.json
+        image_reader:
+          type: fs_opencv
+          kwargs:
+            image_dir: coco/val2017
+            color_mode: RGB
+        transformer:
+        - type: keep_ar_resize
+          kwargs:
+            scales: [800]
+            max_size: 1333
+            separate_wh: true
+        - type: to_tensor
+        - type: normalize
+          kwargs:
+            mean: [0.485, 0.456, 0.406]
+            std: [0.229, 0.224, 0.225]
+        evaluator:
+          type: COCO
+          kwargs:
+            gt_file: coco/annotations/instances_val2017.json
+            iou_types: [bbox]
+    batch_sampler:
+      type: base
+      kwargs:
+        sampler:
+          type: dist_test
+          kwargs: {}
+        batch_size: 1
+  dataloader:
+    type: base
+    kwargs:
+      num_workers: 4
+      alignment: 32
+
+trainer:
+  max_epoch: 12
+  test_freq: 12
+  save_freq: 1
+  optimizer:
+    type: SGD
+    kwargs:
+      lr: 0.00125
+      momentum: 0.9
+      weight_decay: 0.0001
+  lr_scheduler:
+    warmup_iter: 500
+    type: MultiStepLR
+    kwargs:
+      milestones: [8, 11]
+      gamma: 0.1
+
+saver:
+  save_dir: outputs/faster_rcnn_r50_fpn/checkpoints
+  pretrain_model: ${RESNET50_PRETRAINED}
+  results_dir: outputs/faster_rcnn_r50_fpn/results
+  auto_resume: false
+
+hooks:
+- type: auto_checkpoint
+
+net:
+- name: backbone
+  type: resnet50
+  kwargs:
+    frozen_layers: [0, 1]
+    out_layers: [1, 2, 3, 4]
+    out_strides: [4, 8, 16, 32]
+    normalize:
+      type: freeze_bn
+    initializer:
+      method: msra
+- name: neck
+  prev: backbone
+  type: FPN
+  kwargs:
+    outplanes: 256
+    start_level: 2
+    num_level: 5
+    out_strides: [4, 8, 16, 32, 64]
+    downsample: pool
+    upsample: nearest
+    initializer:
+      method: xavier
+- name: roi_head
+  prev: neck
+  type: NaiveRPN
+  kwargs:
+    feat_planes: 256
+    num_classes: 2
+    num_anchors: 3
+    class_activation: sigmoid
+    num_level: 5
+    initializer:
+      method: normal
+      std: 0.01
+- name: rpn_post_process
+  prev: roi_head
+  type: rpn_post
+  kwargs:
+    num_classes: 2
+    cfg:
+      cls_loss:
+        type: sigmoid_cross_entropy
+      loc_loss:
+        type: l1_loss
+      anchor_generator:
+        type: hand_craft
+        kwargs:
+          anchor_ratios: [0.5, 1.0, 2.0]
+          anchor_scales: [8]
+      roi_supervisor:
+        type: rpn
+        kwargs:
+          allowed_border: -1
+          matcher:
+            type: max_iou
+            kwargs:
+              positive_iou_thresh: 0.7
+              negative_iou_thresh: 0.3
+              ignore_iou_thresh: 0.5
+              allow_low_quality_match: true
+              low_quality_thresh: 0.3
+          sampler:
+            type: naive
+            kwargs:
+              batch_size: 256
+              positive_percent: 0.5
+      train:
+        roi_predictor:
+          type: base
+          kwargs:
+            pre_nms_score_thresh: 0.0
+            pre_nms_top_n: 2000
+            post_nms_top_n: 1000
+            roi_min_size: 0
+            nms:
+              type: naive
+              nms_iou_thresh: 0.7
+            merger:
+              type: rpn
+              kwargs:
+                top_n: 1000
+      test:
+        roi_predictor:
+          type: base
+          kwargs:
+            pre_nms_score_thresh: 0.0
+            pre_nms_top_n: 1000
+            post_nms_top_n: 1000
+            roi_min_size: 0
+            nms:
+              type: naive
+              nms_iou_thresh: 0.7
+            merger:
+              type: rpn
+              kwargs:
+                top_n: 1000
+- name: bbox_head_pre_process
+  type: BboxFC_Pre
+  kwargs:
+    cfg:
+      bbox_supervisor:
+        type: faster
+        kwargs:
+          bbox_normalize:
+            means: [0, 0, 0, 0]
+            stds: [0.1, 0.1, 0.2, 0.2]
+          matcher:
+            type: max_iou
+            kwargs:
+              ignore_iou_thresh: 0.5
+              positive_iou_thresh: 0.5
+              negative_iou_thresh: 0.5
+              allow_low_quality_match: false
+              low_quality_thresh: 0.5
+          sampler:
+            type: naive
+            kwargs:
+              batch_size: 512
+              positive_percent: 0.25
+      fpn:
+        fpn_levels: [0, 1, 2, 3]
+        base_scale: 56
+      roipooling:
+        method: roialignpool
+        pool_size: 7
+        sampling_ratio: 0
+- name: bbox_head
+  prev: neck
+  type: BboxFC
+  kwargs:
+    feat_planes: 1024
+    num_classes: *num_classes
+    initializer:
+      method: msra
+    cfg:
+      class_activation: softmax
+      roipooling:
+        method: roialignpool
+        pool_size: 7
+        sampling_ratio: 0
+      share_location: false
+- name: bbox_head_post_process
+  type: bbox_post
+  kwargs:
+    cfg:
+      cls_loss:
+        type: softmax_cross_entropy
+        kwargs:
+          class_dim: -1
+      loc_loss:
+        type: l1_loss
+      share_location: false
+      bbox_normalize:
+        means: [0, 0, 0, 0]
+        stds: [0.1, 0.1, 0.2, 0.2]
+      bbox_predictor:
+        type: faster
+        kwargs:
+          bbox_normalize:
+            means: [0, 0, 0, 0]
+            stds: [0.1, 0.1, 0.2, 0.2]
+          share_location: false
+          nms:
+            type: naive
+            nms_iou_thresh: 0.5
+          bbox_score_thresh: 0.0
+          top_n: 100

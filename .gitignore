@@ -40,7 +40,8 @@ log/
 dist/
 
 # Private development and experiment materials
-/tests/
+/tests/*
+!/tests/test_faster_rcnn_components.py
 /docs/platform/CODE_CHECKLIST.md
 /docs/platform/IMPLEMENTATION.md
 /docs/platform/VALIDATION.md
