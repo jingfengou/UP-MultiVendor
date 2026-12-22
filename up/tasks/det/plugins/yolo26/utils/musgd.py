@@ -16,12 +16,16 @@ def orthogonalize(matrix):
     return matrix.T if transpose else matrix
 
 
-def muon_update(gradient, buffer, momentum, nesterov):
+def _muon_input(gradient, buffer, momentum, nesterov):
     buffer.lerp_(gradient, 1 - momentum)
     update = gradient.lerp(buffer, momentum) if nesterov else buffer
     if update.ndim == 4:
         update = update.view(len(update), -1)
-    update = orthogonalize(update)
+    return update
+
+
+def muon_update(gradient, buffer, momentum, nesterov):
+    update = orthogonalize(_muon_input(gradient, buffer, momentum, nesterov))
     update *= max(1, gradient.size(-2) / gradient.size(-1)) ** 0.5
     return update
 
@@ -40,6 +44,7 @@ class MuSGD(torch.optim.Optimizer):
         cls_w=1.0,
         param_names=None,
         detection=False,
+        muon_transform=None,
     ):
         defaults = dict(
             lr=lr,
@@ -53,6 +58,27 @@ class MuSGD(torch.optim.Optimizer):
         super().__init__(params, defaults)
         self.muon, self.sgd, self.cls_w = muon, sgd, cls_w
         self.detection = detection
+        self.muon_transform = muon_transform if detection else None
+
+    def _muon_inputs(self, group):
+        # Keep scheduling, momentum and weight decay outside the static transform.
+        inputs = []
+        for parameter in group["params"]:
+            if parameter.grad is None:
+                parameter.grad = torch.zeros_like(parameter)
+            state = self.state[parameter]
+            if not state:
+                state["momentum_buffer"] = torch.zeros_like(parameter)
+                state["momentum_buffer_SGD"] = torch.zeros_like(parameter)
+            inputs.append(
+                _muon_input(
+                    parameter.grad,
+                    state["momentum_buffer"],
+                    group["momentum"],
+                    group["nesterov"],
+                )
+            )
+        return inputs
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -61,6 +87,11 @@ class MuSGD(torch.optim.Optimizer):
             with torch.enable_grad():
                 loss = closure()
         for group in self.param_groups:
+            transformed = (
+                self.muon_transform(self._muon_inputs(group))
+                if self.muon_transform is not None and group["use_muon"]
+                else None
+            )
             for index, parameter in enumerate(group["params"]):
                 if parameter.grad is None:
                     if not self.detection:
@@ -79,9 +110,13 @@ class MuSGD(torch.optim.Optimizer):
                     if group["use_muon"]:
                         state["momentum_buffer_SGD"] = torch.zeros_like(parameter)
                 if group["use_muon"]:
-                    update = muon_update(
-                        gradient, state["momentum_buffer"], momentum, nesterov
-                    )
+                    if transformed is None:
+                        update = muon_update(
+                            gradient, state["momentum_buffer"], momentum, nesterov
+                        )
+                    else:
+                        update = transformed[index]
+                        update *= max(1, gradient.size(-2) / gradient.size(-1)) ** 0.5
                     parameter.add_(
                         update.reshape(parameter.shape), alpha=-(lr * self.muon)
                     )

@@ -55,7 +55,10 @@ def complete_iou(first, second, eps=1e-7):
 class TaskAlignedAssigner:
     """Assign grid points using class confidence, CIoU and per-target top-k."""
 
-    def __init__(self, classes, strides, stride_ratio, topk, final_topk=None):
+    def __init__(
+        self, classes, strides, stride_ratio, topk, final_topk=None, *, sparse=False
+    ):
+        self.sparse = sparse
         self.classes = classes
         self.strides = strides
         self.stride_ratio = stride_ratio
@@ -91,22 +94,27 @@ class TaskAlignedAssigner:
             sizes,
         )
         expanded = xywh_to_xyxy(torch.cat((centers, sizes), dim=-1))
-        left, right = expanded.reshape(-1, 1, 4).chunk(2, dim=-1)
-        deltas = torch.cat((anchors[None] - left, right - anchors[None]), dim=-1)
-        inside = (
-            deltas.view(batch, target_count, anchor_count, 4).amin(-1).gt_(self.eps)
-        )
-        candidate = (inside * valid).bool()
         class_ids = labels.squeeze(-1).long().clamp(min=0)
-        gathered = scores.transpose(1, 2).gather(
-            1, class_ids.unsqueeze(-1).expand(-1, -1, anchor_count)
-        )
-        confidence = torch.where(candidate, gathered, torch.zeros_like(gathered))
-        overlaps = boxes.new_zeros((batch, target_count, anchor_count))
-        pair_pred = boxes.unsqueeze(1).expand(-1, target_count, -1, -1)[candidate]
-        pair_gt = targets.unsqueeze(2).expand(-1, -1, anchor_count, -1)[candidate]
-        overlaps[candidate] = complete_iou(pair_gt, pair_pred).squeeze(-1).clamp_(0)
-        alignment = confidence.pow(0.5) * overlaps.pow(6.0)
+        if self.sparse:
+            inside, overlaps, alignment = self._sparse_metrics(
+                scores, boxes, anchors, class_ids, targets, valid, expanded
+            )
+        else:
+            left, right = expanded.reshape(-1, 1, 4).chunk(2, dim=-1)
+            deltas = torch.cat((anchors[None] - left, right - anchors[None]), dim=-1)
+            inside = (
+                deltas.view(batch, target_count, anchor_count, 4).amin(-1).gt_(self.eps)
+            )
+            candidate = (inside * valid).bool()
+            gathered = scores.transpose(1, 2).gather(
+                1, class_ids.unsqueeze(-1).expand(-1, -1, anchor_count)
+            )
+            confidence = torch.where(candidate, gathered, torch.zeros_like(gathered))
+            overlaps = boxes.new_zeros((batch, target_count, anchor_count))
+            pair_pred = boxes.unsqueeze(1).expand(-1, target_count, -1, -1)[candidate]
+            pair_gt = targets.unsqueeze(2).expand(-1, -1, anchor_count, -1)[candidate]
+            overlaps[candidate] = complete_iou(pair_gt, pair_pred).squeeze(-1).clamp_(0)
+            alignment = confidence.pow(0.5) * overlaps.pow(6.0)
         selected = (
             select_topk_candidates(
                 alignment, self.topk, self.eps, valid.expand(-1, -1, self.topk).bool()
@@ -131,12 +139,6 @@ class TaskAlignedAssigner:
         )
         target_boxes = targets.reshape(-1, 4)[flattened]
         target_labels = labels.long().flatten()[flattened].clamp_(0)
-        target_scores = torch.zeros(
-            (*target_labels.shape, self.classes),
-            device=labels.device,
-            dtype=torch.int64,
-        ).scatter_(2, target_labels.unsqueeze(-1), 1)
-        target_scores = torch.where(foreground[:, :, None] > 0, target_scores, 0)
         alignment *= selected
         max_alignment = alignment.amax(dim=-1, keepdim=True)
         max_overlap = (overlaps * selected).amax(dim=-1, keepdim=True)
@@ -145,17 +147,62 @@ class TaskAlignedAssigner:
             .amax(-2)
             .unsqueeze(-1)
         )
+        if self.sparse:
+            # Only one class per anchor has a nonzero weight.
+            target_scores = normalization.new_zeros(
+                (*target_labels.shape, self.classes)
+            )
+            weights = normalization * (foreground > 0).unsqueeze(-1)
+            target_scores.scatter_(2, target_labels.unsqueeze(-1), weights)
+            return target_boxes, target_scores, foreground.bool()
+        target_scores = torch.zeros(
+            (*target_labels.shape, self.classes),
+            device=labels.device,
+            dtype=torch.int64,
+        ).scatter_(2, target_labels.unsqueeze(-1), 1)
+        target_scores = torch.where(foreground[:, :, None] > 0, target_scores, 0)
         return target_boxes, target_scores * normalization, foreground.bool()
+
+    def _sparse_metrics(
+        self, scores, boxes, anchors, class_ids, targets, valid, expanded
+    ):
+        """Evaluate each valid (image, target, anchor) pair once."""
+        x, y = anchors.unbind(-1)
+        left, top, right, bottom = expanded.unbind(-1)
+        inside = (x - left[..., None]) > self.eps
+        inside.logical_and_((right[..., None] - x) > self.eps)
+        inside.logical_and_((y - top[..., None]) > self.eps)
+        inside.logical_and_((bottom[..., None] - y) > self.eps)
+        image, target, anchor = (inside & valid.bool()).nonzero(as_tuple=True)
+        confidence = scores[image, anchor, class_ids[image, target]]
+        iou = complete_iou(targets[image, target], boxes[image, anchor])
+        iou = iou.squeeze(-1).clamp_(0).to(boxes.dtype)
+        overlaps = boxes.new_zeros(inside.shape)
+        overlaps[image, target, anchor] = iou
+        metric = confidence.pow(0.5) * iou.pow(6.0)
+        alignment = metric.new_zeros(inside.shape)
+        alignment[image, target, anchor] = metric
+        return (
+            inside.to(torch.promote_types(anchors.dtype, expanded.dtype)),
+            overlaps,
+            alignment,
+        )
 
 
 class DetectionLoss:
-    def __init__(self, network, topk, final_topk=None):
+    def __init__(self, network, topk, final_topk=None, *, sparse=False):
+        self.sparse = sparse
         self.hyp = network.args
         head = network.model[-1]
         self.stride = head.stride
         self.device = next(network.parameters()).device
         self.assigner = TaskAlignedAssigner(
-            head.nc, self.stride.tolist(), self.hyp.stride_ratio, topk, final_topk
+            head.nc,
+            self.stride.tolist(),
+            self.hyp.stride_ratio,
+            topk,
+            final_topk,
+            sparse=sparse,
         )
         self.bce = nn.BCEWithLogitsLoss(reduction="none")
 
@@ -166,14 +213,24 @@ class DetectionLoss:
         ).to(self.device)
         if not len(values):
             return torch.zeros(batch_size, 0, 5, device=self.device)
-        _, counts = values[:, 0].unique(return_counts=True)
-        output = torch.zeros(
-            batch_size, counts.to(torch.int32).max(), 5, device=self.device
-        )
-        for index in range(batch_size):
-            matches = values[:, 0] == index
-            if matches.any():
-                output[index, : matches.sum()] = values[matches, 1:]
+        if self.sparse:
+            # Keep the original annotation order even for interleaved images.
+            image = values[:, 0].long()
+            sorted_image, order = image.sort(stable=True)
+            counts = torch.bincount(image, minlength=batch_size)
+            starts = counts.cumsum(0) - counts
+            slots = torch.arange(len(values), device=self.device) - starts[sorted_image]
+            output = torch.zeros(batch_size, counts.max(), 5, device=self.device)
+            output[sorted_image, slots] = values[order, 1:].to(output.dtype)
+        else:
+            _, counts = values[:, 0].unique(return_counts=True)
+            output = torch.zeros(
+                batch_size, counts.to(torch.int32).max(), 5, device=self.device
+            )
+            for index in range(batch_size):
+                matches = values[:, 0] == index
+                if matches.any():
+                    output[index, : matches.sum()] = values[matches, 1:]
         output[..., 1:5] = xywh_to_xyxy(output[..., 1:5].mul_(scale))
         return output
 
@@ -228,10 +285,10 @@ class DetectionLoss:
 
 
 class EndToEndLoss:
-    def __init__(self, network):
+    def __init__(self, network, *, sparse=False):
         self.hyp = network.args
-        self.one2many = DetectionLoss(network, 10)
-        self.one2one = DetectionLoss(network, self.hyp.topk, 1)
+        self.one2many = DetectionLoss(network, 10, sparse=sparse)
+        self.one2one = DetectionLoss(network, self.hyp.topk, 1, sparse=sparse)
         self.updates = 0
         self.o2m_copy = 0.8
         self.o2m = 1.0 if self.hyp.o2m == 1.0 else self.o2m_copy
@@ -254,5 +311,5 @@ class EndToEndLoss:
         self.o2o = max(1 - self.o2m, 0)
 
 
-def build_detection_loss(network):
-    return EndToEndLoss(network)
+def build_detection_loss(network, *, sparse=False):
+    return EndToEndLoss(network, sparse=sparse)

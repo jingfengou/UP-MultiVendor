@@ -17,6 +17,7 @@ class RuntimeBackend:
 
     required_start_method = "spawn"
     use_fused_inference = False
+    use_sparse_yolo_targets = False
 
     def __init__(self, platform, *, purpose="training"):
         """加载注册平台的设备模块。purpose 区分训练和独立推理。"""
@@ -137,6 +138,10 @@ class RuntimeBackend:
             setattr(api, name, value)
         if matmul_tf32 is not None:
             torch.backends.cuda.matmul.allow_tf32 = matmul_tf32
+
+    def build_muon_transform(self, orthogonalize):
+        """Optionally accelerate a list of independent Muon matrices."""
+        return None
 
     def optimize_fused_inference(self, module):
         """Apply platform-specific changes after folding inference weights."""

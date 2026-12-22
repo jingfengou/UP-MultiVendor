@@ -130,7 +130,9 @@ class YOLO26ForUP(nn.Module):
         network = self.network
         if getattr(network, "criterion", None) is None:
             network.criterion = (
-                build_detection_loss(network)
+                build_detection_loss(
+                    network, sparse=get_runtime().use_sparse_yolo_targets
+                )
                 if self.task == "detect"
                 else network.init_criterion()
             )

@@ -48,15 +48,11 @@ def scale_boxes(boxes, input_shape, original_size):
     gain = min(height / original_height, width / original_width)
     pad_x = round((width - original_width * gain) / 2 - 0.1)
     pad_y = round((height - original_height * gain) / 2 - 0.1)
-    boxes[..., 0] -= pad_x
-    boxes[..., 1] -= pad_y
-    boxes[..., 2] -= pad_x
-    boxes[..., 3] -= pad_y
+    boxes[..., 0::2].sub_(pad_x)
+    boxes[..., 1::2].sub_(pad_y)
     boxes /= gain
-    boxes[..., 0].clamp_(0, original_width)
-    boxes[..., 1].clamp_(0, original_height)
-    boxes[..., 2].clamp_(0, original_width)
-    boxes[..., 3].clamp_(0, original_height)
+    boxes[..., 0::2].clamp_(0, original_width)
+    boxes[..., 1::2].clamp_(0, original_height)
     return boxes
 
 
@@ -92,6 +88,10 @@ class YOLO26Inference(BaseInference):
         for image in originals:
             if self.task == "classify":
                 tensor = self.transform(image)
+            elif self._fused:
+                # Keep RGB channels contiguous through letterboxing.
+                rgb = letterbox(np.asarray(image), self.image_size, rectangular)
+                tensor = torch.from_numpy(rgb.transpose(2, 0, 1))
             else:
                 # Official preprocessing starts with BGR and flips before transfer.
                 bgr = np.asarray(image)[:, :, ::-1]
@@ -108,8 +108,15 @@ class YOLO26Inference(BaseInference):
 
     def map_back(self, output):
         confidence = self.recipe.get("conf")
+        decoded = output["official_predictions"]
+        if self._fused:
+            # Transfer once, avoiding one device synchronization per image.
+            decoded = decoded.clone()
+            for rows, image in zip(decoded, output["origin_image"], strict=True):
+                scale_boxes(rows[:, :4], output["img"].shape[2:], image.size)
+            decoded = decoded.cpu()
         predictions = filter_detections(
-            output["official_predictions"],
+            decoded,
             0.25 if confidence is None else confidence,
             self.recipe["max_det"],
         )
@@ -118,9 +125,8 @@ class YOLO26Inference(BaseInference):
             predictions, output["origin_image"], output["filenames"]
         ):
             width, height = image.size
-            prediction[:, :4] = scale_boxes(
-                prediction[:, :4], output["img"].shape[2:], image.size
-            )
+            if not self._fused:
+                scale_boxes(prediction[:, :4], output["img"].shape[2:], image.size)
             results.append(
                 {
                     "image": np.asarray(image),

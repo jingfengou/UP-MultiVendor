@@ -4,11 +4,12 @@ import re
 
 from torch import nn
 
+from up.runtime import get_runtime
 from up.utils.general.registry_factory import OPTIMIZER_REGISTRY
 from up.utils.model.optimizer_helper import BaseOptimizer
 
 from ..models.model import official_model
-from .musgd import MuSGD
+from .musgd import MuSGD, orthogonalize
 
 
 @OPTIMIZER_REGISTRY.register("official_yolo26")
@@ -104,6 +105,7 @@ class YOLO26Optimizer(BaseOptimizer):
             param_names=first["param_names"],
             cls_w=options.cls_w,
             detection=True,
+            muon_transform=get_runtime().build_muon_transform(orthogonalize),
         )
         for group in remaining:
             optimizer.add_param_group(group)

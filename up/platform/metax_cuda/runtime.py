@@ -7,10 +7,23 @@ class Backend(RuntimeBackend):
     """MACA PyTorch 提供 CUDA 兼容的设备接口。"""
 
     @property
+    def is_c500(self):
+        return "C500" in self.module.get_device_name(self.device)
+
+    @property
     def use_fused_inference(self):
-        return self.purpose == "inference" and "C500" in self.module.get_device_name(
-            self.device
-        )
+        return self.purpose == "inference" and self.is_c500
+
+    @property
+    def use_sparse_yolo_targets(self):
+        return self.is_c500
+
+    def build_muon_transform(self, orthogonalize):
+        if self.is_c500:
+            from .muon import MuonGraph
+
+            return MuonGraph(orthogonalize)
+        return None
 
     def optimize_fused_inference(self, module):
         from .resnet import optimize_resnet
