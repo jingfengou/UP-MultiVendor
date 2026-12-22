@@ -22,8 +22,19 @@ def continuous_nms(boxes, scores, threshold):
     return torch.stack(keep) if keep else order
 
 
+def presorted_nms_inputs(dets, *, offset):
+    """Convert UP's sorted boxes to continuous xyxy and preserve ties by rank."""
+    if dets.ndim != 2 or dets.shape[1] != 5 or offset not in (0, 1):
+        raise ValueError("naive_nms expects [N,5], offset=0 or 1")
+    boxes = dets[:, :4].to(dtype=torch.float32, copy=True).contiguous()
+    if offset:
+        boxes[:, 2:] += offset
+    ranks = torch.arange(len(dets), 0, -1, device=dets.device, dtype=torch.float32)
+    return boxes, ranks
+
+
 def naive_nms(dets, thresh, *, offset):
-    """910B/MLU590 的共享 offset-NMS；C500 已绑定独立原生二进制。
+    """UP 的 offset-NMS 参考实现。
 
     dets[N,5] 为已排好序的框/分数，offset 为0或1；返回同设备 int64 索引[K]。
     保留原 FP32 转换、输入顺序和严格 > 阈值，无反向要求。

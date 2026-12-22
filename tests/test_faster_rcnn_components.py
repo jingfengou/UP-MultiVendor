@@ -10,6 +10,8 @@ import torch
 from up import extensions
 from up.extensions.python.roi_align import RoIAlignFunction
 from up.models.model_helper import ModelHelper
+from up.platform import torch_native
+from up.platform.cambricon_mlu.nms import naive_nms as mlu_naive_nms
 from up.tasks.det.models.utils import matcher as matcher_module
 from up.tasks.det.models.utils.bbox_helper import vanilla_bbox_iou_overlaps
 from up.tasks.det.plugins.faster_rcnn.postprocess import BboxPost, BboxPredictor
@@ -132,6 +134,18 @@ class TestFasterRcnnTargets(unittest.TestCase):
 
 
 class TestFasterRcnnPrediction(unittest.TestCase):
+    def test_presorted_nms_preserves_order_offset_and_empty_inputs(self):
+        # Inclusive IoU is 1/2, continuous IoU is 1/3. Scores must not reorder ties.
+        dets = torch.tensor([[0, 0, 2, 2, 0.8], [1, 0, 3, 2, 0.8], [8, 4, 9, 7, 0.1]])
+        original = dets.clone()
+        for offset in (0, 1):
+            for threshold in (0.4, 0.5):
+                for batch in (dets, dets[:1], dets[:0]):
+                    expected = torch_native.naive_nms(batch, threshold, offset=offset)
+                    actual = mlu_naive_nms(batch, threshold, offset=offset)
+                    torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(dets, original)
+
     def test_class_scores_are_sorted_before_native_nms(self):
         predictor = BboxPredictor(
             bbox_normalize={"means": [0] * 4, "stds": [1] * 4},

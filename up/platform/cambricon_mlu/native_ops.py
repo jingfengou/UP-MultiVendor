@@ -7,14 +7,14 @@ from up.platform import torch_native
 from up.platform.native import NativeOps as NativeOpsContract
 
 from . import focal_ops, geometry_ops, region_ops
-from .nms import nms
+from .nms import naive_nms, nms
 
 
 class NativeOps(NativeOpsContract):
     """Use registered MLU operators where compatible with UP semantics."""
 
     nms = staticmethod(nms)
-    naive_nms = staticmethod(torch_native.naive_nms)
+    naive_nms = staticmethod(naive_nms)
     overlap = staticmethod(torch_native.overlap)
     sigmoid_focal = staticmethod(torch_native.sigmoid_focal)
 

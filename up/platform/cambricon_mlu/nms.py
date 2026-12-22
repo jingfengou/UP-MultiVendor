@@ -4,7 +4,18 @@ import os
 
 import torch
 
-from up.platform.torch_native import continuous_nms
+from up.platform.torch_native import continuous_nms, presorted_nms_inputs
+
+
+@torch.no_grad()
+def naive_nms(dets, thresh, *, offset):
+    """Run UP proposal and class NMS in one MLU call per sorted group."""
+    from torchvision.ops import nms as torchvision_nms
+
+    boxes, ranks = presorted_nms_inputs(dets, offset=offset)
+    if not len(boxes):
+        return dets.new_empty((0,), dtype=torch.long)
+    return torchvision_nms(boxes, ranks, float(thresh)).long()
 
 
 @torch.no_grad()
