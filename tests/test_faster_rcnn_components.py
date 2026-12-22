@@ -245,7 +245,18 @@ assert not any('pap.search' in k for k in sys.modules)
 
 class TestFasterRcnnIntegration(unittest.TestCase):
     def test_base_train_backward_and_eval_prediction(self):
+        self._check_model(False)
+
+    def test_pap_train_backward_and_eval_prediction(self):
+        self._check_model(True)
+
+    def _check_model(self, pap):
         config = _baseline()
+        if pap:
+            from up.tasks.det.plugins.pap.search.codec import THETA_DIMS
+            from up.tasks.det.plugins.pap.search.engine import enable_pap
+
+            config = enable_pap(config, [0.5] * THETA_DIMS)
         aligned = config["runtime"]["aligned"]
         modules = {module["name"]: module for module in config["net"]}
         rpn_cfg = modules["rpn_post_process"]["kwargs"]["cfg"]
@@ -277,12 +288,16 @@ class TestFasterRcnnIntegration(unittest.TestCase):
                 for key, value in output.items()
                 if torch.is_tensor(value) and value.ndim == 0 and key.endswith("loss")
             }
-            expected = {
-                "RPN.cls_loss",
-                "RPN.loc_loss",
-                "BboxNet.cls_loss",
-                "BboxNet.loc_loss",
-            }
+            expected = (
+                {"RPN.pap_loss", "BboxNet.pap_loss"}
+                if pap
+                else {
+                    "RPN.cls_loss",
+                    "RPN.loc_loss",
+                    "BboxNet.cls_loss",
+                    "BboxNet.loc_loss",
+                }
+            )
             self.assertEqual(set(losses), expected)
             total_loss = sum(losses.values())
             self.assertTrue(torch.isfinite(total_loss))
