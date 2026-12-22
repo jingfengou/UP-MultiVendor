@@ -273,6 +273,8 @@ class TrainEvalLogger(Hook):
 
         if cur_iter % self.freq != 0:
             return
+        # Read the rate used by this update without recomputing a milestone.
+        lr = runner.optimizer.param_groups[0]["lr"]
         logger.info(
             " ".join(
                 [
@@ -290,7 +292,7 @@ class TrainEvalLogger(Hook):
                 epoch=runner.cur_epoch(),
                 local_iter=runner.local_iter,
                 epoch_len=min(train_size, (total_iter - 1) % train_size + 1),
-                lr=runner.lr_scheduler.get_lr()[0],
+                lr=lr,
                 eta=eta_string,
                 timer=self.train_timers,
                 memory=get_runtime().module.max_memory_allocated() / 1024.0 / 1024.0,
@@ -299,7 +301,7 @@ class TrainEvalLogger(Hook):
         output, loss_str = self.get_loss(self.output)
         del self.output
         if env.is_master():
-            output["lr"] = runner.lr_scheduler.get_lr()[0]
+            output["lr"] = lr
             for k, v in output.items():
                 self.summary_writer.add_scalar("train/" + k, v, cur_iter)
         logger.info(loss_str + "\n\n")
@@ -313,7 +315,7 @@ class TrainEvalLogger(Hook):
             data_time=self.t_after_data - self.t_before_data,
             batch_time=time.time() - self.t_before_data,
         )
-        cur_iter += 1
+        # BaseRunner.get_batch("test") already advanced the evaluation counter.
         if cur_iter % self.freq != 0:
             return
         runner = self.runner_ref()

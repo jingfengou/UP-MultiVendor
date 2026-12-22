@@ -967,15 +967,15 @@ class BaseRunner(object):
 
     @property
     def progress(self):
-        progress = self.cur_iter / self.get_total_iter() * 100
+        # The after_update hook runs before the step counter advances.
+        completed = self.cur_iter + int(self._batch_in_progress)
+        progress = completed / self.get_total_iter() * 100
         progress = min(max(0, progress), 100)
         if self._progress is not None:
             self._progress.set(progress)
         if self._eta is not None:
-            t_avg = (time.time() - self._tik) / max(
-                1.0, self.cur_iter - self.start_iter
-            )
-            eta = (self.get_total_iter() - self.cur_iter) * t_avg
+            t_avg = (time.time() - self._tik) / max(1.0, completed - self.start_iter)
+            eta = (self.get_total_iter() - completed) * t_avg
             self._eta.set(eta)
             if self.cur_iter == self.start_iter:
                 self._tik = time.time()
