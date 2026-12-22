@@ -46,6 +46,7 @@ class MuonGraph:
                 self.orthogonalize(matrix)
         current.wait_stream(stream)
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, stream=stream):
+        # The DataLoader pinning thread must remain free to allocate host memory.
+        with torch.cuda.graph(graph, stream=stream, capture_error_mode="thread_local"):
             outputs = [self.orthogonalize(m) for m in inputs]
         self.inputs, self.outputs, self.graph = inputs, outputs, graph
