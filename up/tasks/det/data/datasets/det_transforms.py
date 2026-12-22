@@ -489,6 +489,143 @@ class ImageExpand(Augmentation):
         return output
 
 
+@AUGMENTATION_REGISTRY.register("photometric_distortion")
+class PhotoMetricDistortion(Augmentation):
+    def __init__(
+        self,
+        brightness_delta=32,
+        contrast_range=(0.5, 1.5),
+        saturation_range=(0.5, 1.5),
+        hue_delta=18,
+    ):
+        self.brightness_delta = float(brightness_delta)
+        self.contrast_range = tuple(contrast_range)
+        self.saturation_range = tuple(saturation_range)
+        self.hue_delta = float(hue_delta)
+
+    def augment(self, data):
+        if not isinstance(data.image, np.ndarray) or data.image.ndim != 3:
+            raise TypeError("photometric_distortion expects an HWC NumPy image")
+        image = data.image.astype(np.float32, copy=True)
+        if random.randint(0, 1):
+            image += random.uniform(-self.brightness_delta, self.brightness_delta)
+
+        contrast_first = random.randint(0, 1) == 1
+        if contrast_first and random.randint(0, 1):
+            image *= random.uniform(*self.contrast_range)
+
+        image = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
+        if random.randint(0, 1):
+            image[..., 1] *= random.uniform(*self.saturation_range)
+        if random.randint(0, 1):
+            image[..., 0] += random.uniform(-self.hue_delta, self.hue_delta)
+            image[..., 0] %= 360
+        image = cv2.cvtColor(image, cv2.COLOR_HSV2RGB)
+
+        if not contrast_first and random.randint(0, 1):
+            image *= random.uniform(*self.contrast_range)
+        if random.randint(0, 1):
+            image = image[..., np.random.permutation(3)]
+
+        output = copy.copy(data)
+        output.image = image
+        return output
+
+
+@AUGMENTATION_REGISTRY.register("min_iou_random_crop")
+class MinIoURandomCrop(Augmentation):
+    def __init__(self, min_ious=(0.1, 0.3, 0.5, 0.7, 0.9), min_crop_size=0.3):
+        self.sample_modes = (1.0, *min_ious, 0.0)
+        self.min_crop_size = float(min_crop_size)
+
+    @staticmethod
+    def _overlaps(boxes, patch):
+        if boxes.numel() == 0:
+            return boxes.new_empty((0,))
+        left_top = torch.maximum(boxes[:, :2], patch[:2])
+        right_bottom = torch.minimum(boxes[:, 2:4], patch[2:])
+        intersection = (right_bottom - left_top).clamp_min(0).prod(-1)
+        box_area = (boxes[:, 2:4] - boxes[:, :2]).clamp_min(0).prod(-1)
+        patch_area = (patch[2:] - patch[:2]).clamp_min(0).prod()
+        return intersection / (box_area + patch_area - intersection).clamp_min(1e-7)
+
+    @staticmethod
+    def _crop_boxes(boxes, patch):
+        if boxes is None or boxes.numel() == 0:
+            return boxes
+        centers = (boxes[:, :2] + boxes[:, 2:4]) / 2
+        keep = (
+            (centers[:, 0] > patch[0])
+            & (centers[:, 1] > patch[1])
+            & (centers[:, 0] < patch[2])
+            & (centers[:, 1] < patch[3])
+        )
+        cropped = boxes[keep].clone()
+        cropped[:, :2] = torch.maximum(cropped[:, :2], patch[:2])
+        cropped[:, 2:4] = torch.minimum(cropped[:, 2:4], patch[2:])
+        cropped[:, :4] -= patch[:2].repeat(2)
+        return cropped
+
+    def augment(self, data):
+        if not isinstance(data.image, np.ndarray) or data.image.ndim != 3:
+            raise TypeError("min_iou_random_crop expects an HWC NumPy image")
+        height, width = data.image.shape[:2]
+        boxes = data.gt_bboxes
+        ignores = data.gt_ignores
+        all_boxes = [value[:, :4] for value in (boxes, ignores) if value is not None]
+        all_boxes = (
+            torch.cat(all_boxes, dim=0)
+            if all_boxes
+            else torch.empty((0, 4), dtype=torch.float32)
+        )
+
+        while True:
+            mode = random.choice(self.sample_modes)
+            if mode == 1.0:
+                return data
+            for _ in range(50):
+                crop_width = random.uniform(self.min_crop_size * width, width)
+                crop_height = random.uniform(self.min_crop_size * height, height)
+                if not 0.5 <= crop_height / crop_width <= 2.0:
+                    continue
+                left = random.uniform(0, width - crop_width)
+                top = random.uniform(0, height - crop_height)
+                patch = torch.tensor(
+                    [
+                        int(left),
+                        int(top),
+                        int(left + crop_width),
+                        int(top + crop_height),
+                    ],
+                    dtype=all_boxes.dtype,
+                    device=all_boxes.device,
+                )
+                if patch[2] == patch[0] or patch[3] == patch[1]:
+                    continue
+                overlaps = self._overlaps(all_boxes, patch)
+                if overlaps.numel() and overlaps.min() < mode:
+                    continue
+                cropped_boxes = self._crop_boxes(boxes, patch)
+                cropped_ignores = self._crop_boxes(ignores, patch)
+                if (
+                    all_boxes.numel()
+                    and (cropped_boxes is None or cropped_boxes.numel() == 0)
+                    and (cropped_ignores is None or cropped_ignores.numel() == 0)
+                ):
+                    continue
+
+                output = copy.copy(data)
+                output.image = data.image[
+                    int(patch[1]) : int(patch[3]),
+                    int(patch[0]) : int(patch[2]),
+                ]
+                if boxes is not None:
+                    output.gt_bboxes = cropped_boxes
+                if ignores is not None:
+                    output.gt_ignores = cropped_ignores
+                return output
+
+
 @AUGMENTATION_REGISTRY.register("fix_output_resize")
 class FixOutputResize(Resize):
     """fixed output resize"""
