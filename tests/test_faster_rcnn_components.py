@@ -135,6 +135,24 @@ class TestFasterRcnnTargets(unittest.TestCase):
 
 
 class TestFasterRcnnPrediction(unittest.TestCase):
+    def test_ascend_overlap_matches_inclusive_box_reference(self):
+        ops = AscendOps("ascend_npu")
+        # Include extra columns, one-pixel boxes, fractional coordinates and disjoint pairs.
+        a = torch.tensor(
+            [[0, 0, 0, 0, 1], [1.5, 1, 4, 6, 0], [10, 8, 13, 9, 2]],
+            dtype=torch.float32,
+            requires_grad=True,
+        )
+        b = torch.tensor([[0.0, 0, 3, 3], [2, 1, 6, 1]])
+        for mode in ("IoU", "IoF", "IoS"):
+            for x, y in ((a, b), (a[:0], b), (a, b[:0]), (b, a)):
+                actual = ops.overlap(x, y, mode)
+                expected = torch_native.overlap(x, y, mode)
+                torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+                self.assertFalse(actual.requires_grad)
+        with self.assertRaises(ValueError):
+            ops.overlap(a, b, "unknown")
+
     def test_ascend_empty_regions_keep_gradient_and_index_contract(self):
         ops = AscendOps("ascend_npu")
         features = torch.randn(2, 4, 8, 8, requires_grad=True)

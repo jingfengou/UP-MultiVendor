@@ -4,6 +4,7 @@ from up.platform import torch_native
 from up.platform.native import NativeOps as NativeOpsContract
 
 from .nms import naive_nms, nms
+from .overlap import overlap
 
 
 class NativeOps(NativeOpsContract):
@@ -11,7 +12,7 @@ class NativeOps(NativeOpsContract):
 
     nms = staticmethod(nms)
     naive_nms = staticmethod(naive_nms)
-    overlap = staticmethod(torch_native.overlap)
+    overlap = staticmethod(overlap)
     sigmoid_focal = staticmethod(torch_native.sigmoid_focal)
 
     @staticmethod
