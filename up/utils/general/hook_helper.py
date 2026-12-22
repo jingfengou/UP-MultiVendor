@@ -184,6 +184,7 @@ class TrainEvalLogger(Hook):
             self.summary_writer = get_summary_writer_class(summary_writer)(
                 os.path.join(runner.work_dir, logdir)
             )
+            runner.register_cleanup(self.summary_writer.close)
         self.train_timers = MetricLogger(delimiter=" ")
         self.eval_timers = MetricLogger(delimiter=" ")
         self.t_before_allreduce = 0
@@ -300,6 +301,9 @@ class TrainEvalLogger(Hook):
         del self.output
         if env.is_master():
             output["lr"] = runner.lr_scheduler.get_lr()[0]
+            if runner.fp16 and runner.execution:
+                output["amp_scale"] = runner.scaler.get_scale()
+                output["optimizer_updates"] = runner.optimizer_updates
             for k, v in output.items():
                 self.summary_writer.add_scalar("train/" + k, v, cur_iter)
         logger.info(loss_str + "\n\n")
@@ -1004,6 +1008,7 @@ class MemoryAnalysis(Hook):
             self.summary_writer = get_summary_writer_class(summary_writer)(
                 os.path.join(runner.work_dir, logdir)
             )
+            runner.register_cleanup(self.summary_writer.close)
 
     def after_update(self, cur_iter):
         cur_iter += 1

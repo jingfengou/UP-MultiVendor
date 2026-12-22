@@ -14,32 +14,45 @@ from up.utils.env.dist_helper import barrier, env
 class RepeatSampler:
     def __init__(self, sampler):
         self.sampler = sampler
+        self.stopped = False
 
     def __iter__(self):
-        while True:
-            yield from self.sampler
+        while not self.stopped:
+            for batch in self.sampler:
+                yield batch
+                if self.stopped:
+                    return
 
 
 class InfiniteDataLoader(DataLoader):
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, defer_workers=False, **kwargs):
         super().__init__(*args, **kwargs)
         object.__setattr__(self, "batch_sampler", RepeatSampler(self.batch_sampler))
-        self.iterator = super().__iter__()
+        self.iterator = None if defer_workers else super().__iter__()
 
     def __len__(self):
         return len(self.batch_sampler.sampler)
 
     def __iter__(self):
+        if self.iterator is None:
+            self.reset()
         for _ in range(len(self)):
             yield next(self.iterator)
 
     def reset(self):
+        self.close()
+        self.batch_sampler.stopped = False
         self.iterator = self._get_iterator()
 
-    def __del__(self):
-        iterator = getattr(self, "iterator", None)
-        if hasattr(iterator, "_shutdown_workers"):
-            iterator._shutdown_workers()
+    def close(self):
+        iterator, self.iterator = self.iterator, None
+        if iterator is None or not self.num_workers:
+            return
+        # Stop submitting indices, then let PyTorch finish the outstanding
+        # transfers before it shuts down the pinning thread and joins workers.
+        self.batch_sampler.stopped = True
+        for _ in iterator:
+            pass
 
 
 class ContiguousDistributedSampler(Sampler):

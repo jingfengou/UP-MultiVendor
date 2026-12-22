@@ -3,6 +3,7 @@ from __future__ import division
 # Standard Library
 import argparse
 import sys
+from contextlib import ExitStack
 
 # Import from third library
 import torch.multiprocessing as mp
@@ -128,11 +129,12 @@ def main(args):
     kwargs = runner_cfg.setdefault("kwargs", {})
     send_info(cfg, phase)
     kwargs["training"] = not args.evaluate
-    try:
+    with ExitStack() as cleanup:
+        cleanup.callback(finalize)
         runner = RUNNER_REGISTRY.get(runner_type)(cfg, **kwargs)
+        if hasattr(runner, "close"):
+            cleanup.callback(runner.close)
         {"train": runner.train, "eval": runner.evaluate}[phase]()
-    finally:
-        finalize()
 
 
 def _main(args):

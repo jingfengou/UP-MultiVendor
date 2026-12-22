@@ -4,6 +4,7 @@ import os
 import subprocess
 import time
 from collections import defaultdict
+from contextlib import ExitStack
 
 import torch.optim
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -83,10 +84,21 @@ class BaseRunner(object):
         node_info, node_list = get_memory_info(get_total=True)
         if env.rank in node_list:
             print("node memory info before build", node_info)
-        self.build()
+        self._cleanup = ExitStack()
+        try:
+            self.build()
+        except BaseException:
+            self.close()
+            raise
         node_info, node_list = get_memory_info(get_total=True)
         if env.rank in node_list:
             print("node memory info after build", node_info)
+
+    def register_cleanup(self, callback):
+        self._cleanup.callback(callback)
+
+    def close(self):
+        self._cleanup.close()
 
     def prepare_fp16(self):
         enabled = self.config["runtime"].get("fp16", False)
@@ -254,6 +266,8 @@ class BaseRunner(object):
                 )
                 source = data_source.split(":")[-1]
                 loader = data_builder.build_dataloader()
+                if hasattr(loader, "close"):
+                    self.register_cleanup(loader.close)
                 if self.execution.get("model_first", False) and hasattr(
                     loader.dataset, "bind_model"
                 ):

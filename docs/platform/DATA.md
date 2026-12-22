@@ -53,6 +53,8 @@ $DATA_ROOT/
 
 **YOLO26s**：参照 [Ultralytics COCO 配置](https://github.com/ultralytics/ultralytics/blob/v8.4.0/ultralytics/cfg/datasets/coco.yaml) 准备 `images/`、`labels/` 和清单。`val2017.txt` 每行写相对 `coco/` 的图片路径，如 `./images/val2017/000000000139.jpg`。DETR 可用软链接复用 `images/` 下两个同名图像目录。COCO 的 JSON 不能直接代替 YOLO 标签。源码和初始权重还要通过训练配置里的摘要校验。
 
+共享 YOLO26s 标签缓存时，各容器内解析出的图片和标签绝对路径应与生成 `labels/*.cache` 时一致。例如，缓存使用 `/data/coco` 时，可用 `-v /mnt/afs/coco:/data/coco:ro -e COCO_ROOT=/data/coco`，并挂载软链接的目标目录。日志中的 `verified ... labels` 表示缓存通过了版本、图片顺序以及基于文件大小总和与路径的哈希校验。未命中时会走 Ultralytics 原有的检查流程，只读目录无法保存重建的缓存。
+
 `--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。标准 COCO 解压后没有 `val2017.txt`，此时 DETR 直接读取 `val2017/`，不必向已有数据盘写入文件。用 `--img_path` 指定图片或目录时可跳过数据集准备。YOLO26s 推理还需要 `pretrained/yolo26-detect/` 下的源码。
 
 <details>

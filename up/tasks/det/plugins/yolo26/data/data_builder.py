@@ -1,7 +1,9 @@
 """Official YOLO26 data and metric components driven by UP's own loops."""
 
 import json
+import multiprocessing
 import os
+from contextlib import nullcontext
 from copy import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -151,6 +153,9 @@ class YOLO26Loader:
     def reset(self):
         self.loader.reset()
 
+    def close(self):
+        self.loader.close()
+
 
 @DATA_BUILDER_REGISTY.register("official_yolo26")
 class YOLO26DataBuilder:
@@ -166,8 +171,9 @@ class YOLO26DataBuilder:
         if args.task == "detect":
             load_source(config["source"], config["package_sha256"])
             from ultralytics.cfg import get_cfg
-            from ultralytics.data import build_yolo_dataset
             from ultralytics.data.utils import check_det_dataset
+
+            from .detection import detection_dataset
 
             args = get_cfg(overrides=config["recipe"])
             data = check_det_dataset(config["data"], autodownload=False)
@@ -175,15 +181,7 @@ class YOLO26DataBuilder:
             data = classification_data(config["data"])
         with master_first():
             if args.task == "detect":
-                dataset = build_yolo_dataset(
-                    args,
-                    data[mode],
-                    batch,
-                    data,
-                    mode=mode,
-                    rect=not training,
-                    stride=32,
-                )
+                dataset = detection_dataset(args, data, mode, batch)
             else:
                 dataset = ClassificationDataset(data[mode], args=args, augment=training)
         # ClassificationTrainer omits shuffle= even for train-time validation,
@@ -207,21 +205,31 @@ class YOLO26DataBuilder:
         generator.manual_seed(
             6148914691236517205 + (env.rank if env.distributed else -1)
         )
-        loader = InfiniteDataLoader(
-            dataset,
-            batch_size=batch,
-            shuffle=shuffle and sampler is None,
-            sampler=sampler,
-            num_workers=workers,
-            prefetch_factor=4 if workers else None,
-            pin_memory=runtime.dataloader_pin_memory,
-            collate_fn=getattr(dataset, "collate_fn", None),
-            worker_init_fn=seed_worker,
-            generator=generator,
-            drop_last=getattr(args, "compile", False)
-            and training
-            and len(dataset) % batch != 0,
+        stage = (
+            training
+            and args.task == "detect"
+            and not args.cache
+            and workers > 1
+            and os.name == "posix"
+            and multiprocessing.get_start_method() == "spawn"
         )
+        with dataset.stage_workers() if stage else nullcontext():
+            loader = InfiniteDataLoader(
+                dataset,
+                batch_size=batch,
+                shuffle=shuffle and sampler is None,
+                sampler=sampler,
+                num_workers=workers,
+                prefetch_factor=4 if workers else None,
+                pin_memory=runtime.dataloader_pin_memory,
+                collate_fn=getattr(dataset, "collate_fn", None),
+                worker_init_fn=seed_worker,
+                generator=generator,
+                defer_workers=not training and args.task == "detect",
+                drop_last=getattr(args, "compile", False)
+                and training
+                and len(dataset) % batch != 0,
+            )
         wrapper = YOLO26Dataset(
             dataset, args.task, args, data, loader, training=training
         )
