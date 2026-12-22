@@ -1,7 +1,6 @@
 """Official COCO dataset/sampler under UP data and evaluation interfaces."""
 
 from argparse import Namespace
-from itertools import islice
 
 import torch
 from torch.utils.data import (
@@ -31,13 +30,6 @@ class DetrDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, index):
         return self.official[index]
-
-    def __getstate__(self):
-        # Spawned data workers must not inherit the rank's CUDA loss or evaluator.
-        state = self.__dict__.copy()
-        state.pop("criterion", None)
-        state.pop("evaluator", None)
-        return state
 
     def begin_evaluation(self, model, device, amp, output_dir):
         (detector,) = (
@@ -79,24 +71,20 @@ class DetrDataset(torch.utils.data.Dataset):
 class DetrLoader:
     """UP loader protocol with official sampler, collation and finite epochs."""
 
-    def __init__(self, loader, accumulate=1):
-        if type(accumulate) is not int or not 1 <= accumulate <= len(loader):
-            raise ValueError("Invalid DETR gradient accumulation window")
-        self.accumulate = accumulate
+    def __init__(self, loader):
         self.loader = loader
         self.dataset, self.batch_sampler = loader.dataset, loader.batch_sampler
         self.batch_size = loader.batch_size
 
     def __iter__(self):
-        for samples, targets in islice(self.loader, self.get_epoch_size()):
+        for samples, targets in self.loader:
             yield {"samples": samples, "targets": targets}
 
     def get_epoch_size(self):
-        # Drop incomplete updates so evaluation and resume stay at step boundaries.
-        return len(self.loader) // self.accumulate * self.accumulate
+        return len(self.loader)
 
     def set_start_iter(self, iteration):
-        if iteration % self.get_epoch_size():
+        if iteration % len(self.loader):
             raise ValueError("Official DETR resume requires an epoch boundary")
 
     def set_epoch(self, epoch):
@@ -131,6 +119,4 @@ class DetrDataBuilder:
             collate_fn=collate_fn,
             num_workers=config["num_workers"],
         )
-        return DetrLoader(
-            loader, config["train"].get("accumulate", 1) if training else 1
-        )
+        return DetrLoader(loader)

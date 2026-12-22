@@ -30,14 +30,6 @@ class NativeOps:
             if not name.startswith("_") and name != "capabilities"
         }
 
-    def ms_deform_attn(self, value, shapes, starts, locations, weights):
-        """Optional fused attention. None requests the portable grid sampler."""
-        return None
-
-    def pap_linear(self, x, curve):
-        """Optional interpolation of a normalized PAP curve; None uses the task default."""
-        return None
-
     def roi_align(
         self,
         features,

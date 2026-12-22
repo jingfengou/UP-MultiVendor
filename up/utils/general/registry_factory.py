@@ -30,7 +30,6 @@ MATCHER_REGISTRY = Registry()
 # sampler
 ROI_SAMPLER_REGISTRY = Registry()
 SAMPLER_REGISTRY = Registry()
-SEARCH_POLICY_REGISTRY = Registry()
 
 # merger
 ROI_MERGER_REGISTRY = Registry()

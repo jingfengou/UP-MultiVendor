@@ -17,12 +17,6 @@ def load_binary():
 
 class NativeOps(Contract):
     @staticmethod
-    def ms_deform_attn(value, shapes, starts, locations, weights):
-        from .ms_deform_attn import fused_attention
-
-        return fused_attention(value, shapes, starts, locations, weights)
-
-    @staticmethod
     def nms(boxes, scores, threshold):
         from torchvision.ops import nms
 

@@ -14,7 +14,6 @@ from torch.autograd import Function
 from up.platform.native import NativeOps as Contract
 
 from .nms import nms as continuous_nms
-from .pap import pap_linear
 
 
 def load_binary():
@@ -33,7 +32,6 @@ class NativeOps(Contract):
     """Explicit MetaX bindings; legacy wrapper names do not select the binary."""
 
     nms = staticmethod(continuous_nms)
-    pap_linear = staticmethod(pap_linear)
 
     def roi_align(
         self,
