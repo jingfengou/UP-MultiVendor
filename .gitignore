@@ -42,6 +42,7 @@ dist/
 # Private development and experiment materials
 /tests/*
 !/tests/test_faster_rcnn_components.py
+!/tests/test_parameterized_ap.py
 /docs/platform/CODE_CHECKLIST.md
 /docs/platform/IMPLEMENTATION.md
 /docs/platform/VALIDATION.md
