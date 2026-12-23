@@ -80,6 +80,48 @@ Tensor residual_relu(const Tensor& path, const Tensor& shortcut) {
     return out;
 }
 
+// For stride two, the even pixels only use the centre tap in each dimension.
+// Run the native FP32 dX kernel on each non-empty parity class, then interleave.
+Tensor stride2_dx(const Tensor& x, const Tensor& weight, const Tensor& dy) {
+    constexpr auto nhwc = at::MemoryFormat::ChannelsLast;
+    const c10::cuda::CUDAGuard guard(x.device());
+    const auto dims = layout(x);
+    const auto n = x.size(0), c = x.size(1), h = x.size(2)/2, w = x.size(3)/2;
+    TORCH_CHECK(dims.channels_last && c % 4 == 0 && x.size(2) == 2*h && x.size(3) == 2*w &&
+                weight.dim() == 4 && weight.device() == x.device() &&
+                weight.scalar_type() == at::kFloat && weight.size(1) == c &&
+                weight.size(2) == weight.size(3) && (weight.size(2) == 1 || weight.size(2) == 3) &&
+                dy.device() == x.device() && dy.scalar_type() == at::kFloat &&
+                dy.sizes() == at::IntArrayRef({n, weight.size(0), h, w}),
+                "Unexpected FP32 stride-two gradient layout");
+    const bool projection = weight.size(2) == 1;
+    const auto grad = dy.contiguous(nhwc);
+    auto part = [&](int a, int b) {
+        auto kernel = projection ? weight : weight.slice(2, 1-a, 3, 2)
+                                               .slice(3, 1-b, 3, 2).contiguous(nhwc);
+        // Only the input shape is needed for dX. Reuse storage, without copying x.
+        const auto rows = h+a, cols = w+b;
+        auto shape = x.as_strided({n, c, rows, cols}, {rows*cols*c, 1, cols*c, c});
+        auto gradients = at::convolution_backward(grad, shape, kernel, std::nullopt,
+            {1, 1}, {0, 0}, {1, 1}, false, {0, 0}, 1, {true, false, false});
+        return std::get<0>(gradients).contiguous(nhwc);
+    };
+    auto even = part(0, 0);
+    Tensor right, bottom, corner;
+    if (!projection) {
+        right = part(0, 1);
+        bottom = part(1, 0);
+        corner = part(1, 1);
+    }
+    auto out = at::empty_like(x);
+    up_metax::merge_stride2(even.data_ptr<float>(), projection ? nullptr : right.data_ptr<float>(),
+                            projection ? nullptr : bottom.data_ptr<float>(),
+                            projection ? nullptr : corner.data_ptr<float>(), out.data_ptr<float>(),
+                            n, c, h, w, at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
+
 Tensor matching_cost(const Tensor& prob, const Tensor& boxes, const Tensor& labels,
                      const Tensor& targets, const Tensor& l1, const std::vector<int64_t>& sizes,
                      float bbox, float category, float giou) {
@@ -605,4 +647,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("affine_relu", &affine_relu);
     m.def("affine_relu_backward", &affine_relu_backward);
     m.def("residual_relu", &residual_relu);
+    m.def("stride2_dx", &stride2_dx);
 }
