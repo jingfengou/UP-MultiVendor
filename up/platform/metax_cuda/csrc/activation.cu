@@ -56,6 +56,40 @@ __global__ void activation(Shape s, const float* __restrict__ x,
         *reinterpret_cast<V*>(dskip + idx) = grad_skip;
 }
 
+// The frozen DETR stem has 64 channels, kernel 3, stride 2 and padding 1.
+// ReLU makes zero a valid initial maximum. No indices are needed here.
+__global__ void pool3x3(const float* x, const float* scale, const float* bias,
+                        float* out, int h, int w) {
+    int c = 4 * threadIdx.x;
+    int ox = blockIdx.x * blockDim.y + threadIdx.y;
+    int oy = blockIdx.y;
+    int batch = blockIdx.z;
+    if (ox >= (w + 1) / 2) return;
+    using V = Pack<4>;
+    V a = *reinterpret_cast<const V*>(scale + c);
+    V b = *reinterpret_cast<const V*>(bias + c);
+    V best{};
+    #pragma unroll
+    for (int dy = -1; dy <= 1; ++dy) {
+        int y = 2 * oy + dy;
+        if (y < 0 || y >= h) continue;
+        #pragma unroll
+        for (int dx = -1; dx <= 1; ++dx) {
+            int col = 2 * ox + dx;
+            if (col < 0 || col >= w) continue;
+            int idx = ((batch * h + y) * w + col) * 64 + c;
+            V v = *reinterpret_cast<const V*>(x + idx);
+            #pragma unroll
+            for (int k = 0; k < 4; ++k) {
+                float z = v.v[k] * a.v[k] + b.v[k];
+                if (z > best.v[k] || isnan(z)) best.v[k] = z;
+            }
+        }
+    }
+    int dst = ((batch * ((h + 1) / 2) + oy) * ((w + 1) / 2) + ox) * 64 + c;
+    *reinterpret_cast<V*>(out + dst) = best;
+}
+
 template <Mode mode, bool backward>
 void launch(Shape s, const float* x, const float* scale, const float* bias,
             const float* skip, const float* ss, const float* sb, float* out, float* dskip,
@@ -88,6 +122,22 @@ void affine_relu(Shape s, const float* x, const float* scale, const float* bias,
         launch<Mode::Residual, false>(s, x, scale, bias, skip, ss, sb, out, nullptr, stream);
     else
         launch<Mode::Affine, false>(s, x, scale, bias, skip, ss, sb, out, nullptr, stream);
+}
+
+void affine_relu_backward(Shape s, const float* dy, const float* y, const float* scale,
+                          const float* ss, float* dx, float* dskip, cudaStream_t stream) {
+    if (ss)
+        launch<Mode::Projection, true>(s, dy, scale, nullptr, y, ss, nullptr, dx, dskip, stream);
+    else if (dskip)
+        launch<Mode::Residual, true>(s, dy, scale, nullptr, y, nullptr, nullptr, dx, dskip, stream);
+    else
+        launch<Mode::Affine, true>(s, dy, scale, nullptr, y, nullptr, nullptr, dx, nullptr, stream);
+}
+
+void stem_pool(const float* x, const float* scale, const float* bias, float* out,
+               int n, int h, int w, cudaStream_t stream) {
+    dim3 grid((w + 31) / 32, (h + 1) / 2, n);
+    pool3x3<<<grid, dim3(16, 16), 0, stream>>>(x, scale, bias, out, h, w);
 }
 
 void bias_silu(Shape s, const float* x, const float* bias, float* out, cudaStream_t stream) {

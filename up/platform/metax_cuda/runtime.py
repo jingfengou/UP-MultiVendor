@@ -41,8 +41,10 @@ class Backend(RuntimeBackend):
 
     def optimize_model(self, model):
         if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from .detr import optimize_detr
             from .yolo26 import optimize_yolo_model
 
+            optimize_detr(model)
             optimize_yolo_model(model, self.purpose == "training")
 
     def build_detr_batch(self, transform, *, training=False):

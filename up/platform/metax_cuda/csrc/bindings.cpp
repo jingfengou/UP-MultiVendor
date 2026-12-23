@@ -47,6 +47,24 @@ void check_like(const Tensor& x, const Tensor& y) {
                 "Mismatched activation device, shape, dtype or strides");
 }
 
+Tensor stem_pool(const Tensor& x, const Tensor& scale, const Tensor& bias) {
+    auto s = layout(x);
+    TORCH_CHECK(x.is_contiguous(at::MemoryFormat::ChannelsLast) && s.channels == 64 &&
+                x.size(2) <= 131070, "Expected a 64-channel NHWC stem");
+    const c10::cuda::CUDAGuard guard(x.device());
+    auto src = x.data_ptr<float>();
+    auto a = channel(x, scale);
+    auto b = channel(x, bias);
+    TORCH_CHECK(((reinterpret_cast<uintptr_t>(src) | reinterpret_cast<uintptr_t>(a) |
+                 reinterpret_cast<uintptr_t>(b)) % 16) == 0, "Unaligned stem input");
+    auto out = at::empty({x.size(0), 64, (x.size(2) + 1) / 2, (x.size(3) + 1) / 2},
+                         x.options().memory_format(at::MemoryFormat::ChannelsLast));
+    up_metax::stem_pool(src, a, b, out.data_ptr<float>(), x.size(0), x.size(2), x.size(3),
+                        at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
+
 Tensor normalize_u8(const Tensor& x) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kByte && x.is_non_overlapping_and_dense() &&
                 x.numel() > 0 && x.numel() <= std::numeric_limits<int>::max() &&
@@ -164,6 +182,23 @@ Tensor affine_relu(const Tensor& x, const Tensor& scale, const Tensor& bias,
                           out.data_ptr<float>(), at::cuda::getCurrentCUDAStream());
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return out;
+}
+
+std::tuple<Tensor, Optional> affine_relu_backward(const Tensor& dy, const Tensor& y,
+        const Tensor& scale, bool residual, const Optional& skip_scale) {
+    auto dims = layout(y);
+    const c10::cuda::CUDAGuard guard(y.device());
+    check_like(y, dy);
+    TORCH_CHECK(!skip_scale || residual, "Expected residual for projection");
+    Tensor dx = at::empty_like(y);
+    Optional ds;
+    if (residual) ds = at::empty_like(y);
+    up_metax::affine_relu_backward(dims, dy.data_ptr<float>(), y.data_ptr<float>(),
+            channel(y, scale), skip_scale ? channel(y, *skip_scale) : nullptr,
+            dx.data_ptr<float>(), ds ? ds->data_ptr<float>() : nullptr,
+            at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return std::make_tuple(dx, ds);
 }
 
 up_metax::Assignment dimensions(int64_t batch, int64_t targets, int64_t anchors, int k) {
@@ -481,6 +516,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("detr_batch", &detr_batch);
     m.def("restore_boxes", &restore_boxes);
     m.def("upsample_cat", &upsample_cat);
+    m.def("stem_pool", &stem_pool);
     m.def("bias_silu", &bias_silu);
     m.def("affine_relu", &affine_relu);
+    m.def("affine_relu_backward", &affine_relu_backward);
 }

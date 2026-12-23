@@ -7,7 +7,11 @@ import warnings
 import numpy as np
 import torch
 from PIL import Image
+from torch import nn
+from torchvision.models.resnet import Bottleneck
 
+from up.tasks.det.plugins.detr.models.detr import OfficialDetr
+from up.tasks.det.plugins.detr.official.backbone import FrozenBatchNorm2d
 from up.tasks.det.plugins.detr.official.data import transforms as T
 from up.tasks.det.plugins.detr.official.misc import NestedTensor
 
@@ -95,3 +99,140 @@ def build_detr_batch(transform, device, *, training=False):
     ):
         return _DetrBatch(T.Compose(ops), normalize, device)
     return None
+
+
+class _AffineRelu(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, scale, bias, skip, skip_scale, skip_bias):
+        y = _fusion.affine_relu(x, scale, bias, skip, skip_scale, skip_bias)
+        ctx.residual = skip is not None
+        ctx.save_for_backward(y, scale, skip_scale)
+        return y
+
+    @staticmethod
+    def backward(ctx, dy):
+        y, scale, skip_scale = ctx.saved_tensors
+        if torch.is_grad_enabled():
+            grad = torch.where(y <= 0, 0.0, dy)
+            dx = grad * scale
+            ds = grad if skip_scale is None else grad * skip_scale
+            if not ctx.residual:
+                ds = None
+        else:
+            fmt = torch.contiguous_format if y.is_contiguous() else torch.channels_last
+            dx, ds = _fusion.affine_relu_backward(
+                dy.contiguous(memory_format=fmt), y, scale, ctx.residual, skip_scale
+            )
+        return dx, None, None, ds, None, None
+
+
+def _coefficients(bn):
+    # Use the same operations as FrozenBatchNorm2d, including the rsqrt rounding.
+    scale = bn.weight * (bn.running_var + 1e-5).rsqrt()
+    bias = bn.bias - bn.running_mean * scale
+    return scale.view(1, -1, 1, 1), bias.view(1, -1, 1, 1)
+
+
+def _activate(x, bn, skip=None, projection=None):
+    scale, bias = _coefficients(bn)
+    ss, sb = (None, None) if projection is None else _coefficients(projection)
+    if not x.is_contiguous() and not x.is_contiguous(memory_format=torch.channels_last):
+        return _eager(x, scale, bias, skip, ss, sb)
+    if skip is not None and x.stride() != skip.stride():
+        return _eager(x, scale, bias, skip, ss, sb)
+    if torch.is_grad_enabled() and (
+        x.requires_grad or (skip is not None and skip.requires_grad)
+    ):
+        return _AffineRelu.apply(x, scale, bias, skip, ss, sb)
+    return _fusion.affine_relu(x, scale, bias, skip, ss, sb)
+
+
+def _eager(x, scale, bias, skip, ss, sb):
+    out = x * scale + bias
+    if skip is not None:
+        out += skip if ss is None else skip * ss + sb
+    return out.relu_()
+
+
+class FrozenBatchNormStem(FrozenBatchNorm2d):
+    """Consume the stem ReLU and max pool without allocating their intermediates."""
+
+    def __init__(self, norm, relu, pool):
+        nn.Module.__init__(self)
+        for name, tensor in norm.named_buffers():
+            self.register_buffer(name, tensor)
+        self.relu, self.pool = relu, pool
+        self.training = norm.training
+
+    def forward(self, x):
+        if (
+            x.is_cuda
+            and x.dtype == torch.float32
+            and x.is_contiguous(memory_format=torch.channels_last)
+            and x.shape[1] == 64
+            and 0 < x.numel() < 2**31
+            and x.storage_offset() % 4 == 0
+            and not (torch.is_grad_enabled() and x.requires_grad)
+            and not torch.is_autocast_enabled()
+            and not torch.jit.is_tracing()
+        ):
+            return _fusion.stem_pool(x, *_coefficients(self))
+        return self.pool(self.relu(super().forward(x)))
+
+
+class FrozenBottleneck(Bottleneck):
+    """Reuse the initialized children, preserving all parameter and buffer keys."""
+
+    def __init__(self, block):
+        nn.Module.__init__(self)
+        for name, child in block.named_children():
+            self.add_module(name, child)
+        self.downsample = block.downsample
+        self.stride = block.stride
+        self.training = block.training
+
+    def forward(self, x):
+        if (
+            not x.is_cuda
+            or x.dtype != torch.float32
+            or torch.is_autocast_enabled()
+            or torch.jit.is_tracing()
+            or x.numel() == 0
+        ):
+            return super().forward(x)
+        y = _activate(self.conv1(x), self.bn1)
+        y = _activate(self.conv2(y), self.bn2)
+        y = self.conv3(y)
+        if self.downsample is None:
+            return _activate(y, self.bn3, x)
+        return _activate(y, self.bn3, self.downsample[0](x), self.downsample[1])
+
+
+def optimize_detr(model):
+    for module in model.modules():
+        if not isinstance(module, OfficialDetr):
+            continue
+        body = module.detector.backbone[0].body
+        pool = body.maxpool
+        if (
+            type(body.bn1) is FrozenBatchNorm2d
+            and type(body.relu) is nn.ReLU
+            and type(pool) is nn.MaxPool2d
+            and (pool.kernel_size, pool.stride, pool.padding, pool.dilation)
+            == (3, 2, 1, 1)
+            and not pool.return_indices
+            and not pool.ceil_mode
+        ):
+            body.bn1 = FrozenBatchNormStem(body.bn1, body.relu, pool)
+            body.relu, body.maxpool = nn.Identity(), nn.Identity()
+        for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
+            for i, block in enumerate(layer):
+                if type(block) is not Bottleneck:
+                    continue
+                norms = [block.bn1, block.bn2, block.bn3]
+                if block.downsample is not None:
+                    if len(block.downsample) != 2:
+                        continue
+                    norms.append(block.downsample[1])
+                if all(type(bn) is FrozenBatchNorm2d for bn in norms):
+                    layer[i] = FrozenBottleneck(block)
