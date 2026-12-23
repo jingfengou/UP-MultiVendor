@@ -207,7 +207,13 @@ class SetCriterion(nn.Module):
         outputs_without_aux = {k: v for k, v in outputs.items() if k != "aux_outputs"}
 
         # Retrieve the matching between the outputs of the last layer and the targets
-        indices = self.matcher(outputs_without_aux, targets)
+        match_layers = getattr(self.matcher, "match_layers", None)
+        matches = match_layers(outputs, targets) if match_layers is not None else None
+        indices = (
+            self.matcher(outputs_without_aux, targets)
+            if matches is None
+            else matches[0]
+        )
 
         # Compute the average number of target boxes accross all nodes, for normalization purposes
         num_boxes = sum(len(t["labels"]) for t in targets)
@@ -226,7 +232,11 @@ class SetCriterion(nn.Module):
         # In case of auxiliary losses, we repeat this process with the output of each intermediate layer.
         if "aux_outputs" in outputs:
             for i, aux_outputs in enumerate(outputs["aux_outputs"]):
-                indices = self.matcher(aux_outputs, targets)
+                indices = (
+                    self.matcher(aux_outputs, targets)
+                    if matches is None
+                    else matches[i + 1]
+                )
                 for loss in self.losses:
                     kwargs = {}
                     if loss == "labels":

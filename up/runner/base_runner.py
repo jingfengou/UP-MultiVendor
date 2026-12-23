@@ -816,6 +816,9 @@ class BaseRunner(object):
         assert batch_type in self.data_loaders
         if not hasattr(self, "data_iterators"):
             self.data_iterators = {}
+            # Release partially consumed iterators while the worker runtime is
+            # still alive, including generators suspended after their last yield.
+            self.register_cleanup(self.data_iterators.clear)
         if batch_type not in self.data_iterators:
             iterator = self.data_iterators[batch_type] = iter(
                 self.data_loaders[batch_type]
@@ -931,6 +934,7 @@ class BaseRunner(object):
         model_helper_ins = MODEL_HELPER_REGISTRY[model_helper_type]
         self.model = model_helper_ins(self.config["net"], **model_helper_kwargs)
         self.model = self.model.to(self.device)
+        self.runtime.optimize_model(self.model)
         if self.config["runtime"]["special_bn_init"]:
             self.special_bn_init()
         logger.info(print_network(self.model))

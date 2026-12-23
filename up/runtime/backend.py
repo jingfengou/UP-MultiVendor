@@ -18,6 +18,8 @@ class RuntimeBackend:
     required_start_method = "spawn"
     use_fused_inference = False
     use_sparse_yolo_targets = False
+    overlap_yolo_cache = False
+    yolo_kernels = None
 
     def __init__(self, platform, *, purpose="training"):
         """加载注册平台的设备模块。purpose 区分训练和独立推理。"""
@@ -143,7 +145,18 @@ class RuntimeBackend:
         """Optionally accelerate a list of independent Muon matrices."""
         return None
 
-    def optimize_fused_inference(self, module):
+    def optimize_model(self, model):
+        """Install optional device kernels before loading weights and building DDP."""
+
+    def build_prediction_writer(self, engine):
+        """Optionally process and write local CPU batches in input order."""
+        return None
+
+    def build_detr_batch(self, transform, *, training=False):
+        """Optionally prepare DETR images from packed RGB bytes."""
+        return None
+
+    def optimize_fused_inference(self, module, *, options=None):
         """Apply platform-specific changes after folding inference weights."""
 
     def dnn_state(self):

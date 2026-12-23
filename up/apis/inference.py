@@ -109,7 +109,8 @@ class BaseInference:
         for name in self.fuse_modules:
             module = getattr(self.detector, name)
             module.fuse_conv_bn()
-            self.runtime.optimize_fused_inference(module)
+            options = self.config.get("runtime", {}).get("inference_options", {})
+            self.runtime.optimize_fused_inference(module, options=options)
             self._fused = True
 
     def build_saver(self):
@@ -134,6 +135,8 @@ class BaseInference:
         self.detector = (
             MODEL_HELPER_REGISTRY.build(model_helper_cfg).to(self.runtime.device).eval()
         )
+
+        self.runtime.optimize_model(self.detector)
 
     def build_data(self):
         data_cfg = self.config["dataset"]
@@ -318,19 +321,40 @@ class BaseInference:
         )
         records = []
         for name, item in zip(names, output, strict=True):
-            detections = [
-                {
-                    "bbox": [
-                        float(x),
-                        float(y),
-                        float(x2 - x + offset),
-                        float(y2 - y + offset),
-                    ],
-                    "score": float(score),
-                    "class_id": self.export_class_id(label),
-                }
-                for x, y, x2, y2, score, label in item["dt_bboxes"]
-            ]
+            boxes = item["dt_bboxes"]
+            if (
+                self.class_id_space == "coco_category_id"
+                and isinstance(boxes, np.ndarray)
+                and boxes.dtype == np.float32
+            ):
+                # Subtract in the original dtype before conversion to Python.
+                # Visualization still needs the unmodified corner coordinates.
+                xywh = boxes[:, :4].copy()
+                xywh[:, 2:] -= boxes[:, :2]
+                detections = [
+                    {
+                        "bbox": box,
+                        "score": score,
+                        "class_id": self.export_class_id(label),
+                    }
+                    for box, (score, label) in zip(
+                        xywh.tolist(), boxes[:, 4:].tolist(), strict=True
+                    )
+                ]
+            else:
+                detections = [
+                    {
+                        "bbox": [
+                            float(x),
+                            float(y),
+                            float(x2 - x + offset),
+                            float(y2 - y + offset),
+                        ],
+                        "score": float(score),
+                        "class_id": self.export_class_id(label),
+                    }
+                    for x, y, x2, y2, score, label in boxes
+                ]
             records.append(
                 {
                     "file_name": name,
@@ -386,7 +410,16 @@ class BaseInference:
             if self.output_path and env.is_master()
             else nullcontext()
         )
+        # Keep visualization and distributed gathering on the standard path.
+        writer = (
+            self.runtime.build_prediction_writer(self)
+            if self.output_path and not self.vis_dir and env.world_size == 1
+            else None
+        )
         with target as stream, closing(self._image_batches(files)) as batches:
+            if writer is not None:
+                writer(batches, stream)
+                return
             for batch, samples in batches:
                 records = []
                 if batch:

@@ -29,9 +29,8 @@ def _total_size(paths):
     return size
 
 
-def _cache_hash(paths):
+def _cache_hash(paths, workers=16):
     # Same bytes and order as Ultralytics get_hash. Only the stat calls overlap.
-    workers = 16
     with ThreadPoolExecutor(max_workers=workers) as pool:
         size = sum(pool.map(_total_size, (paths[i::workers] for i in range(workers))))
     digest = hashlib.sha256(str(size).encode())
@@ -40,20 +39,36 @@ def _cache_hash(paths):
 
 
 class DetectionDataset(YOLODataset):
+    def __init__(self, *args, overlap_cache=False, **kwargs):
+        self.overlap_cache = overlap_cache
+        super().__init__(*args, **kwargs)
+
     def get_labels(self):
         self.label_files = img2label_paths(self.im_files)
         path = Path(self.label_files[0]).parent.with_suffix(".cache")
         start = monotonic()
         try:
-            cache = load_dataset_cache_file(path)
+            signature = None
+            if self.overlap_cache and path.is_file():
+                # Parallelize only filesystem metadata, never image sampling.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = pool.submit(
+                        _cache_hash, self.label_files + self.im_files, 32
+                    )
+                    cache = load_dataset_cache_file(path)
+                    signature = pending.result()
+            else:
+                cache = load_dataset_cache_file(path)
         except (FileNotFoundError, AttributeError, ModuleNotFoundError):
             return super().get_labels()
         if cache.get("version") != DATASET_CACHE_VERSION or cache.get("msgs"):
             return super().get_labels()
         labels = cache["labels"]
-        if [row["im_file"] for row in labels] != self.im_files or cache[
-            "hash"
-        ] != _cache_hash(self.label_files + self.im_files):
+        if [row["im_file"] for row in labels] != self.im_files:
+            return super().get_labels()
+        if signature is None:
+            signature = _cache_hash(self.label_files + self.im_files)
+        if cache["hash"] != signature:
             return super().get_labels()
         # Preserve the upstream handling of mixed polygon/box datasets.
         segments = sum(len(row["segments"]) for row in labels)
@@ -107,10 +122,11 @@ class DetectionDataset(YOLODataset):
         vars(self).update(state)
 
 
-def detection_dataset(args, data, mode, batch):
+def detection_dataset(args, data, mode, batch, *, overlap_cache=False):
     # Match build_yolo_dataset for the single-modal detection recipe.
     training = mode == "train"
     return DetectionDataset(
+        overlap_cache=overlap_cache,
         img_path=data[mode],
         imgsz=args.imgsz,
         batch_size=batch,

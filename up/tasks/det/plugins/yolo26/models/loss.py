@@ -6,6 +6,8 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
+from up.runtime import get_runtime
+
 from .head import make_anchors
 
 
@@ -95,9 +97,20 @@ class TaskAlignedAssigner:
         )
         expanded = xywh_to_xyxy(torch.cat((centers, sizes), dim=-1))
         class_ids = labels.squeeze(-1).long().clamp(min=0)
+        kernels = None
         if self.sparse:
+            if (
+                boxes.is_cuda
+                and boxes.dtype == expanded.dtype == torch.float32
+                and scores.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                and anchors.dtype in (torch.float16, torch.bfloat16, torch.float32)
+                and self.final_topk in (1, self.topk)
+                and 0 < batch * target_count <= 65535
+                and batch * target_count * anchor_count < 2**31
+            ):
+                kernels = get_runtime().yolo_kernels
             inside, overlaps, alignment = self._sparse_metrics(
-                scores, boxes, anchors, class_ids, targets, valid, expanded
+                scores, boxes, anchors, class_ids, targets, valid, expanded, kernels
             )
         else:
             left, right = expanded.reshape(-1, 1, 4).chunk(2, dim=-1)
@@ -115,6 +128,15 @@ class TaskAlignedAssigner:
             pair_gt = targets.unsqueeze(2).expand(-1, -1, anchor_count, -1)[candidate]
             overlaps[candidate] = complete_iou(pair_gt, pair_pred).squeeze(-1).clamp_(0)
             alignment = confidence.pow(0.5) * overlaps.pow(6.0)
+        if kernels is not None:
+            indices, foreground, weights = kernels.assign(
+                inside, overlaps, alignment, self.topk, self.final_topk, self.eps
+            )
+            target_boxes = targets.reshape(-1, 4)[indices]
+            target_labels = class_ids.reshape(-1)[indices]
+            target_scores = weights.new_zeros((batch, anchor_count, self.classes))
+            target_scores.scatter_(2, target_labels.unsqueeze(-1), weights)
+            return target_boxes, target_scores, foreground
         selected = (
             select_topk_candidates(
                 alignment, self.topk, self.eps, valid.expand(-1, -1, self.topk).bool()
@@ -164,16 +186,39 @@ class TaskAlignedAssigner:
         return target_boxes, target_scores * normalization, foreground.bool()
 
     def _sparse_metrics(
-        self, scores, boxes, anchors, class_ids, targets, valid, expanded
+        self, scores, boxes, anchors, class_ids, targets, valid, expanded, kernels=None
     ):
         """Evaluate each valid (image, target, anchor) pair once."""
-        x, y = anchors.unbind(-1)
-        left, top, right, bottom = expanded.unbind(-1)
-        inside = (x - left[..., None]) > self.eps
-        inside.logical_and_((right[..., None] - x) > self.eps)
-        inside.logical_and_((y - top[..., None]) > self.eps)
-        inside.logical_and_((bottom[..., None] - y) > self.eps)
-        image, target, anchor = (inside & valid.bool()).nonzero(as_tuple=True)
+        if kernels is not None:
+            inside = kernels.inside(
+                anchors.float().contiguous(),
+                expanded.contiguous(),
+                valid.bool().contiguous(),
+                self.eps,
+            )
+            # Autocast promotes the square root in confidence.pow(0.5) to
+            # FP32. Outside autocast the FP16 path rounds earlier.
+            if scores.dtype == torch.float32 or (
+                scores.dtype == torch.float16 and torch.is_autocast_enabled()
+            ):
+                overlaps, alignment = kernels.metrics(
+                    inside,
+                    targets.contiguous(),
+                    boxes.contiguous(),
+                    class_ids.contiguous(),
+                    scores.contiguous(),
+                )
+                return inside, overlaps, alignment
+            candidates = inside
+        else:
+            x, y = anchors.unbind(-1)
+            left, top, right, bottom = expanded.unbind(-1)
+            inside = (x - left[..., None]) > self.eps
+            inside.logical_and_((right[..., None] - x) > self.eps)
+            inside.logical_and_((y - top[..., None]) > self.eps)
+            inside.logical_and_((bottom[..., None] - y) > self.eps)
+            candidates = inside & valid.bool()
+        image, target, anchor = candidates.nonzero(as_tuple=True)
         confidence = scores[image, anchor, class_ids[image, target]]
         iou = complete_iou(targets[image, target], boxes[image, anchor])
         iou = iou.squeeze(-1).clamp_(0).to(boxes.dtype)
@@ -183,7 +228,9 @@ class TaskAlignedAssigner:
         alignment = metric.new_zeros(inside.shape)
         alignment[image, target, anchor] = metric
         return (
-            inside.to(torch.promote_types(anchors.dtype, expanded.dtype)),
+            inside
+            if kernels is not None
+            else inside.to(torch.promote_types(anchors.dtype, expanded.dtype)),
             overlaps,
             alignment,
         )
@@ -234,10 +281,8 @@ class DetectionLoss:
         output[..., 1:5] = xywh_to_xyxy(output[..., 1:5].mul_(scale))
         return output
 
-    def __call__(self, predictions, batch):
-        losses = torch.zeros(3, device=self.device)
-        distances = predictions["boxes"].permute(0, 2, 1).contiguous()
-        scores = predictions["scores"].permute(0, 2, 1).contiguous()
+    def geometry(self, predictions, batch):
+        scores = predictions["scores"]
         features = predictions["feats"]
         anchors, strides = make_anchors(features, self.stride)
         size = (
@@ -247,6 +292,15 @@ class DetectionLoss:
         targets = self.targets(batch, scores.shape[0], size[[1, 0, 1, 0]])
         labels, boxes = targets.split((1, 4), dim=2)
         valid = boxes.sum(2, keepdim=True).gt_(0)
+        return anchors, strides, size, labels, boxes, valid
+
+    def __call__(self, predictions, batch, geometry=None):
+        losses = torch.zeros(3, device=self.device)
+        distances = predictions["boxes"].permute(0, 2, 1).contiguous()
+        scores = predictions["scores"].permute(0, 2, 1).contiguous()
+        if geometry is None:
+            geometry = self.geometry(predictions, batch)
+        anchors, strides, size, labels, boxes, valid = geometry
         left, right = distances.chunk(2, dim=-1)
         predicted_boxes = torch.cat((anchors - left, anchors + right), dim=-1)
         target_boxes, target_scores, foreground = self.assigner(
@@ -259,7 +313,14 @@ class DetectionLoss:
         )
         normalizer = max(target_scores.sum(), 1)
         losses[1] = self.bce(scores, target_scores.to(scores.dtype)).sum() / normalizer
-        if foreground.sum():
+        if self.sparse and foreground.is_cuda:
+            # The five gathers below use the same row-major coordinates.
+            # Resolve the dynamic output size just once on C500.
+            foreground = foreground.nonzero(as_tuple=True)
+            has_boxes = len(foreground[0]) > 0
+        else:
+            has_boxes = foreground.sum()
+        if has_boxes:
             target_boxes = target_boxes / strides
             weights = target_scores.sum(-1)[foreground].unsqueeze(-1)
             iou = complete_iou(predicted_boxes[foreground], target_boxes[foreground])
@@ -297,8 +358,21 @@ class EndToEndLoss:
     def __call__(self, predictions, batch):
         if isinstance(predictions, tuple):
             predictions = predictions[1]
-        many, _ = self.one2many(predictions["one2many"], batch)
-        one, metrics = self.one2one(predictions["one2one"], batch)
+        first, second = predictions["one2many"], predictions["one2one"]
+        shared = None
+        if self.one2many.sparse and first["scores"].is_cuda:
+            # The second head receives detached views of the same features.
+            # Reuse only geometry and labels, never per-head assignments.
+            def layout(pred):
+                return [
+                    (x.shape, x.dtype, x.device)
+                    for x in (pred["scores"], *pred["feats"])
+                ]
+
+            if layout(first) == layout(second):
+                shared = self.one2many.geometry(first, batch)
+        many, _ = self.one2many(first, batch, shared)
+        one, metrics = self.one2one(second, batch, shared)
         return many * self.o2m + one * self.o2o, metrics
 
     def update(self):

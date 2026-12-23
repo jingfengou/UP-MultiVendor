@@ -1,5 +1,7 @@
 """沐曦 MACA PyTorch 运行时。"""
 
+from importlib.util import find_spec
+
 from up.runtime.backend import RuntimeBackend
 
 
@@ -15,8 +17,20 @@ class Backend(RuntimeBackend):
         return self.purpose == "inference" and self.is_c500
 
     @property
+    def overlap_yolo_cache(self):
+        return self.is_c500
+
+    @property
     def use_sparse_yolo_targets(self):
         return self.is_c500
+
+    @property
+    def yolo_kernels(self):
+        if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from . import _fusion
+
+            return _fusion
+        return None
 
     def build_muon_transform(self, orthogonalize):
         if self.is_c500:
@@ -25,11 +39,35 @@ class Backend(RuntimeBackend):
             return MuonGraph(orthogonalize)
         return None
 
-    def optimize_fused_inference(self, module):
+    def optimize_model(self, model):
+        if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from .detr import optimize_detr
+            from .yolo26 import optimize_yolo_model
+
+            optimize_detr(model)
+            optimize_yolo_model(model, self.purpose == "training")
+
+    def build_prediction_writer(self, engine):
+        if self.use_fused_inference and find_spec(__package__ + "._fusion") is not None:
+            from .records import build_writer
+
+            return build_writer(engine)
+        return None
+
+    def build_detr_batch(self, transform, *, training=False):
+        if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from .detr import build_detr_batch
+
+            return build_detr_batch(transform, self.device, training=training)
+        return None
+
+    def optimize_fused_inference(self, module, *, options=None):
         from .resnet import optimize_resnet
 
         optimize_resnet(module)
 
         from .yolo26 import optimize_yolo26
 
-        optimize_yolo26(module)
+        optimize_yolo26(
+            module, pointwise_gemm=(options or {}).get("pointwise_gemm", False)
+        )
