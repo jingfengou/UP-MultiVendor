@@ -1,11 +1,18 @@
 """ROI and deformable convolution adapters for the UP MLU backend."""
 
+from importlib.util import find_spec
+
 import torch
 from torch.nn.modules.utils import _pair
 from torchvision.ops import deform_conv2d
 from torchvision.ops import roi_align as tv_roi_align
 
 from up.platform.cambricon_mlu.runtime import _tested_mlu_version
+
+if _tested_mlu_version and find_spec(__package__ + "._roi_align") is not None:
+    from . import _roi_align
+else:
+    _roi_align = None
 
 
 class _SplitRoIAlign(torch.autograd.Function):
@@ -26,9 +33,20 @@ class _SplitRoIAlign(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         (rois,) = ctx.saved_tensors
-        dx = torch.ops.torchvision._roi_align_backward(
-            grad.contiguous(), rois, *ctx.options
-        )
+        scale, _, _, batch, channels, height, width, _, aligned = ctx.options
+        if (
+            _roi_align is not None
+            and aligned
+            and channels == 256
+            and batch <= 64
+            and max(height, width) <= 256
+            and len(rois) <= 65536
+        ):
+            dx = _roi_align.backward(grad, rois, batch, height, width, scale)
+        else:
+            dx = torch.ops.torchvision._roi_align_backward(
+                grad.contiguous(), rois, *ctx.options
+            )
         return dx, None, None, None, None, None, None
 
 

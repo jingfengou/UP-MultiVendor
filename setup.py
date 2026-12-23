@@ -69,23 +69,24 @@ def extensions():
                     )
                 )
             if (sdk / "bin/cncc").is_file() and (sdk / "include/cnrt.h").is_file():
-                source = "up/platform/cambricon_mlu/pap_rank.mlu"
-                modules.append(
-                    CppExtension(
-                        "up.platform.cambricon_mlu._pap_rank",
-                        ["up/platform/cambricon_mlu/pap_rank.cpp"],
-                        depends=[source],
-                        include_dirs=[str(root / "include"), str(sdk / "include")],
-                        library_dirs=[str(root / "lib"), str(sdk / "lib64")],
-                        libraries=["torch_mlu", "cnrt"],
-                        extra_compile_args=["-O2", "-g0"],
+                for op in ("pap_rank", "roi_align"):
+                    modules.append(
+                        CppExtension(
+                            f"up.platform.cambricon_mlu._{op}",
+                            [f"up/platform/cambricon_mlu/{op}.cpp"],
+                            depends=[f"up/platform/cambricon_mlu/{op}.mlu"],
+                            include_dirs=[str(root / "include"), str(sdk / "include")],
+                            library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                            libraries=["torch_mlu", "cnrt"],
+                            extra_compile_args=["-O2", "-g0"],
+                        )
                     )
-                )
 
         class CambriconBuildExtension(BuildExtension):
             def build_extension(self, extension):
-                if extension.name.endswith("._pap_rank"):
-                    obj = Path(self.build_temp) / "pap_rank_mlu.o"
+                if extension.name.endswith(("._pap_rank", "._roi_align")):
+                    source = extension.depends[0]
+                    obj = Path(self.build_temp) / (Path(source).stem + "_mlu.o")
                     obj.parent.mkdir(parents=True, exist_ok=True)
                     subprocess.run(
                         [
