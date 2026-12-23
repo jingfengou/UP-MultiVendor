@@ -60,6 +60,10 @@ jobs:
                   continue
               for for_inference in (False, True):
                   config = load_yaml(path, for_inference=for_inference)
+                  if 'search' in config:
+                      assert set(config) == {'base', 'search'}, path
+                      assert config['search']['type'] and isinstance(config['search']['kwargs'], dict), path
+                      config = config['base']
                   assert 'runtime' in config and 'net' in config, (path, for_inference)
               print(path)
           PY
