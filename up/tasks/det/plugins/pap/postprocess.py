@@ -10,12 +10,10 @@ from up.tasks.det.models.utils.bbox_helper import (
     unnormalize_offset,
 )
 from up.tasks.det.plugins.faster_rcnn.postprocess import BboxPost, RPNPost
-from up.utils.general.registry_factory import MODULE_PROCESS_REGISTRY
 
 from .targets import make_pap_targets
 
 
-@MODULE_PROCESS_REGISTRY.register("pap_rpn_post")
 class PAPRPNPost(RPNPost):
     def __init__(self, num_classes, cfg, prefix="RPN"):
         super().__init__(num_classes, cfg, prefix)
@@ -67,7 +65,6 @@ class PAPRPNPost(RPNPost):
         return {f"{self.prefix}.pap_loss": loss}
 
 
-@MODULE_PROCESS_REGISTRY.register("pap_bbox_post")
 class PAPBboxPost(BboxPost):
     def __init__(self, cfg):
         super().__init__(cfg)

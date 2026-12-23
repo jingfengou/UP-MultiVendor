@@ -1,4 +1,7 @@
-from up.utils.general.registry_factory import SEARCH_REGISTRY
+from functools import partial
+from pkgutil import resolve_name
+
+from up.utils.general.registry_factory import MODULE_PROCESS_REGISTRY, SEARCH_REGISTRY
 
 from .detr import *  # noqa
 from .faster_rcnn import *  # noqa
@@ -6,5 +9,16 @@ from .yolo11 import *  # noqa
 from .yolo26 import *  # noqa
 from .yolox import *  # noqa
 
-# Resolve the optional plugin only for a search recipe.
-SEARCH_REGISTRY.register("pap_ppo", __name__ + ".pap.search:PAPSearch")
+
+def _build_pap(component, **kwargs):
+    """Keep plain detector training independent of the optional PAP plugin."""
+    return resolve_name(f"{__name__}.pap.{component}")(**kwargs)
+
+
+SEARCH_REGISTRY.register("pap_ppo", partial(_build_pap, "search:PAPSearch"))
+MODULE_PROCESS_REGISTRY.register(
+    "pap_rpn_post", partial(_build_pap, "postprocess:PAPRPNPost")
+)
+MODULE_PROCESS_REGISTRY.register(
+    "pap_bbox_post", partial(_build_pap, "postprocess:PAPBboxPost")
+)

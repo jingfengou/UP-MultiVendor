@@ -1,8 +1,6 @@
 include LICENSE
-include up/tasks/det/plugins/pap/author_parameters.json
-include up/tasks/det/plugins/pap/recipe.yaml
 recursive-include up/platform/cambricon_mlu *.cpp
 recursive-include up/extensions/csrc *.h *.cpp *.cu
 include up/tasks/det/plugins/detr/official/LICENSE
-recursive-include configs *.yaml
+recursive-include configs *.yaml *.json
 recursive-include requirements *.txt

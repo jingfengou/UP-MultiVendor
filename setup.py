@@ -201,9 +201,13 @@ setup(
     cmdclass=cmdclass,
     include_package_data=True,
     package_data={
-        "up.tasks.det.plugins.pap": ["author_parameters.json", "recipe.yaml"],
         "up.tasks.det.plugins.detr.official": ["LICENSE"],
-        "up.configs": ["quickstart/models.yaml", "cls/*/*.yaml", "det/*/*.yaml"],
+        "up.configs": [
+            "quickstart/models.yaml",
+            "cls/*/*.yaml",
+            "det/*/*.yaml",
+            "det/*/*.json",
+        ],
     },
     extras_require={
         "yolo11": ["ultralytics==8.3.225"],
