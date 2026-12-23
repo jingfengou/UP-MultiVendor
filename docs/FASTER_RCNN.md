@@ -108,6 +108,8 @@ python -m up train --config "$PAP_CFG" --ng 4 --opts \
 | `base` 和 `override@` | 复用基础模型，定义两个阶段共用的 PAP 训练设置 |
 | `search.kwargs.candidate` | 只覆盖候选的 UP 配置。可在此修改数据路径、每卡批量、学习率里程碑和评分阈值 |
 | `search.kwargs.metric` | 从 `auto_save_metric` 保存的最后一次验证结果中取奖励，默认为 `bbox.AP` |
+| `search.kwargs.outputs` | 设置轮次、候选、复训目录和搜索产物名。目录模板分别用 `{round:03d}`、`{candidate:02d}` 区分轮次和候选 |
+| `saver.save_dir` 和 `saver.results_dir` | 每个候选和复训各自工作目录内的权重、结果子目录 |
 | `search.kwargs.epochs` 和 `trainer.max_epoch` | 每个候选和正式复训各自的训练轮数 |
 | `dataset.train.batch_sampler.kwargs.batch_size` | 正式复训每卡批量。候选的每卡批量由 `search.kwargs.candidate` 设置 |
 | `trainer.optimizer.kwargs.lr` | 默认留空，按 `reference_lr × 实际总批量 / reference_batch_size` 计算。显式设置时使用给定学习率 |
@@ -115,9 +117,17 @@ python -m up train --config "$PAP_CFG" --ng 4 --opts \
 
 UP 先展开 `!include`，再应用 `override@` 和命令行 `--opts`。候选阶段在此基础上应用 `candidate`，正式复训直接使用基础配置。旧命令里的 `search.kwargs.final_epochs` 和 `search.kwargs.final_batch_size_per_gpu` 仍可单独覆盖复训设置。
 
-[候选调度](../up/search/trials.py) 为每个候选分配独立的设备组和输出目录，调用已注册的 `train` 入口。数据加载、训练、评估和存档都由 UP 执行。每个候选目录包含 `candidate.yaml`、`train.log`、`metrics.json` 和 `reward.json`。通过命令行改验证标注时，同时覆盖 `search.kwargs.candidate.dataset.test.dataset.kwargs.meta_file` 和 `search.kwargs.candidate.dataset.test.dataset.kwargs.evaluator.kwargs.gt_file`。
+[候选调度](../up/search/trials.py) 为每个候选分配独立的设备组和输出目录，调用已注册的 `train` 入口。数据加载、训练、评估和存档都由 UP 执行。通过命令行改验证标注时，同时覆盖 `search.kwargs.candidate.dataset.test.dataset.kwargs.meta_file` 和 `search.kwargs.candidate.dataset.test.dataset.kwargs.evaluator.kwargs.gt_file`。
 
-恢复搜索时保留原配置和覆盖项，在 `--opts` 里追加 `search.kwargs.resume runs/pap/search_state.pt`。中断轮次会复用已完成且设置匹配的候选。每次独立实验使用新的 `work_dir`。`final_policy.json` 保存最后一次 PPO 更新后的策略中心，`best_reward_sample.json` 保存验证 AP 最高的候选。推理请给 `--config` 传入复训时的 `final_policy.yaml`，并加载对应的检测器权重。
+候选的 `auto_save_metric` 钩子和 PPO 从同一项配置取得指标文件路径。下面的命令将第一个候选的验证结果写入 `runs/pap/round-000/candidate-00/eval/ap.json`，并将搜索状态写入 `runs/pap/state/ppo.pt`。
+
+```bash
+python -m up train --config configs/det/pap/pap_ppo.yaml --ng 8 --opts \
+  search.kwargs.candidate.hooks.auto_save_metric-kwargs.metric_json eval/ap.json \
+  search.kwargs.outputs.checkpoint state/ppo.pt
+```
+
+恢复搜索时保留原配置和覆盖项，给 `search.kwargs.resume` 传入实际的搜索状态路径，默认是 `runs/pap/search_state.pt`。中断轮次会复用已完成且设置匹配的候选。每次独立实验使用新的 `work_dir`。默认配置下，`final_policy.json` 保存最后一次 PPO 更新后的策略中心，`best_reward_sample.json` 保存验证 AP 最高的候选。推理请给 `--config` 传入复训时的 `final_policy.yaml`，并加载对应的检测器权重。
 
 ### PAP 和 PPO 分别改变什么
 
