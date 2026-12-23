@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <unordered_set>
+#include "ema.h"
 #include "sgd.h"
 #include "muon.h"
 #include "assignment.h"
@@ -235,6 +236,48 @@ bool try_sgd(const std::vector<Tensor>& params, const std::vector<Tensor>& grads
     return true;
 }
 
+bool try_ema(const std::vector<Tensor>& dst, const std::vector<Tensor>& src, double decay) {
+    TORCH_CHECK(dst.size() == src.size(), "Mismatched EMA tensor lists");
+    if (dst.empty()) return true;
+    const auto device = dst.front().device();
+    if (!device.is_cuda()) return false;
+    std::unordered_set<const void*> writes;
+    // Validate the entire list before writing. A fallback must never update a
+    // prefix of the moving averages twice.
+    for (size_t i = 0; i < dst.size(); ++i) {
+        const auto& x = dst[i];
+        const auto& y = src[i];
+        if (x.device() != device || y.device() != device || x.scalar_type() != at::kFloat ||
+            y.scalar_type() != at::kFloat || x.sizes() != y.sizes() || x.strides() != y.strides() ||
+            !x.is_non_overlapping_and_dense() || x.numel() > std::numeric_limits<int>::max() ||
+            x.requires_grad() || !writes.insert(x.storage().unsafeGetStorageImpl()).second)
+            return false;
+    }
+
+    const c10::cuda::CUDAGuard guard(device);
+    for (const auto& t : src)
+        if (writes.count(t.storage().unsafeGetStorageImpl())) return false;
+    up_metax::EmaList list{};
+    auto flush = [&]() {
+        up_metax::ema(list, decay, at::cuda::getCurrentCUDAStream());
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+        list.count = 0;
+    };
+    for (size_t i = 0; i < dst.size(); ++i) {
+        int size = dst[i].numel();
+        if (!size) continue;
+        int k = list.count++;
+        list.dst[k] = dst[i].data_ptr<float>();
+        list.src[k] = src[i].data_ptr<float>();
+        list.length[k] = size;
+        list.starts[k + 1] = list.starts[k] + (size - 1) / list.tile + 1;
+        dst[i].unsafeGetTensorImpl()->bump_version();
+        if (list.count == list.capacity) flush();
+    }
+    if (list.count) flush();
+    return true;
+}
+
 // The current iterate may be transposed. All right operands are dense
 // products from mm and must not share storage with any destination.
 void muon_poly(const std::vector<Tensor>& dst, const std::vector<Tensor>& src,
@@ -286,4 +329,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("try_muon_input", &try_muon_input);
     m.def("try_sgd", &try_sgd);
     m.def("muon_poly_", &muon_poly);
+    m.def("try_ema", &try_ema);
 }
