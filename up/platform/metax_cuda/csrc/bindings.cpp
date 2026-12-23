@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <unordered_set>
+#include "activation.h"
 #include "ema.h"
 #include "sgd.h"
 #include "muon.h"
@@ -18,6 +19,49 @@
 namespace {
 using at::Tensor;
 using Optional = std::optional<Tensor>;
+
+up_metax::Shape layout(const Tensor& x) {
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kFloat && x.dim() == 4,
+                "Expected a C500 FP32 image tensor");
+    TORCH_CHECK(x.numel() > 0 && x.numel() <= std::numeric_limits<int>::max(),
+                "Invalid activation size");
+    bool nhwc = !x.is_contiguous();
+    TORCH_CHECK(x.size(0) <= 65535 && x.size(1) <= 65535, "Unsupported batch or channel count");
+    TORCH_CHECK(!nhwc || x.is_contiguous(at::MemoryFormat::ChannelsLast),
+                "Expected contiguous NCHW or channels last");
+    return {int(x.numel()), int(x.size(1)), int(x.size(2) * x.size(3)), nhwc};
+}
+
+const float* channel(const Tensor& x, const Tensor& v) {
+    TORCH_CHECK(v.device() == x.device() && v.scalar_type() == at::kFloat &&
+                v.is_contiguous() && v.numel() == x.size(1), "Expected one FP32 value per channel");
+    return v.data_ptr<float>();
+}
+
+void check_like(const Tensor& x, const Tensor& y) {
+    TORCH_CHECK(y.device() == x.device() && y.sizes() == x.sizes() &&
+                y.scalar_type() == x.scalar_type() &&
+                y.is_contiguous(x.is_contiguous() ? at::MemoryFormat::Contiguous :
+                                                   at::MemoryFormat::ChannelsLast),
+                "Mismatched activation device, shape, dtype or strides");
+}
+
+Tensor affine_relu(const Tensor& x, const Tensor& scale, const Tensor& bias,
+                   const Optional& skip, const Optional& skip_scale, const Optional& skip_bias) {
+    auto dims = layout(x);
+    const c10::cuda::CUDAGuard guard(x.device());
+    TORCH_CHECK(bool(skip_scale) == bool(skip_bias) && (!skip_scale || skip),
+                "Incomplete projection");
+    if (skip) check_like(x, *skip);
+    Tensor out = at::empty_like(x);
+    up_metax::affine_relu(dims, x.data_ptr<float>(), channel(x, scale), channel(x, bias),
+                          skip ? skip->data_ptr<float>() : nullptr,
+                          skip_scale ? channel(x, *skip_scale) : nullptr,
+                          skip_bias ? channel(x, *skip_bias) : nullptr,
+                          out.data_ptr<float>(), at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
 
 up_metax::Assignment dimensions(int64_t batch, int64_t targets, int64_t anchors, int k) {
     TORCH_CHECK(batch > 0 && targets > 0 && anchors >= k && k >= 1 &&
@@ -330,4 +374,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("try_sgd", &try_sgd);
     m.def("muon_poly_", &muon_poly);
     m.def("try_ema", &try_ema);
+    m.def("affine_relu", &affine_relu);
 }
