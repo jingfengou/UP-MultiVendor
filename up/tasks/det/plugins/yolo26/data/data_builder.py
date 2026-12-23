@@ -181,7 +181,13 @@ class YOLO26DataBuilder:
             data = classification_data(config["data"])
         with master_first():
             if args.task == "detect":
-                dataset = detection_dataset(args, data, mode, batch)
+                dataset = detection_dataset(
+                    args,
+                    data,
+                    mode,
+                    batch,
+                    overlap_cache=get_runtime().overlap_yolo_cache,
+                )
             else:
                 dataset = ClassificationDataset(data[mode], args=args, augment=training)
         # ClassificationTrainer omits shuffle= even for train-time validation,

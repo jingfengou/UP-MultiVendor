@@ -18,6 +18,7 @@ class RuntimeBackend:
     required_start_method = "spawn"
     use_fused_inference = False
     use_sparse_yolo_targets = False
+    overlap_yolo_cache = False
 
     def __init__(self, platform, *, purpose="training"):
         """加载注册平台的设备模块。purpose 区分训练和独立推理。"""

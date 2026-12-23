@@ -15,6 +15,10 @@ class Backend(RuntimeBackend):
         return self.purpose == "inference" and self.is_c500
 
     @property
+    def overlap_yolo_cache(self):
+        return self.is_c500
+
+    @property
     def use_sparse_yolo_targets(self):
         return self.is_c500
 
