@@ -218,22 +218,18 @@ class Saver(object):
 
     def lns_latest_ckpt(self, ckpt_path, new_path):
         try:
-            pwd = os.getcwd()
-            absolute_ckpt_path = os.path.join(pwd, ckpt_path)
-            absolute_new_path = os.path.join(pwd, new_path)
-            if os.path.exists(absolute_new_path):
-                os.system(f"rm {absolute_new_path}")
-            os.system(f"ln -s {absolute_ckpt_path} {absolute_new_path}")
-        except Exception as e:
-            logger.warning(f"Failed to ln -s {ckpt_path} {new_path}")
-            logger.warning(e)
+            link = os.link if os.name == "nt" else os.symlink
+            temporary = f"{new_path}.{os.getpid()}.tmp"
+            link(os.path.abspath(ckpt_path), temporary)
+            os.replace(temporary, new_path)
+        except OSError as exc:
+            logger.warning(f"Could not update {new_path} from {ckpt_path}. {exc}")
 
     def rm_ckpt(self, ckpt_path):
         try:
-            os.system(f"rm {ckpt_path}")
-        except Exception as e:
-            logger.warning(f"Failed to rm {ckpt_path}")
-            logger.warning(e)
+            os.remove(ckpt_path)
+        except OSError as exc:
+            logger.warning(f"Could not remove {ckpt_path}. {exc}")
 
     def save(self, epoch, iter, **kwargs):
         """Save model checkpoint for one epoch"""

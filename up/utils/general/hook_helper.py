@@ -713,13 +713,13 @@ class AutoCheckpoint(Hook):
 
         supervised_signals = []
         unsupported_signals = []
-        for sig in all_signals:
-            sig = getattr(signal, sig)
+        for name in all_signals:
             try:
+                sig = getattr(signal, name)
                 signal.signal(sig, signal_handler)
                 supervised_signals.append(sig)
-            except Exception:
-                unsupported_signals.append(sig)
+            except (AttributeError, OSError, ValueError):
+                unsupported_signals.append(name)
         logger.info("supervised  signals:{}".format(supervised_signals))
         logger.info("unsupported signals:{}".format(unsupported_signals))
 
