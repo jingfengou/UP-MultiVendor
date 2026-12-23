@@ -16,6 +16,7 @@
 #include "muon.h"
 #include "image.h"
 #include "assignment.h"
+#include "matching.h"
 #include <pybind11/stl.h>
 
 namespace {
@@ -63,6 +64,52 @@ void check_like(const Tensor& x, const Tensor& y) {
                 y.is_contiguous(x.is_contiguous() ? at::MemoryFormat::Contiguous :
                                                    at::MemoryFormat::ChannelsLast),
                 "Mismatched activation device, shape, dtype or strides");
+}
+
+Tensor matching_cost(const Tensor& prob, const Tensor& boxes, const Tensor& labels,
+                     const Tensor& targets, const Tensor& l1, const std::vector<int64_t>& sizes,
+                     float bbox, float category, float giou) {
+    TORCH_CHECK(prob.is_cuda() && prob.dim() == 4 && labels.dim() == 1,
+                "Expected [layers, batch, queries, classes] probabilities and 1-D labels");
+    for (const Tensor* x : {&prob, &boxes, &targets, &labels, &l1}) {
+        TORCH_CHECK(x->device() == prob.device() && x->is_contiguous() &&
+                    x->scalar_type() == (x == &labels ? at::kLong : at::kFloat) &&
+                    x->numel() <= std::numeric_limits<int>::max(),
+                    "Matching requires contiguous FP32 and int64 inputs on one C500");
+    }
+    up_metax::Matching d{};
+    int64_t n = labels.numel(), b = prob.size(1);
+    TORCH_CHECK(prob.numel() > 0 && b <= d.capacity && prob.size(0) <= 65535 &&
+                n + b <= 65535 && sizes.size() == size_t(b) &&
+                prob.size(0) * (n + b) * prob.size(2) <= std::numeric_limits<int>::max(),
+                "Unsupported matching dimensions");
+    d.layers = prob.size(0);
+    d.batch = b;
+    d.queries = prob.size(2);
+    d.classes = prob.size(3);
+    d.targets = n;
+    d.bbox = bbox;
+    d.category = category;
+    d.giou = giou;
+    TORCH_CHECK(boxes.sizes() == at::IntArrayRef({d.layers, b, d.queries, 4}) &&
+                targets.sizes() == at::IntArrayRef({n, 4}) &&
+                l1.sizes() == at::IntArrayRef({d.layers, b * d.queries, n}),
+                "Invalid matching boxes or L1 distances");
+    int running = 0;
+    for (int i = 0; i < d.batch; ++i) {
+        TORCH_CHECK(sizes[i] >= 0 && sizes[i] <= n, "Invalid number of targets");
+        running += sizes[i];
+        TORCH_CHECK(running <= n, "Too many targets");
+        d.end[i] = running;
+    }
+    TORCH_CHECK(running == n, "Missing targets");
+    const c10::cuda::CUDAGuard guard(prob.device());
+    Tensor out = at::empty({d.layers, n + b, d.queries}, prob.options());
+    up_metax::matching_cost(d, prob.data_ptr<float>(), boxes.data_ptr<float>(),
+                            labels.data_ptr<int64_t>(), targets.data_ptr<float>(),
+                            l1.data_ptr<float>(), out.data_ptr<float>(), at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
 }
 
 Tensor stem_pool(const Tensor& x, const Tensor& scale, const Tensor& bias) {
@@ -524,6 +571,7 @@ void muon_poly(const std::vector<Tensor>& dst, const std::vector<Tensor>& src,
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("attention_bias", &attention_bias);
+    m.def("matching_cost", &matching_cost);
     m.def("inside", &inside);
     m.def("metrics", &metrics);
     m.def("assign", &assign);

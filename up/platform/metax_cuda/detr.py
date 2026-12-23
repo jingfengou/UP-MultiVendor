@@ -13,10 +13,12 @@ from torchvision.models.resnet import Bottleneck
 from up.tasks.det.plugins.detr.models.detr import OfficialDetr
 from up.tasks.det.plugins.detr.official.backbone import FrozenBatchNorm2d
 from up.tasks.det.plugins.detr.official.data import transforms as T
+from up.tasks.det.plugins.detr.official.matcher import HungarianMatcher
 from up.tasks.det.plugins.detr.official.misc import NestedTensor
 
 from . import _fusion
 from .attention import PaddedSelfAttention, optimize_padding
+from .matching import DecoderMatcher
 
 
 class _DetrBatch:
@@ -222,6 +224,11 @@ def optimize_detr(model):
         if not isinstance(module, OfficialDetr):
             continue
         optimize_padding(module.detector.transformer)
+        m = module.criterion.matcher
+        if type(m) is HungarianMatcher and hasattr(_fusion, "matching_cost"):
+            module.criterion.matcher = DecoderMatcher(
+                m.cost_class, m.cost_bbox, m.cost_giou
+            ).train(m.training)
         for attention in module.detector.transformer.modules():
             if type(attention) in (nn.MultiheadAttention, PaddedSelfAttention):
                 attention.register_forward_pre_hook(
