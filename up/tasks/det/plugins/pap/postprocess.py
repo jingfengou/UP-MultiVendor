@@ -43,24 +43,30 @@ class PAPRPNPost(RPNPost):
             torch.cat([pair[1] for pair in predictions], 1), self.reg_weight
         )
         batch, count, _ = loc_pred.shape
-        quality = loc_pred.new_zeros((batch, count))
+        quality = loc_pred.new_zeros((batch * count,))
         pos_indices, matched_indices = targets[4:6]
-        all_anchors = torch.cat(anchors, dim=0)
+        anchor_ids, flat_ids, targets_per_image = [], [], []
         for image, (positions, matched) in enumerate(zip(pos_indices, matched_indices)):
             if positions.numel() == 0:
                 continue
             gt, _ = filter_by_size(input["gt_bboxes"][image], 1)
+            anchor_ids.append(positions)
+            flat_ids.append(positions + image * count)
+            targets_per_image.append(gt[matched, :4])
+        if flat_ids:
+            # Decode only positive anchors in one pass, preserving image order.
+            indices = torch.cat(flat_ids)
             predicted = offset2bbox(
-                all_anchors[positions],
-                loc_pred[image, positions],
+                torch.cat(anchors)[torch.cat(anchor_ids)],
+                loc_pred.reshape(-1, 4)[indices],
                 means=self.bbox_normalize["means"],
                 stds=self.bbox_normalize["stds"],
             )
-            quality[image, positions] = box_quality(
-                predicted, gt[matched, :4], self.reg_input
+            quality[indices] = box_quality(
+                predicted, torch.cat(targets_per_image), self.reg_input
             )
         labels = cls_target[..., None]
-        loss = self.pap_loss(cls_pred, labels, quality[..., None])
+        loss = self.pap_loss(cls_pred, labels, quality.view(batch, count, 1))
         loss = loss + loc_pred.sum() * 0
         return {f"{self.prefix}.pap_loss": loss}
 
