@@ -13,4 +13,6 @@ void affine_relu(Shape shape, const float* x, const float* scale, const float* b
                  const float* skip, const float* skip_scale, const float* skip_bias,
                  float* out, cudaStream_t stream);
 
+void bias_silu(Shape shape, const float* x, const float* bias, float* out, cudaStream_t stream);
+
 }  // namespace up_metax

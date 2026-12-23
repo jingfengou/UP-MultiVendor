@@ -83,6 +83,16 @@ Tensor upsample_cat(const Tensor& x, const Tensor& skip) {
     return out;
 }
 
+Tensor bias_silu(const Tensor& x, const Tensor& bias) {
+    auto dims = layout(x);
+    const c10::cuda::CUDAGuard guard(x.device());
+    Tensor out = at::empty_like(x);
+    up_metax::bias_silu(dims, x.data_ptr<float>(), channel(x, bias),
+                        out.data_ptr<float>(), at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
+
 Tensor affine_relu(const Tensor& x, const Tensor& scale, const Tensor& bias,
                    const Optional& skip, const Optional& skip_scale, const Optional& skip_bias) {
     auto dims = layout(x);
@@ -413,5 +423,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("try_ema", &try_ema);
     m.def("normalize_u8", &normalize_u8);
     m.def("upsample_cat", &upsample_cat);
+    m.def("bias_silu", &bias_silu);
     m.def("affine_relu", &affine_relu);
 }

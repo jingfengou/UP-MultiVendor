@@ -45,11 +45,13 @@ class Backend(RuntimeBackend):
 
             optimize_yolo_model(model, self.purpose == "training")
 
-    def optimize_fused_inference(self, module):
+    def optimize_fused_inference(self, module, *, options=None):
         from .resnet import optimize_resnet
 
         optimize_resnet(module)
 
         from .yolo26 import optimize_yolo26
 
-        optimize_yolo26(module)
+        optimize_yolo26(
+            module, pointwise_gemm=(options or {}).get("pointwise_gemm", False)
+        )

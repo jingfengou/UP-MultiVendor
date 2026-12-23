@@ -5,7 +5,7 @@ namespace up_metax {
 namespace {
 constexpr int threads = 256;
 
-enum class Mode { Affine, Residual, Projection };
+enum class Mode { Affine, Residual, Projection, Silu };
 
 // Load four adjacent elements when each channel is naturally aligned. For
 // irregular COCO shapes, process one lane without crossing channel boundaries.
@@ -38,6 +38,11 @@ __global__ void activation(Shape s, const float* __restrict__ x,
             result.v[i] = grad * scale[c];
             if (mode == Mode::Residual) grad_skip.v[i] = grad;
             if (mode == Mode::Projection) grad_skip.v[i] = grad * skip_scale[c];
+        } else if (mode == Mode::Silu) {
+            float z = source.v[i] + bias[c];
+            // MACA's native SiLU uses the fast reciprocal. Plain FP32 division
+            // rounds differently even when the exponential is identical.
+            result.v[i] = z * __fdividef(1.0f, 1.0f + __expf(-z));
         } else {
             // --fmad=false retains the two FP32 rounding points.
             float z = source.v[i] * scale[c] + bias[c];
@@ -83,6 +88,10 @@ void affine_relu(Shape s, const float* x, const float* scale, const float* bias,
         launch<Mode::Residual, false>(s, x, scale, bias, skip, ss, sb, out, nullptr, stream);
     else
         launch<Mode::Affine, false>(s, x, scale, bias, skip, ss, sb, out, nullptr, stream);
+}
+
+void bias_silu(Shape s, const float* x, const float* bias, float* out, cudaStream_t stream) {
+    launch<Mode::Silu, false>(s, x, nullptr, bias, nullptr, nullptr, nullptr, out, nullptr, stream);
 }
 
 }  // namespace up_metax

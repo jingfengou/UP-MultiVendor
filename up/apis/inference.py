@@ -109,7 +109,8 @@ class BaseInference:
         for name in self.fuse_modules:
             module = getattr(self.detector, name)
             module.fuse_conv_bn()
-            self.runtime.optimize_fused_inference(module)
+            options = self.config.get("runtime", {}).get("inference_options", {})
+            self.runtime.optimize_fused_inference(module, options=options)
             self._fused = True
 
     def build_saver(self):

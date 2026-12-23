@@ -148,7 +148,7 @@ class RuntimeBackend:
     def optimize_model(self, model):
         """Install optional device kernels before loading weights and building DDP."""
 
-    def optimize_fused_inference(self, module):
+    def optimize_fused_inference(self, module, *, options=None):
         """Apply platform-specific changes after folding inference weights."""
 
     def dnn_state(self):

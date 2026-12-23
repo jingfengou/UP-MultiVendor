@@ -1,11 +1,54 @@
 """CUDA Graph replay for standalone YOLO26 detection on MetaX."""
 
+from importlib.util import find_spec
+
 import torch
 from torch import nn
 
-from up.tasks.det.plugins.yolo26.models.blocks import Concat
+from up.tasks.det.plugins.yolo26.models.blocks import Concat, Conv
 from up.tasks.det.plugins.yolo26.models.model import YOLO26ForUP
 from up.utils.general.log_helper import default_logger as logger
+
+
+class BiasSiLUConv(Conv):
+    """Keep the folded convolution's weight keys and fuse its output epilogue."""
+
+    def __init__(self, source, pointwise_gemm=False):
+        nn.Module.__init__(self)
+        self.pointwise_gemm = pointwise_gemm
+        self.conv, self.bn, self.act = source.conv, source.bn, source.act
+        self.training = source.training
+
+    def forward(self, x):
+        if (
+            self.training
+            or torch.is_grad_enabled()
+            or not x.is_cuda
+            or x.dtype != torch.float32
+            or torch.is_autocast_enabled()
+            or torch.jit.is_tracing()
+            or x.numel() == 0
+        ):
+            return super().forward(x)
+        from . import _fusion
+
+        conv = self.conv
+        if (
+            self.pointwise_gemm
+            and conv.kernel_size == (1, 1)
+            and conv.stride == (1, 1)
+            and conv.padding == (0, 0)
+            and conv.groups == 1
+            and x.is_contiguous(memory_format=torch.channels_last)
+            and torch.backends.cuda.matmul.allow_tf32 == torch.backends.cudnn.allow_tf32
+        ):
+            # An ungrouped pointwise convolution is one matrix product over
+            # NHWC pixels. No im2col, padding or implicit input copy is needed.
+            y = nn.functional.linear(x.permute(0, 2, 3, 1), conv.weight[:, :, 0, 0])
+            y = y.permute(0, 3, 1, 2)
+        else:
+            y = conv._conv_forward(x, conv.weight, None)
+        return _fusion.bias_silu(y, self.conv.bias)
 
 
 def normalize_image(image, dtype):
@@ -93,6 +136,20 @@ def optimize_yolo_model(model, training):
                     act.inplace = False
 
 
+def _fuse_bias_silu(network, pointwise_gemm):
+    for parent in network.modules():
+        for name, block in parent.named_children():
+            if (
+                isinstance(block, Conv)
+                and not isinstance(block, BiasSiLUConv)
+                and isinstance(block.bn, nn.Identity)
+                and type(block.act) is nn.SiLU
+                and block.conv.bias is not None
+                and block.conv.weight.dtype == torch.float32
+            ):
+                setattr(parent, name, BiasSiLUConv(block, pointwise_gemm))
+
+
 class GraphPrediction:
     def __init__(self, network, head):
         self.network = network
@@ -142,10 +199,16 @@ class GraphPrediction:
         self.graph = graph
 
 
-def optimize_yolo26(module):
+def optimize_yolo26(module, *, pointwise_gemm=False):
     if not isinstance(module, YOLO26ForUP) or module.task != "detect":
         return
+    if not isinstance(pointwise_gemm, bool):
+        raise ValueError("runtime.inference_options.pointwise_gemm must be a boolean")
     network = module.network
+    if find_spec(__package__ + "._fusion") is not None:
+        # Different TF32 reduction orders can move detections near a threshold.
+        # Keep the convolution path by default and make GEMM an explicit choice.
+        _fuse_bias_silu(network, pointwise_gemm)
     head = network.model[-1]
     head.export = True
     network.predict = GraphPrediction(network, head)
