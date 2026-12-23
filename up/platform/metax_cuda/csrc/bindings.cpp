@@ -10,6 +10,7 @@
 #include <optional>
 #include <unordered_set>
 #include "activation.h"
+#include "resnet.h"
 #include "attention.h"
 #include "ema.h"
 #include "sgd.h"
@@ -64,6 +65,19 @@ void check_like(const Tensor& x, const Tensor& y) {
                 y.is_contiguous(x.is_contiguous() ? at::MemoryFormat::Contiguous :
                                                    at::MemoryFormat::ChannelsLast),
                 "Mismatched activation device, shape, dtype or strides");
+}
+
+Tensor residual_relu(const Tensor& path, const Tensor& shortcut) {
+    const auto dims = layout(path);
+    check_like(path, shortcut);
+    TORCH_CHECK(dims.size % 4 == 0 && path.storage_offset() % 4 == 0 &&
+                shortcut.storage_offset() % 4 == 0, "Expected aligned FP32 residual inputs");
+    const c10::cuda::CUDAGuard guard(path.device());
+    auto out = at::empty_like(path);
+    up_metax::residual_relu(path.data_ptr<float>(), shortcut.data_ptr<float>(),
+                            out.data_ptr<float>(), dims.size, at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
 }
 
 Tensor matching_cost(const Tensor& prob, const Tensor& boxes, const Tensor& labels,
@@ -590,4 +604,5 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("bias_silu", &bias_silu);
     m.def("affine_relu", &affine_relu);
     m.def("affine_relu_backward", &affine_relu_backward);
+    m.def("residual_relu", &residual_relu);
 }
