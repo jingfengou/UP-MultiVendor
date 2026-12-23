@@ -4,6 +4,28 @@ namespace up_metax {
 namespace {
 constexpr int threads = 256;
 
+// Gather a padded 3x3 NHWC neighbourhood in (row, column, channel) order.
+// Zero fill the border directly, without a padded copy of the input.
+__global__ void patches(const float4* image, float4* columns, int count, int c,
+                        int h, int w, int oh, int ow, int stride) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    const int p = i / c, channel = i % c;
+    const int row = p / ow;
+    const int y = (row % oh) * stride - 1, x = (p % ow) * stride - 1;
+    const int batch = (row / oh) * h;
+    const float4 zero = make_float4(0.f, 0.f, 0.f, 0.f);
+    #pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        #pragma unroll
+        for (int k = 0; k < 3; ++k) {
+            const bool valid = y + j >= 0 && y + j < h && x + k >= 0 && x + k < w;
+            const int src = ((batch + y + j) * w + x + k) * c + channel;
+            columns[(9*p + 3*j + k)*c + channel] = valid ? image[src] : zero;
+        }
+    }
+}
+
 __device__ float relu(float x) {
     return x < 0.f ? 0.f : x;
 }
@@ -40,6 +62,15 @@ __global__ void merge_dx(const float4* even, const float4* right, const float4* 
     }
 }
 }  // namespace
+
+void patches3x3(const float* image, float* columns, int n, int c, int h, int w,
+                int stride, cudaStream_t stream) {
+    const int oh = (h - 1) / stride + 1, ow = (w - 1) / stride + 1;
+    const int count = n * (c / 4) * oh * ow;
+    patches<<<(count + threads - 1) / threads, threads, 0, stream>>>(
+        reinterpret_cast<const float4*>(image), reinterpret_cast<float4*>(columns),
+        count, c / 4, h, w, oh, ow, stride);
+}
 
 void residual_relu(const float* path, const float* shortcut, float* result, int size,
                    cudaStream_t stream) {

@@ -31,6 +31,7 @@ def overlap_reads(loader):
     if (
         type(dataset) is ClsDataset
         and dataset.image_type == "pil"
+        and dataset.transformer is not None
         and type(dataset.image_reader) is FileSystemPILReader
         and not hasattr(dataset, "__getitems__")
     ):

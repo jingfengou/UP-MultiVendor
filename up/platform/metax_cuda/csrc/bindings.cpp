@@ -67,6 +67,21 @@ void check_like(const Tensor& x, const Tensor& y) {
                 "Mismatched activation device, shape, dtype or strides");
 }
 
+Tensor patches3x3(const Tensor& x, int64_t stride) {
+    const auto dims = layout(x);
+    TORCH_CHECK(x.is_contiguous(at::MemoryFormat::ChannelsLast) &&
+                x.size(1) % 4 == 0 && x.storage_offset() % 4 == 0 &&
+                (stride == 1 || stride == 2) && dims.size <= std::numeric_limits<int>::max() / 9,
+                "Expected aligned NHWC FP32 input and stride one or two");
+    const auto n = x.size(0), c = x.size(1), h = x.size(2), w = x.size(3);
+    const c10::cuda::CUDAGuard guard(x.device());
+    auto out = at::empty({n, (h-1)/stride+1, (w-1)/stride+1, 9*c}, x.options());
+    up_metax::patches3x3(x.data_ptr<float>(), out.data_ptr<float>(), n, c, h, w, stride,
+                         at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
+
 Tensor residual_relu(const Tensor& path, const Tensor& shortcut) {
     const auto dims = layout(path);
     check_like(path, shortcut);
@@ -647,5 +662,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("affine_relu", &affine_relu);
     m.def("affine_relu_backward", &affine_relu_backward);
     m.def("residual_relu", &residual_relu);
+    m.def("patches3x3", &patches3x3);
     m.def("stride2_dx", &stride2_dx);
 }
