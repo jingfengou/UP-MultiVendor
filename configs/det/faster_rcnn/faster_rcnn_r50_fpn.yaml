@@ -179,7 +179,7 @@ net:
               positive_percent: 0.5
       train:
         roi_predictor:
-          type: base
+          type: faster
           kwargs:
             pre_nms_score_thresh: 0.0
             pre_nms_top_n: 2000
@@ -194,7 +194,7 @@ net:
                 top_n: 1000
       test:
         roi_predictor:
-          type: base
+          type: faster
           kwargs:
             pre_nms_score_thresh: 0.0
             pre_nms_top_n: 1000
@@ -277,4 +277,5 @@ net:
             type: naive
             nms_iou_thresh: 0.5
           bbox_score_thresh: 0.0
+          pre_nms_candidates: 2048
           top_n: 100
