@@ -1,10 +1,17 @@
 """昇腾 NPU 的 UP 算子绑定。"""
 
+from importlib.util import find_spec
+
 from up.platform import torch_native
 from up.platform.native import NativeOps as NativeOpsContract
 
 from .nms import naive_nms, nms
 from .overlap import overlap
+
+if find_spec("torch_npu") is not None:
+    from torch_npu.contrib.module.roi_align import roi_align as npu_roi_align
+else:
+    npu_roi_align = None
 
 
 class NativeOps(NativeOpsContract):
@@ -32,9 +39,9 @@ class NativeOps(NativeOpsContract):
             raise ValueError("UP RoIAlign supports AVG")
         if not len(rois):
             return features[:0, :, :1, :1].expand(0, -1, pooled_h, pooled_w)
-        from torch_npu.contrib.module.roi_align import roi_align
-
-        return roi_align(
+        if npu_roi_align is None:
+            raise RuntimeError("Ascend RoIAlign requires torch_npu")
+        return npu_roi_align(
             features.contiguous(),
             rois.detach().to(features).contiguous(),
             (pooled_h, pooled_w),
