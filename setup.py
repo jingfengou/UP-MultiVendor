@@ -137,7 +137,20 @@ def extensions():
             finally:
                 self.compiler.compile = compile_sources
 
-    return [module], {"build_ext": VendorBuildExtension}
+    modules = [module]
+    if platform == "metax_cuda":
+        kernels = Path("up/platform/metax_cuda/csrc")
+        modules.append(
+            CUDAExtension(
+                "up.platform.metax_cuda._fusion",
+                sorted(
+                    str(p) for p in kernels.iterdir() if p.suffix in {".cpp", ".cu"}
+                ),
+                include_dirs=[str(kernels.resolve())],
+                extra_compile_args={"cxx": [], "nvcc": ["-O3", "--fmad=false"]},
+            )
+        )
+    return modules, {"build_ext": VendorBuildExtension}
 
 
 ext_modules, cmdclass = extensions()

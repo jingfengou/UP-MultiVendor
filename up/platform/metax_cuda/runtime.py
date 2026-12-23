@@ -1,5 +1,7 @@
 """沐曦 MACA PyTorch 运行时。"""
 
+from importlib.util import find_spec
+
 from up.runtime.backend import RuntimeBackend
 
 
@@ -21,6 +23,14 @@ class Backend(RuntimeBackend):
     @property
     def use_sparse_yolo_targets(self):
         return self.is_c500
+
+    @property
+    def yolo_kernels(self):
+        if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from . import _fusion
+
+            return _fusion
+        return None
 
     def build_muon_transform(self, orthogonalize):
         if self.is_c500:
