@@ -118,6 +118,27 @@ class TestPAPSearch(unittest.TestCase):
                 data["net"][-1]["kwargs"]["cfg"]["pap_loss"]["type"], "parameterized_ap"
             )
 
+    def test_author_policy_four_devices_keeps_global_batch_and_lr(self):
+        base = load_config(PAP_CONFIG.with_name("faster_rcnn_r50_fpn.yaml"))
+        with tempfile.TemporaryDirectory() as folder:
+            runner = PAPSearch(
+                work_dir=folder, policy="author", final_batch_size_per_gpu=16
+            )
+            config = load_config(runner.run(base, num_gpus=4, port=29700))
+            self.assertEqual(config["runtime"]["expected_world_size"], 4)
+            self.assertEqual(
+                config["dataset"]["train"]["batch_sampler"]["kwargs"]["batch_size"], 16
+            )
+            self.assertAlmostEqual(
+                config["trainer"]["optimizer"]["kwargs"]["lr"], 0.024
+            )
+            self.assertEqual(
+                base["dataset"]["train"]["batch_sampler"]["kwargs"]["batch_size"], 2
+            )
+            runner.final_batch_size_per_gpu = 0
+            with self.assertRaisesRegex(ValueError, "final_batch_size_per_gpu"):
+                runner.run(base, num_gpus=4, port=29700)
+
     def test_82_dim_round_trip(self):
         theta = [((index % 9) + 1) / 10 for index in range(THETA_DIMS)]
         decoded = decode_theta(theta)

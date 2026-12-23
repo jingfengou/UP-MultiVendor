@@ -511,12 +511,18 @@ class PAPSearch:
     policy: str | None = None
     retrain: bool = True
     final_epochs: int = 100
+    final_batch_size_per_gpu: int = 8
 
     def run(self, base_config, *, num_gpus, port):
         if not isinstance(base_config.get("net"), list) or "search" in base_config:
             raise ValueError("PAP needs a plain Faster R-CNN base recipe")
         if self.policy and self.resume:
             raise ValueError("Choose either a fixed policy or a search checkpoint")
+        if (
+            type(self.final_batch_size_per_gpu) is not int
+            or self.final_batch_size_per_gpu < 1
+        ):
+            raise ValueError("final_batch_size_per_gpu must be a positive integer")
         if self.final_epochs < 1 or not isinstance(self.retrain, bool):
             raise ValueError(
                 "final_epochs must be positive and retrain must be boolean"
@@ -547,10 +553,13 @@ class PAPSearch:
         final = materialize_policy_config(
             base_config,
             theta,
-            global_batch_size=8 * num_gpus,
+            global_batch_size=self.final_batch_size_per_gpu * num_gpus,
             pretrained=pretrained,
             run_dir=work_dir / "final_policy_retrain",
             epochs=self.final_epochs,
+        )
+        final["dataset"]["train"]["batch_sampler"]["kwargs"]["batch_size"] = (
+            self.final_batch_size_per_gpu
         )
         final["runtime"]["expected_world_size"] = num_gpus
         path = work_dir / "final_policy.yaml"
