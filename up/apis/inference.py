@@ -135,6 +135,8 @@ class BaseInference:
             MODEL_HELPER_REGISTRY.build(model_helper_cfg).to(self.runtime.device).eval()
         )
 
+        self.runtime.optimize_model(self.detector)
+
     def build_data(self):
         data_cfg = self.config["dataset"]
         assert "test" in data_cfg, "Test dataset config must need !"

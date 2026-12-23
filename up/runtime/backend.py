@@ -145,6 +145,9 @@ class RuntimeBackend:
         """Optionally accelerate a list of independent Muon matrices."""
         return None
 
+    def optimize_model(self, model):
+        """Install optional device kernels before loading weights and building DDP."""
+
     def optimize_fused_inference(self, module):
         """Apply platform-specific changes after folding inference weights."""
 

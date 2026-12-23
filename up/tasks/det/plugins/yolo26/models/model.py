@@ -137,6 +137,10 @@ class YOLO26ForUP(nn.Module):
                 else network.init_criterion()
             )
 
+    @staticmethod
+    def normalize_image(image, dtype):
+        return image.to(dtype=dtype) / 255
+
     def forward(self, batch):
         if self.deploy:
             result = self.network(batch["image"])
@@ -160,7 +164,7 @@ class YOLO26ForUP(nn.Module):
                 if self.training
                 else next(self.network.parameters()).dtype
             )
-            batch["img"] = batch["img"].to(dtype=dtype) / 255
+            batch["img"] = self.normalize_image(batch["img"], dtype)
         elif not self.training:
             batch["img"] = batch["img"].to(dtype=next(self.network.parameters()).dtype)
         if self.training:

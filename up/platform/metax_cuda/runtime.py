@@ -39,6 +39,12 @@ class Backend(RuntimeBackend):
             return MuonGraph(orthogonalize)
         return None
 
+    def optimize_model(self, model):
+        if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from .yolo26 import optimize_yolo_model
+
+            optimize_yolo_model(model, self.purpose == "training")
+
     def optimize_fused_inference(self, module):
         from .resnet import optimize_resnet
 

@@ -13,6 +13,7 @@
 #include "ema.h"
 #include "sgd.h"
 #include "muon.h"
+#include "image.h"
 #include "assignment.h"
 #include <pybind11/stl.h>
 
@@ -44,6 +45,42 @@ void check_like(const Tensor& x, const Tensor& y) {
                 y.is_contiguous(x.is_contiguous() ? at::MemoryFormat::Contiguous :
                                                    at::MemoryFormat::ChannelsLast),
                 "Mismatched activation device, shape, dtype or strides");
+}
+
+Tensor normalize_u8(const Tensor& x) {
+    TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kByte && x.is_non_overlapping_and_dense() &&
+                x.numel() > 0 && x.numel() <= std::numeric_limits<int>::max() &&
+                x.numel() % 4 == 0 && x.storage_offset() % 4 == 0,
+                "Expected a dense vector-aligned uint8 image");
+    const c10::cuda::CUDAGuard guard(x.device());
+    Tensor out = at::empty_like(x, x.options().dtype(at::kFloat), at::MemoryFormat::Preserve);
+    up_metax::normalize_u8(x.numel(), x.data_ptr<uint8_t>(), out.data_ptr<float>(),
+                           at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
+
+Tensor upsample_cat(const Tensor& x, const Tensor& skip) {
+    TORCH_CHECK(x.is_cuda() && x.device() == skip.device() && x.dim() == 4 && skip.dim() == 4 &&
+                x.scalar_type() == skip.scalar_type() && x.size(0) == skip.size(0) &&
+                (x.scalar_type() == at::kHalf || x.scalar_type() == at::kFloat) &&
+                x.numel() > 0 && skip.numel() > 0 && skip.numel() < std::numeric_limits<int>::max() &&
+                x.numel() <= (std::numeric_limits<int>::max() - skip.numel()) / 4 &&
+                x.size(2) * 2 == skip.size(2) && x.size(3) * 2 == skip.size(3),
+                "Expected two feature maps with a 2:1 spatial ratio");
+    int pack = 16 / x.element_size();
+    for (const auto& t : {x, skip})
+        TORCH_CHECK(t.is_contiguous(at::MemoryFormat::ChannelsLast) &&
+                    t.size(1) % pack == 0 && t.storage_offset() % pack == 0,
+                    "Expected aligned channels-last features");
+    const c10::cuda::CUDAGuard guard(x.device());
+    auto out = at::empty({skip.size(0), x.size(1) + skip.size(1), skip.size(2), skip.size(3)},
+                         x.options().memory_format(at::MemoryFormat::ChannelsLast));
+    up_metax::upsample_cat(skip.numel() / skip.size(1), skip.size(3), x.size(1) / pack,
+                          skip.size(1) / pack, x.data_ptr(), skip.data_ptr(), out.data_ptr(),
+                          at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
 }
 
 Tensor affine_relu(const Tensor& x, const Tensor& scale, const Tensor& bias,
@@ -374,5 +411,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("try_sgd", &try_sgd);
     m.def("muon_poly_", &muon_poly);
     m.def("try_ema", &try_ema);
+    m.def("normalize_u8", &normalize_u8);
+    m.def("upsample_cat", &upsample_cat);
     m.def("affine_relu", &affine_relu);
 }
