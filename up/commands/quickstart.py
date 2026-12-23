@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from up.utils.general.cfg_helper import merge_opts_into_cfg
+from up.utils.general.cfg_helper import configure_train_run, merge_opts_into_cfg
 from up.utils.general.yaml_loader import load_yaml
 
 PACKAGE = Path(__file__).resolve().parents[1]
@@ -106,11 +106,7 @@ def configure_inference(args, cfg, model, run):
 def configure_training(args, cfg, model, run):
     runtime = cfg["runtime"]
     world_size = args.num_gpus_per_machine * args.num_machines
-    runtime["expected_world_size"] = world_size
-    runtime["runner"].setdefault("kwargs", {})["work_dir"] = str(run)
-    cfg["saver"].update(
-        save_dir=str(run / "checkpoints"), results_dir=str(run / "results")
-    )
+    configure_train_run(cfg, run, world_size)
     if args.model == "yolo26s":
         batch = cfg["dataset"]["train"]["batch_size"] * world_size
         cfg["dataset"]["recipe"]["batch"] = batch

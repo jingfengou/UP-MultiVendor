@@ -67,6 +67,26 @@ def try_decode(val):
     return val
 
 
+def configure_train_run(cfg, run, world_size):
+    """Set the runner and saver paths for one UP training run."""
+    runtime = cfg["runtime"]
+    runtime["expected_world_size"] = world_size
+    runtime["runner"].setdefault("kwargs", {})["work_dir"] = str(run)
+    cfg["saver"].update(
+        save_dir=str(run / "checkpoints"), results_dir=str(run / "results")
+    )
+
+
+def config_index(items, key):
+    """UP net overrides can address a module by name or by its original list index."""
+    if key.lstrip("-").isdigit():
+        return int(key)
+    for index, item in enumerate(items):
+        if isinstance(item, dict) and item.get("name") == key:
+            return index
+    raise KeyError(f"No config entry named {key!r}")
+
+
 def merge_opts_into_cfg(opts, cfg):
     cfg = copy.deepcopy(cfg)
     if opts is None or len(opts) == 0:
@@ -76,7 +96,8 @@ def merge_opts_into_cfg(opts, cfg):
     keys, values = opts[0::2], opts[1::2]
     for key, val in zip(keys, values):
         logger.info(f"replacing {key}")
-        val = try_decode(val)
+        if isinstance(val, str):
+            val = try_decode(val)
         cur_cfg = cfg
         # for hooks
         if "-" in key:
@@ -102,10 +123,20 @@ def merge_opts_into_cfg(opts, cfg):
                 cur_cfg_temp[key_s[-1]] = val
                 cur_cfg.append(_cur_cfg)
         else:
-            key = key.split(".")
-            for k in key[:-1]:
-                cur_cfg = cur_cfg.setdefault(k, {})
-            cur_cfg[key[-1]] = val
+            parts = key.split(".")
+            for index, part in enumerate(parts):
+                if isinstance(cur_cfg, list):
+                    part = config_index(cur_cfg, part)
+                elif ".".join(parts[index:]) in cur_cfg:
+                    # A stage may itself contain dotted UP option names.
+                    cur_cfg[".".join(parts[index:])] = val
+                    break
+                if index == len(parts) - 1:
+                    cur_cfg[part] = val
+                elif isinstance(cur_cfg, list):
+                    cur_cfg = cur_cfg[part]
+                else:
+                    cur_cfg = cur_cfg.setdefault(part, {})
     return cfg
 
 
