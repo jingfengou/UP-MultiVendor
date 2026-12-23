@@ -59,9 +59,15 @@ class MuSGD(torch.optim.Optimizer):
         self.muon, self.sgd, self.cls_w = muon, sgd, cls_w
         self.detection = detection
         self.muon_transform = muon_transform if detection else None
+        self.group_step = getattr(self.muon_transform, "step_group", None)
 
     def _muon_inputs(self, group):
         # Keep scheduling, momentum and weight decay outside the static transform.
+        prepare = getattr(self.muon_transform, "prepare_inputs", None)
+        if prepare is not None:
+            result = prepare(self, group)
+            if result is not None:
+                return result
         inputs = []
         for parameter in group["params"]:
             if parameter.grad is None:
@@ -80,6 +86,12 @@ class MuSGD(torch.optim.Optimizer):
             )
         return inputs
 
+    def _lr(self, group, index):
+        names = group.get("param_names")
+        if names is not None and "cv3" in names[index] and "23" in names[index]:
+            return group["lr"] * self.cls_w
+        return group["lr"]
+
     @torch.no_grad()
     def step(self, closure=None):
         loss = None
@@ -92,15 +104,16 @@ class MuSGD(torch.optim.Optimizer):
                 if self.muon_transform is not None and group["use_muon"]
                 else None
             )
+            if self.group_step is not None and self.group_step(
+                self, group, transformed
+            ):
+                continue
             for index, parameter in enumerate(group["params"]):
                 if parameter.grad is None:
                     if not self.detection:
                         continue
                     parameter.grad = torch.zeros_like(parameter)
-                lr = group["lr"]
-                names = group.get("param_names")
-                if names is not None and "cv3" in names[index] and "23" in names[index]:
-                    lr *= self.cls_w
+                lr = self._lr(group, index)
                 gradient = parameter.grad
                 state = self.state[parameter]
                 momentum = group["momentum"]

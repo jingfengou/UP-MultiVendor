@@ -9,6 +9,8 @@
 #include <limits>
 #include <optional>
 #include <unordered_set>
+#include "sgd.h"
+#include "muon.h"
 #include "assignment.h"
 #include <pybind11/stl.h>
 
@@ -105,10 +107,183 @@ std::tuple<Tensor, Tensor, Tensor> assign(const Tensor& mask, const Tensor& over
     return std::make_tuple(index, foreground, weight);
 }
 
+// Writes the two native lerps directly into the momentum buffer and the
+// graph's stable FP32 input. Validate the entire list before any write.
+bool try_muon_input(const std::vector<Tensor>& inputs, const std::vector<Tensor>& grads,
+                    const std::vector<Tensor>& buffers, double momentum) {
+    const auto n = inputs.size();
+    if (!n || n != grads.size() || n != buffers.size() ||
+        !(momentum >= 0. && momentum < 1.) || c10::GradMode::is_enabled()) return false;
+    const auto device = inputs.front().device();
+    if (!device.is_cuda()) return false;
+    std::unordered_set<const void*> writes;
+    auto supported = [&](const Tensor& t) {
+        return t.device() == device && t.scalar_type() == at::kFloat &&
+               (t.is_contiguous() ||
+                (t.dim() == 4 && t.is_contiguous(at::MemoryFormat::ChannelsLast))) &&
+               !t.requires_grad() && !t.is_neg() &&
+               !t.is_inference() && !t.is_conj();
+    };
+    for (size_t i = 0; i < n; ++i) {
+        const auto& x = inputs[i];
+        const auto& g = grads[i];
+        const auto& b = buffers[i];
+        if (!supported(x) || !supported(g) || !supported(b) || x.dim() != 2 ||
+            (g.dim() != 4 && g.dim() != 2) || x.size(0) != g.size(0) ||
+            !x.numel() || x.numel() != g.numel() || g.sizes() != b.sizes() ||
+            x.numel() > std::numeric_limits<int>::max() ||
+            !writes.insert(x.storage().unsafeGetStorageImpl()).second ||
+            !writes.insert(b.storage().unsafeGetStorageImpl()).second) return false;
+    }
+    for (const auto& g : grads)
+        if (writes.count(g.storage().unsafeGetStorageImpl())) return false;
+    const c10::cuda::CUDAGuard guard(device);
+    up_metax::SgdList list{};
+    for (size_t i = 0; i < n; ++i) {
+        int k = list.count++;
+        auto& t = list.tensors[k];
+        t.param = inputs[i].data_ptr<float>();
+        t.cols = inputs[i].size(1);
+        t.spatial = grads[i].dim() == 4 ? grads[i].size(2) * grads[i].size(3) : 1;
+        t.channels = t.cols / t.spatial;
+        t.grad_last = !grads[i].is_contiguous();
+        t.param_last = !buffers[i].is_contiguous();
+        t.grad = grads[i].data_ptr<float>();
+        t.momentum = buffers[i].data_ptr<float>();
+        t.length = inputs[i].numel();
+        list.starts[k + 1] = list.starts[k] + (t.length - 1) / list.tile + 1;
+        inputs[i].unsafeGetTensorImpl()->bump_version();
+        buffers[i].unsafeGetTensorImpl()->bump_version();
+        if (list.count == list.capacity || i + 1 == n) {
+            up_metax::muon_input(list, float(1. - momentum), float(momentum),
+                                 at::cuda::getCurrentCUDAStream());
+            C10_CUDA_KERNEL_LAUNCH_CHECK();
+            list.count = 0;
+        }
+    }
+    return true;
+}
+
+bool try_sgd(const std::vector<Tensor>& params, const std::vector<Tensor>& grads,
+             const std::vector<Tensor>& buffers, const std::vector<Tensor>& directions,
+             const std::vector<double>& lrs, double muon, double sgd, double momentum,
+             double decay) {
+    const auto n = params.size();
+    TORCH_CHECK(n == grads.size() && n == buffers.size() && n == lrs.size() &&
+                (directions.empty() || n == directions.size()), "Mismatched SGD tensor lists");
+    if (!n) return true;
+    const auto device = params.front().device();
+    if (!device.is_cuda()) return false;
+    std::unordered_set<const void*> writes;
+    auto supported = [&](const Tensor& t) {
+        return t.device() == device && t.scalar_type() == at::kFloat &&
+               (t.is_contiguous() || (t.dim() == 4 && t.is_contiguous(at::MemoryFormat::ChannelsLast)));
+    };
+    for (size_t i = 0; i < n; ++i) {
+        const auto& p = params[i];
+        const auto& g = grads[i];
+        const auto& b = buffers[i];
+        if (!supported(p) || !supported(g) || !supported(b) || p.numel() == 0 ||
+            p.numel() > std::numeric_limits<int>::max() || p.dim() == 0 ||
+            g.sizes() != p.sizes() || b.sizes() != p.sizes() || b.strides() != p.strides() ||
+            !writes.insert(p.storage().unsafeGetStorageImpl()).second ||
+            !writes.insert(b.storage().unsafeGetStorageImpl()).second)
+            return false;
+        if (!directions.empty()) {
+            const auto& m = directions[i];
+            // Only square convolution kernels use the unit scaling handled here.
+            if (p.dim() != 4 || p.size(2) != p.size(3) || m.device() != device ||
+                m.scalar_type() != at::kBFloat16 || m.dim() != 2 || m.size(0) != p.size(0) ||
+                m.numel() != p.numel() || (!m.is_contiguous() && !m.t().is_contiguous()))
+                return false;
+        }
+    }
+    const c10::cuda::CUDAGuard guard(device);
+    for (const auto& t : grads)
+        if (writes.count(t.storage().unsafeGetStorageImpl())) return false;
+    up_metax::SgdList list{};
+    for (size_t i = 0; i < n; ++i) {
+        const auto& p = params[i];
+        int k = list.count++;
+        auto& t = list.tensors[k];
+        t.param = p.data_ptr<float>();
+        t.grad = grads[i].data_ptr<float>();
+        t.momentum = buffers[i].data_ptr<float>();
+        t.length = p.numel();
+        t.rows = p.size(0);
+        t.cols = t.length / t.rows;
+        t.spatial = p.dim() == 4 ? p.size(2) * p.size(3) : 1;
+        t.channels = t.cols / t.spatial;
+        t.param_last = !p.is_contiguous();
+        t.grad_last = !grads[i].is_contiguous();
+        t.sgd_lr = float(lrs[i] * (directions.empty() ? 1. : sgd));
+        if (!directions.empty()) {
+            const auto& m = directions[i];
+            t.direction = reinterpret_cast<const uint16_t*>(m.data_ptr<at::BFloat16>());
+            t.transposed = !m.is_contiguous();
+            t.muon_lr = float(lrs[i] * muon);
+        }
+        list.starts[k + 1] = list.starts[k] + (t.length - 1) / list.tile + 1;
+        p.unsafeGetTensorImpl()->bump_version();
+        buffers[i].unsafeGetTensorImpl()->bump_version();
+        if (list.count == list.capacity || i + 1 == n) {
+            up_metax::sgd(list, float(momentum), float(decay), at::cuda::getCurrentCUDAStream());
+            C10_CUDA_KERNEL_LAUNCH_CHECK();
+            list.count = 0;
+        }
+    }
+    return true;
+}
+
+// The current iterate may be transposed. All right operands are dense
+// products from mm and must not share storage with any destination.
+void muon_poly(const std::vector<Tensor>& dst, const std::vector<Tensor>& src,
+               double factor, bool add) {
+    TORCH_CHECK(dst.size() == src.size() && !dst.empty(), "Invalid Muon matrix lists");
+    auto device = dst.front().device();
+    TORCH_CHECK(device.is_cuda(), "Expected C500 Muon matrices");
+    std::unordered_set<const void*> writes;
+    for (size_t i = 0; i < dst.size(); ++i) {
+        const auto& d = dst[i];
+        const auto& s = src[i];
+        TORCH_CHECK(d.device() == device && s.device() == device &&
+                    d.scalar_type() == at::kBFloat16 && s.scalar_type() == at::kBFloat16 &&
+                    !d.requires_grad() && !s.requires_grad() && d.dim() == 2 &&
+                    d.sizes() == s.sizes() && d.numel() > 0 &&
+                    d.numel() <= std::numeric_limits<int>::max() && s.is_contiguous() &&
+                    (d.is_contiguous() || d.t().is_contiguous()) &&
+                    writes.insert(d.storage().unsafeGetStorageImpl()).second,
+                    "Invalid Muon matrix layout, dtype or destination");
+    }
+    for (const auto& s : src)
+        TORCH_CHECK(!writes.count(s.storage().unsafeGetStorageImpl()), "Aliased Muon buffers");
+    const c10::cuda::CUDAGuard guard(device);
+    up_metax::MuonList list{};
+    for (size_t i = 0; i < dst.size(); ++i) {
+        int k = list.count++;
+        const auto& d = dst[i];
+        auto& t = list.entries[k];
+        t.dst = static_cast<uint16_t*>(d.data_ptr());
+        t.src = static_cast<const uint16_t*>(src[i].data_ptr());
+        t.length = d.numel();
+        t.rows = d.size(0);
+        t.columns = d.is_contiguous() ? 0 : d.size(1);
+        list.starts[k + 1] = list.starts[k] + (t.length - 1) / list.tile + 1;
+        d.unsafeGetTensorImpl()->bump_version();
+        if (list.count == list.capacity || i + 1 == dst.size()) {
+            up_metax::muon_poly(list, float(factor), add, at::cuda::getCurrentCUDAStream());
+            C10_CUDA_KERNEL_LAUNCH_CHECK();
+            list.count = 0;
+        }
+    }
+}
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("inside", &inside);
     m.def("metrics", &metrics);
     m.def("assign", &assign);
+    m.def("try_muon_input", &try_muon_input);
+    m.def("try_sgd", &try_sgd);
+    m.def("muon_poly_", &muon_poly);
 }
