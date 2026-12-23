@@ -1,15 +1,8 @@
-"""PPO over a truncated-normal policy, matching the PAP search parameterization."""
+"""PPO over independent truncated-normal coordinates in the unit hypercube."""
 
 import math
 
 import torch
-
-from .codec import THETA_DIMS
-
-
-def default_policy_parameters():
-    curve_mu = [0.2, 0.2, 0.25, 0.25, 1 / 3, 1 / 3, 0.5, 0.5]
-    return curve_mu * 10 + [0.5, 0.5]
 
 
 def _cdf(value):
@@ -30,20 +23,19 @@ def truncated_normal_log_prob(value, mean, sigma):
 
 
 class TruncatedNormalPolicy:
-    def __init__(self, mean=None, sigma=None):
-        if mean is None:
-            mean = default_policy_parameters()
+    def __init__(self, mean, sigma=None):
+        self.dim = len(mean)
         if sigma is None:
-            sigma = [0.2] * THETA_DIMS
-        if len(mean) != THETA_DIMS or len(sigma) != THETA_DIMS:
-            raise ValueError(f"PAP policy needs {THETA_DIMS} means and scales")
-        mean = torch.tensor(mean, dtype=torch.float32).clamp(1e-6, 1 - 1e-6)
-        sigma = torch.tensor(sigma, dtype=torch.float32)
+            sigma = [0.2] * self.dim
+        mean = torch.as_tensor(mean, dtype=torch.float32)
+        sigma = torch.as_tensor(sigma, dtype=torch.float32)
+        if not self.dim or mean.ndim != 1 or sigma.shape != mean.shape:
+            raise ValueError("Policy means and scales must be equal-length vectors")
         if not torch.isfinite(mean).all() or not torch.isfinite(sigma).all():
-            raise ValueError("PAP policy parameters must be finite")
+            raise ValueError("Policy parameters must be finite")
         if (sigma <= 0).any():
-            raise ValueError("PAP policy standard deviations must be positive")
-        self.mu_logits = torch.nn.Parameter(torch.logit(mean))
+            raise ValueError("Policy standard deviations must be positive")
+        self.mu_logits = torch.nn.Parameter(torch.logit(mean, eps=1e-6))
         self.sigma = sigma
 
     @property
@@ -54,7 +46,7 @@ class TruncatedNormalPolicy:
         mean = self.mean.detach()
         alpha = _cdf(-mean / self.sigma)
         beta = _cdf((1.0 - mean) / self.sigma)
-        probability = alpha + torch.rand(count, THETA_DIMS) * (beta - alpha)
+        probability = alpha + torch.rand(count, self.dim) * (beta - alpha)
         eps = torch.finfo(probability.dtype).eps
         normal_sample = math.sqrt(2.0) * torch.erfinv(
             (2.0 * probability - 1.0).clamp(-1.0 + eps, 1.0 - eps)
@@ -62,11 +54,13 @@ class TruncatedNormalPolicy:
         return (mean + self.sigma * normal_sample).clamp(0.0, 1.0)
 
     def update(self, samples, rewards, sigma, *, lr=0.01, clip_eps=0.1, steps=100):
-        if samples.ndim != 2 or samples.shape[1] != THETA_DIMS:
-            raise ValueError(f"PPO samples must have shape [N, {THETA_DIMS}]")
+        if samples.ndim != 2 or samples.shape[1] != self.dim:
+            raise ValueError(f"PPO samples must have shape [N, {self.dim}]")
         rewards = torch.as_tensor(rewards, dtype=torch.float32).reshape(-1)
         if len(rewards) != len(samples):
-            raise ValueError("Each PAP candidate must have one reward")
+            raise ValueError("Each candidate must have one reward")
+        if not torch.isfinite(rewards).all():
+            raise ValueError("PPO rewards must be finite")
         if steps < 1 or clip_eps <= 0 or clip_eps >= 1:
             raise ValueError("Invalid PPO update settings")
         old_mean = self.mean.detach()
@@ -107,8 +101,8 @@ class TruncatedNormalPolicy:
     def load_state_dict(self, state):
         mean_logits = state["mu_logits"].detach().float().reshape(-1)
         sigma = state["sigma"].detach().float().reshape(-1)
-        if mean_logits.numel() != THETA_DIMS or sigma.numel() != THETA_DIMS:
-            raise ValueError("Saved PAP policy has an invalid dimension")
+        if mean_logits.numel() != self.dim or sigma.numel() != self.dim:
+            raise ValueError("Saved policy has an invalid dimension")
         with torch.no_grad():
             self.mu_logits.copy_(mean_logits)
         self.sigma = sigma

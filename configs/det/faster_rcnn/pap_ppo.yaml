@@ -1,0 +1,15 @@
+base: !include faster_rcnn_r50_fpn.yaml
+
+search:
+  type: pap_ppo
+  kwargs:
+    work_dir: runs/pap
+    rounds: 40
+    samples: 8
+    epochs: 1
+    workers: 8
+    gpus_per_candidate: 1
+    policy_lr: 0.01
+    clip_eps: 0.1
+    update_steps: 100
+    retrain: true

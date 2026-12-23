@@ -3,6 +3,7 @@ from up.runtime.backend import register_backend
 
 register_backend(
     "metax_cuda",
+    visibility_env="CUDA_VISIBLE_DEVICES",
     device_type="cuda",
     dist_backend="nccl",
     backend_class=__name__ + ".runtime",

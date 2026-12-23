@@ -8,6 +8,7 @@ import sys
 import torch.multiprocessing as mp
 
 from up.runtime import setup_runtime
+from up.search.builder import run_search
 from up.utils.env.dist_helper import finalize, gpu_check, setup_distributed
 from up.utils.env.launch import launch
 from up.utils.general.cfg_helper import merge_opts_into_cfg
@@ -138,6 +139,14 @@ def main(args):
 def _main(args):
     DIST_BACKEND.backend = args.backend
     cfg = load_recipe(args)
+    if "search" in cfg:
+        final_config = run_search(cfg, args)
+        if final_config is None:
+            return
+        # The exported recipe already includes the overrides used for search.
+        args.config = str(final_config)
+        args.opts = None
+        cfg = load_recipe(args)
     cfg["args"] = {
         "ddp": args.backend == "dist",
         "config_path": args.config,

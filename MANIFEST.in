@@ -1,6 +1,6 @@
 include LICENSE
-include up/tasks/det/plugins/pap/search/author_parameters.json
-include up/tasks/det/plugins/pap/search/recipe.yaml
+include up/tasks/det/plugins/pap/author_parameters.json
+include up/tasks/det/plugins/pap/recipe.yaml
 recursive-include up/extensions/csrc *.h *.cpp *.cu
 include up/tasks/det/plugins/detr/official/LICENSE
 recursive-include configs *.yaml

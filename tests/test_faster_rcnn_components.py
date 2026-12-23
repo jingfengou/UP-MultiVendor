@@ -13,12 +13,18 @@ from up.models.model_helper import ModelHelper
 from up.platform import torch_native
 from up.platform.ascend_npu.native_ops import NativeOps as AscendOps
 from up.platform.cambricon_mlu.nms import naive_nms as mlu_naive_nms
+from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
 from up.tasks.det.models.utils import matcher as matcher_module
 from up.tasks.det.models.utils.bbox_helper import vanilla_bbox_iou_overlaps
-from up.tasks.det.plugins.faster_rcnn.postprocess import BboxPost, BboxPredictor
+from up.tasks.det.plugins.faster_rcnn.postprocess import (
+    BboxPost,
+    BboxPredictor,
+)
 from up.tasks.det.plugins.faster_rcnn.supervisors import (
     build_bbox_supervisor,
 )
+from up.tasks.det.plugins.pap.codec import THETA_DIMS
+from up.tasks.det.plugins.pap.search import enable_pap
 from up.utils.general.global_flag import ALIGNED_FLAG
 from up.utils.general.yaml_loader import check_cfg, load_yaml
 
@@ -80,8 +86,6 @@ def _test_roi_align(
 
 class TestFasterRcnnTargets(unittest.TestCase):
     def test_rpn_targets_use_up_native_coder(self):
-        from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
-
         supervisor = build_roi_supervisor(
             {
                 "type": "rpn",
@@ -221,15 +225,17 @@ class TestFasterRcnnPrediction(unittest.TestCase):
 import sys
 sys.modules['up.tasks.det.plugins.pap'] = None
 sys.modules['up.tasks.det.models.losses.parameterized_ap'] = None
+import up.__main__
 from up.models.model_helper import ModelHelper
 from up.utils.general.yaml_loader import load_yaml
-model = ModelHelper(load_yaml(sys.argv[1])['net'])
+model = ModelHelper(load_yaml(sys.argv[2])['net'])
 assert model.bbox_head.fc_rcnn_cls.out_features == 81
 assert not any('pap' in k or 'reg_weight' in k for k in model.state_dict())
+assert 'up.search.ppo' not in sys.modules
 assert not any('pap.search' in k for k in sys.modules)
 """
         subprocess.run(
-            [sys.executable, "-B", "-c", command, str(CONFIG)],
+            [sys.executable, "-B", "-c", command, "train", str(CONFIG)],
             check=True,
             cwd=REPO_ROOT,
             env={**os.environ, "RESNET50_PRETRAINED": "unused.pth"},
@@ -253,9 +259,6 @@ class TestFasterRcnnIntegration(unittest.TestCase):
     def _check_model(self, pap):
         config = _baseline()
         if pap:
-            from up.tasks.det.plugins.pap.search.codec import THETA_DIMS
-            from up.tasks.det.plugins.pap.search.engine import enable_pap
-
             config = enable_pap(config, [0.5] * THETA_DIMS)
         aligned = config["runtime"]["aligned"]
         modules = {module["name"]: module for module in config["net"]}

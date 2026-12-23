@@ -10,6 +10,7 @@ from up.platform.native import build_native_ops
 _PLATFORMS = {}
 _runtime = None
 _backend_classes = {}
+_visibility_env = {}
 
 
 class RuntimeBackend:
@@ -168,6 +169,7 @@ def register_backend(
     device_type,
     dist_backend,
     device_module=None,
+    visibility_env=None,
     backend_class=RuntimeBackend,
     replace=False,
 ):
@@ -183,6 +185,14 @@ def register_backend(
         raise ValueError("Platform already registered: " + platform)
     _PLATFORMS[platform] = (device_type, dist_backend, device_module)
     _backend_classes[platform] = backend_class
+    _visibility_env[platform] = visibility_env
+
+
+def visibility_env(platform):
+    """Return the device mask variable without initializing an accelerator."""
+    if platform not in _PLATFORMS:
+        raise ValueError("Unknown runtime.platform: " + str(platform))
+    return _visibility_env[platform]
 
 
 def initialize_runtime(platform, *, purpose="training"):

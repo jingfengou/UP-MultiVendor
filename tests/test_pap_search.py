@@ -1,23 +1,31 @@
 import argparse
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import torch
 
+from up.commands import train
 from up.models.model_helper import ModelHelper
 from up.runner.base_runner import BaseRunner
-from up.tasks.det.plugins.pap.search.codec import (
+from up.search.builder import build_search
+from up.search.devices import candidate_devices
+from up.search.ppo import TruncatedNormalPolicy
+from up.tasks.det.plugins.pap.codec import (
     THETA_DIMS,
     decode_theta,
+    default_policy_parameters,
     encode_parameters,
 )
-from up.tasks.det.plugins.pap.search.engine import (
+from up.tasks.det.plugins.pap.search import (
     AUTHOR_POLICY,
+    PAPSearch,
     _candidate_result_matches,
-    _device_environment,
     _load_checkpoint,
     _save_checkpoint,
     _validate_search_signature,
@@ -30,10 +38,16 @@ from up.tasks.det.plugins.pap.search.engine import (
     search_data_paths,
     write_json,
 )
-from up.tasks.det.plugins.pap.search.policy import TruncatedNormalPolicy
 from up.utils.general.registry_factory import SUBCOMMAND_REGISTRY
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+PAP_CONFIG = REPO_ROOT / "configs/det/faster_rcnn/pap_ppo.yaml"
+
+
+def train_args(*options):
+    parser = argparse.ArgumentParser()
+    train.Train().add_subparser("train", parser.add_subparsers())
+    return parser.parse_args(["train", "--config", str(PAP_CONFIG), *options])
 
 
 class TestPAPSearch(unittest.TestCase):
@@ -62,24 +76,43 @@ class TestPAPSearch(unittest.TestCase):
         runner._hooks.assert_called_with("after_train")
 
     def test_up_command_can_apply_author_policy_without_search_arguments(self):
-        parser = argparse.ArgumentParser()
-        SUBCOMMAND_REGISTRY.get("pap")().add_subparser("pap", parser.add_subparsers())
         with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "pap.yaml"
-            args = parser.parse_args(
+            self.assertNotIn("pap", SUBCOMMAND_REGISTRY)
+            output = Path(folder) / "final_policy.yaml"
+            subprocess.run(
                 [
-                    "pap",
-                    "apply",
-                    "--policy",
-                    "author",
-                    "--output-config",
-                    str(output),
+                    sys.executable,
+                    "-B",
+                    "-m",
+                    "up",
+                    "train",
                     "--config",
-                    str(REPO_ROOT / "configs/det/faster_rcnn/faster_rcnn_r50_fpn.yaml"),
-                ]
+                    str(PAP_CONFIG),
+                    "--ng",
+                    "8",
+                    "--opts",
+                    "search.kwargs.policy",
+                    "author",
+                    "search.kwargs.work_dir",
+                    folder,
+                    "search.kwargs.retrain",
+                    "False",
+                    "runtime.platform",
+                    "metax_cuda",
+                ],
+                cwd=REPO_ROOT,
+                env={
+                    **os.environ,
+                    "RESNET50_PRETRAINED": "unused.pth",
+                    "WORLD_SIZE": "1",
+                },
+                check=True,
             )
-            args.run(args)
             data = load_config(output)
+            self.assertNotIn("search", data)
+            self.assertEqual(data["runtime"]["platform"], "metax_cuda")
+            self.assertEqual(data["runtime"]["expected_world_size"], 8)
+            self.assertAlmostEqual(data["trainer"]["optimizer"]["kwargs"]["lr"], 0.024)
             self.assertEqual(data["trainer"]["max_epoch"], 100)
             self.assertEqual(
                 data["net"][-1]["kwargs"]["cfg"]["pap_loss"]["type"], "parameterized_ap"
@@ -100,7 +133,7 @@ class TestPAPSearch(unittest.TestCase):
 
     def test_policy_update_and_checkpoint_resume(self):
         torch.manual_seed(7)
-        policy = TruncatedNormalPolicy()
+        policy = TruncatedNormalPolicy(default_policy_parameters())
         samples = policy.sample(4)
         self.assertEqual(tuple(samples.shape), (4, THETA_DIMS))
         self.assertTrue(((samples >= 0) & (samples <= 1)).all())
@@ -120,7 +153,7 @@ class TestPAPSearch(unittest.TestCase):
             _save_checkpoint(
                 checkpoint, policy, 2, [{"round": 0}], None, None, signature
             )
-            restored = TruncatedNormalPolicy()
+            restored = TruncatedNormalPolicy(default_policy_parameters())
             state = _load_checkpoint(checkpoint, restored)
             self.assertEqual(state["next_round"], 2)
             torch.testing.assert_close(restored.mean, policy.mean)
@@ -267,7 +300,7 @@ class TestPAPSearch(unittest.TestCase):
         self.assertEqual(tuple(output["dt_bboxes"].shape), (1, 7))
         self.assertTrue(torch.isfinite(output["dt_bboxes"]).all())
 
-    def test_author_parameters_and_device_group_reuse(self):
+    def test_author_parameters(self):
         author = json.loads(AUTHOR_POLICY.read_text(encoding="utf-8"))
         theta = encode_parameters(author)
         decoded = decode_theta(theta)
@@ -278,9 +311,171 @@ class TestPAPSearch(unittest.TestCase):
         for key, value in author["reg_weights"].items():
             self.assertAlmostEqual(decoded["reg_weights"][key], value, places=6)
 
-        environment, count = _device_environment("CUDA_VISIBLE_DEVICES=0,1;2,3", 1)
-        self.assertEqual(environment, {"CUDA_VISIBLE_DEVICES": "2,3"})
-        self.assertEqual(count, 2)
+    def test_device_groups_respect_budget_and_parent_mask(self):
+        for platform, key in (
+            ("nvidia", "CUDA_VISIBLE_DEVICES"),
+            ("metax_cuda", "CUDA_VISIBLE_DEVICES"),
+            ("cambricon_mlu", "MLU_VISIBLE_DEVICES"),
+            ("ascend_npu", "ASCEND_RT_VISIBLE_DEVICES"),
+        ):
+            with (
+                self.subTest(platform=platform),
+                patch.dict(os.environ, {key: "4,5,6,7"}),
+            ):
+                self.assertEqual(
+                    candidate_devices(platform, 2, 8, 1),
+                    [({key: "4"}, 1), ({key: "5"}, 1)],
+                )
+                self.assertEqual(
+                    candidate_devices(platform, 4, 2, 2),
+                    [({key: "4,5"}, 2), ({key: "6,7"}, 2)],
+                )
+                self.assertEqual(
+                    candidate_devices(platform, 4, 2, 1, key + "=5;7")[1],
+                    ({key: "7"}, 1),
+                )
+                for invalid in ("4;4", "4;0", "4;", "4;7,7"):
+                    with self.assertRaises(ValueError):
+                        candidate_devices(platform, 4, 2, 1, key + "=" + invalid)
+                with self.assertRaises(ValueError):
+                    candidate_devices(platform, 8, 8, 1)
+
+    def test_policy_supports_other_dimensions(self):
+        policy = TruncatedNormalPolicy([0.4, 0.6])
+        samples = policy.sample(3)
+        self.assertEqual(tuple(samples.shape), (3, 2))
+        policy.update(samples, [1, 0, 2], policy.sigma, steps=3)
+        with self.assertRaises(ValueError):
+            TruncatedNormalPolicy([0.2]).load_state_dict(policy.state_dict())
+
+    def test_search_uses_worker_groups_and_launches_one_final_training(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            weights = root / "pretrained.pth"
+            weights.touch()
+            for name in ("search_train2017.json", "search_val2017.json"):
+                (root / name).write_text("{}")
+            calls = {}
+
+            def candidate(command, *, env, stdout, **kwargs):
+                path = Path(command[command.index("--config") + 1])
+                index = int(path.parent.name.split("-")[-1])
+                calls[index] = (command, env["CUDA_VISIBLE_DEVICES"], load_config(path))
+                stdout.write(json.dumps({"bbox.AP": (index + 1) / 10}))
+                return subprocess.CompletedProcess(command, 0)
+
+            opts = [
+                "search.kwargs.work_dir",
+                str(root),
+                "search.kwargs.rounds",
+                "1",
+                "search.kwargs.samples",
+                "4",
+                "search.kwargs.update_steps",
+                "4",
+                "runtime.platform",
+                "metax_cuda",
+                "base.dataset.train.dataset.kwargs.meta_file",
+                str(root / "full_train.json"),
+                "dataset.train.dataset.kwargs.image_reader.kwargs.image_dir",
+                str(root),
+            ]
+            environ = {
+                "WORLD_SIZE": "1",
+                "RESNET50_PRETRAINED": str(weights),
+                "CUDA_VISIBLE_DEVICES": "4,6",
+            }
+            with (
+                patch.dict(os.environ, environ),
+                patch("subprocess.run", side_effect=candidate) as spawn,
+                patch.object(train, "setup_runtime") as setup,
+                patch.object(train, "launch") as launch,
+            ):
+                args = train_args("--ng", "2", "--opts", *opts)
+                args.run(args)
+                self.assertEqual(spawn.call_count, 4)
+                setup.assert_called_once()
+                launch.assert_called_once()
+                self.assertEqual(launch.call_args.args[1:3], (2, 1))
+                self.assertEqual([calls[i][1] for i in range(4)], ["4", "6", "4", "6"])
+                for command, _, cfg in calls.values():
+                    self.assertEqual(command[1:4], ["-m", "up", "train"])
+                    self.assertEqual(command[command.index("--ng") + 1], "1")
+                    self.assertNotIn("search", cfg)
+                    self.assertEqual(cfg["runtime"]["platform"], "metax_cuda")
+                    self.assertEqual(cfg["runtime"]["expected_world_size"], 1)
+                    self.assertEqual(cfg["runtime"]["runner"]["type"], "base")
+                    self.assertEqual(cfg["trainer"]["max_epoch"], 1)
+                    self.assertAlmostEqual(
+                        cfg["trainer"]["optimizer"]["kwargs"]["lr"], 0.003
+                    )
+                    self.assertEqual(
+                        Path(
+                            cfg["dataset"]["test"]["dataset"]["kwargs"]["meta_file"]
+                        ).name,
+                        "search_val2017.json",
+                    )
+                final = args.training_config
+                self.assertEqual(Path(args.config), root / "final_policy.yaml")
+                self.assertNotIn("search", final)
+                self.assertEqual(final["runtime"]["expected_world_size"], 2)
+                self.assertEqual(final["trainer"]["max_epoch"], 100)
+                self.assertAlmostEqual(
+                    final["trainer"]["optimizer"]["kwargs"]["lr"], 0.006
+                )
+                self.assertEqual(
+                    final["dataset"]["train"]["dataset"]["kwargs"]["meta_file"],
+                    str(root / "full_train.json"),
+                )
+                self.assertEqual(
+                    json.loads((root / "best_reward_sample.json").read_text())["ap"],
+                    0.4,
+                )
+                self.assertEqual(
+                    json.loads((root / "final_policy.json").read_text())[
+                        "completed_rounds"
+                    ],
+                    1,
+                )
+                resume = [
+                    "search.kwargs.resume",
+                    str(root / "search_state.pt"),
+                    "search.kwargs.retrain",
+                    "False",
+                ]
+                train._main(train_args("--ng", "2", "--opts", *opts, *resume))
+                self.assertEqual(spawn.call_count, 4)
+                setup.assert_called_once()
+                with self.assertRaisesRegex(ValueError, "settings differ"):
+                    train._main(
+                        train_args(
+                            "--ng",
+                            "2",
+                            "--opts",
+                            *opts,
+                            *resume,
+                            "runtime.random_seed",
+                            "73",
+                        )
+                    )
+
+    def test_search_validation_before_launch(self):
+        config = {"type": "pap_ppo", "kwargs": {"work_dir": "unused", "samples": 1}}
+        self.assertIsInstance(build_search(config), PAPSearch)
+        with (
+            patch.dict(os.environ, RESNET50_PRETRAINED="unused.pth", WORLD_SIZE="1"),
+            patch.object(train, "setup_runtime") as setup,
+        ):
+            for options in (
+                ["--evaluate"],
+                ["--nm", "2"],
+                ["--opts", "search.kwargs.samples", "1"],
+            ):
+                with self.subTest(options=options), self.assertRaises(ValueError):
+                    train._main(train_args(*options))
+            with patch.dict(os.environ, WORLD_SIZE="2"), self.assertRaises(ValueError):
+                train._main(train_args())
+            setup.assert_not_called()
 
     def test_cached_reward_requires_matching_signature(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -291,6 +486,49 @@ class TestPAPSearch(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _candidate_result_matches(path, {"epochs": 2, "world_size": 2})
 
+    def test_pending_round_resumes_without_retraining_finished_candidate(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            config = load_config(PAP_CONFIG.with_name("faster_rcnn_r50_fpn.yaml"))
+            for name in ("weights.pth", "search_train2017.json", "search_val2017.json"):
+                (root / name).touch()
+            config["saver"]["pretrain_model"] = str(root / "weights.pth")
+            dataset = config["dataset"]["train"]["dataset"]["kwargs"]
+            dataset["meta_file"] = str(root / "full.json")
+            dataset["image_reader"]["kwargs"]["image_dir"] = str(root)
+            search = PAPSearch(
+                folder, rounds=1, samples=2, update_steps=4, retrain=False
+            )
+            candidates = []
+
+            def simulate(command, *, stdout, **kwargs):
+                path = Path(command[command.index("--config") + 1])
+                candidates.append(path.parent.name)
+                if len(candidates) == 2:
+                    return subprocess.CompletedProcess(command, 1)
+                stdout.write(json.dumps({"bbox.AP": len(candidates) / 10}))
+                return subprocess.CompletedProcess(command, 0)
+
+            with (
+                patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0"),
+                patch("subprocess.run", side_effect=simulate),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "candidate training failed"):
+                    search.run(config, num_gpus=1, port=13333)
+                self.assertFalse((root / "final_policy.yaml").exists())
+                search.resume = str(root / "search_state.pt")
+                self.assertIsNone(search.run(config, num_gpus=1, port=13333))
+            self.assertEqual(
+                candidates, ["candidate-00", "candidate-01", "candidate-01"]
+            )
+            final = json.loads((root / "final_policy.json").read_text())
+            self.assertFalse(
+                torch.allclose(
+                    torch.tensor(final["theta"]),
+                    torch.tensor(default_policy_parameters()),
+                )
+            )
+
     def test_parse_up_coco_metric(self):
         log = """
 copypaste: Task bbox
@@ -298,6 +536,8 @@ copypaste: AP,AP50,AP75
 copypaste: 0.4123,0.6011,0.4522
 """
         self.assertAlmostEqual(parse_ap(log), 0.4123)
+        self.assertAlmostEqual(parse_ap(log + log.replace("0.4123", "0.4321")), 0.4321)
+        self.assertAlmostEqual(parse_ap(log + '{"bbox.AP": 0.432123}'), 0.432123)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,11 @@ CURVE_DIMS = CURVE_DIMS_PER_STAGE * 2
 THETA_DIMS = CURVE_DIMS + 2
 
 
+def default_policy_parameters():
+    curve_mu = [0.2, 0.2, 0.25, 0.25, 1 / 3, 1 / 3, 0.5, 0.5]
+    return curve_mu * (2 * CURVES_PER_STAGE) + [0.5, 0.5]
+
+
 def _unit_vector(values, expected, name):
     values = [float(value) for value in values]
     if len(values) != expected:

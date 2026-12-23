@@ -6,13 +6,16 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import torch
 import yaml
 
-from .codec import decode_theta, encode_parameters
-from .policy import TruncatedNormalPolicy
+from up.search.devices import candidate_devices
+from up.search.ppo import TruncatedNormalPolicy
+
+from .codec import decode_theta, default_policy_parameters, encode_parameters
 
 RECIPE = Path(__file__).with_name("recipe.yaml")
 AUTHOR_POLICY = Path(__file__).with_name("author_parameters.json")
@@ -270,8 +273,22 @@ def save_config(path, config):
 
 
 def parse_ap(log_text):
+    """Use the last evaluation, preferring UP's full-precision metric JSON."""
+    decoder = json.JSONDecoder()
+    start = log_text.rfind("{")
+    while start >= 0:
+        try:
+            value, _ = decoder.raw_decode(log_text, start)
+        except json.JSONDecodeError:
+            value = {}
+        for key in ("bbox.AP", "AP"):
+            if isinstance(value.get(key), (int, float)):
+                return float(value[key])
+        start = log_text.rfind("{", 0, start)
+
     lines = log_text.splitlines()
-    for index, line in enumerate(lines):
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index]
         marker = line.rfind("copypaste:")
         if marker < 0 or not line[marker:].strip().startswith("copypaste: AP,"):
             continue
@@ -284,36 +301,7 @@ def parse_ap(log_text):
                 return float(values[0])
             except (ValueError, IndexError):
                 break
-    decoder = json.JSONDecoder()
-    for start, character in enumerate(log_text):
-        if character != "{":
-            continue
-        try:
-            value, _ = decoder.raw_decode(log_text[start:])
-        except json.JSONDecodeError:
-            continue
-        for key in ("bbox.AP", "AP"):
-            if key in value and isinstance(value[key], (int, float)):
-                return float(value[key])
-        bbox = value.get("bbox")
-        if isinstance(bbox, dict) and isinstance(bbox.get("AP"), (int, float)):
-            return float(bbox["AP"])
     raise ValueError("Could not extract bbox AP from the UP training log")
-
-
-def _device_environment(specification, index):
-    if not specification:
-        return {}, None
-    name, separator, groups = specification.partition("=")
-    if not separator or not name or not groups:
-        raise ValueError("--device-groups must use ENV_NAME=group;group")
-    devices = groups.split(";")
-    if index >= len(devices):
-        raise ValueError("There are fewer device groups than PAP candidates")
-    group = devices[index].strip()
-    if not group:
-        raise ValueError("PAP worker device groups cannot be empty")
-    return {name: group}, len(group.split(","))
 
 
 def _input_identity(path):
@@ -329,14 +317,7 @@ def _input_identity(path):
     return identity
 
 
-def build_search_signature(args, config_digest, pretrained, search_inputs):
-    if args.device_groups:
-        environment_name, groups = args.device_groups.split("=", 1)
-        group_sizes = [len(group.strip().split(",")) for group in groups.split(";")]
-        active_groups = group_sizes[: min(args.workers, len(group_sizes), args.samples)]
-    else:
-        environment_name = None
-        active_groups = [args.gpus_per_candidate]
+def build_search_signature(args, config_digest, pretrained, search_inputs, devices):
     return {
         "base_config_sha256": config_digest,
         "pretrained": _input_identity(pretrained),
@@ -351,8 +332,8 @@ def build_search_signature(args, config_digest, pretrained, search_inputs):
         "update_steps": int(args.update_steps),
         "seed": int(args.seed),
         "workers": int(args.workers),
-        "device_env": environment_name,
-        "candidate_world_sizes": active_groups,
+        "device_env": next(iter(devices[0][0]), None),
+        "candidate_world_sizes": [size for _, size in devices],
     }
 
 
@@ -379,16 +360,13 @@ def run_candidate(
     val_annotations,
     train_image_root,
     val_image_root,
-    device_groups,
-    device_index,
-    default_gpus,
+    worker_env,
+    gpu_count,
     port,
     timeout,
 ):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    worker_env, group_gpus = _device_environment(device_groups, device_index)
-    gpu_count = group_gpus if group_gpus is not None else default_gpus
 
     pap_config = apply_search_recipe(
         base_config,
@@ -402,6 +380,7 @@ def run_candidate(
         pretrained=pretrained,
         run_dir=output_dir,
     )
+    pap_config["runtime"]["expected_world_size"] = gpu_count
     config_path = output_dir / "candidate.yaml"
     signature = {
         "base_config_sha256": base_config_sha256,
@@ -508,17 +487,94 @@ def _validate_search_signature(state, expected):
         raise ValueError("PAP search checkpoint settings differ from the requested run")
 
 
-def search(args):
-    base_config_path = Path(args.config).resolve()
-    base_config = load_config(base_config_path)
-    config_digest = hashlib.sha256(
-        base_config_path.read_bytes() + RECIPE.read_bytes()
-    ).hexdigest()
-    pretrained = args.pretrained or os.getenv("RESNET50_PRETRAINED")
-    if not pretrained:
-        raise ValueError(
-            "Pass --pretrained or set RESNET50_PRETRAINED to an ImageNet ResNet-50 checkpoint"
+@dataclass
+class PAPSearch:
+    """PAP search settings from search.kwargs. Candidate epochs exclude retraining."""
+
+    work_dir: str
+    rounds: int = 40
+    samples: int = 8
+    epochs: int = 1
+    workers: int = 8
+    gpus_per_candidate: int = 1
+    device_groups: str | None = None
+    timeout: int = 0
+    seed: int = 0
+    policy_lr: float = 0.01
+    clip_eps: float = 0.1
+    update_steps: int = 100
+    train_annotations: str | None = None
+    val_annotations: str | None = None
+    train_image_root: str | None = None
+    val_image_root: str | None = None
+    resume: str | None = None
+    policy: str | None = None
+    retrain: bool = True
+    final_epochs: int = 100
+
+    def run(self, base_config, *, num_gpus, port):
+        if not isinstance(base_config.get("net"), list) or "search" in base_config:
+            raise ValueError("PAP needs a plain Faster R-CNN base recipe")
+        if self.policy and self.resume:
+            raise ValueError("Choose either a fixed policy or a search checkpoint")
+        if self.final_epochs < 1 or not isinstance(self.retrain, bool):
+            raise ValueError(
+                "final_epochs must be positive and retrain must be boolean"
+            )
+        work_dir = Path(self.work_dir).expanduser().resolve()
+        pretrained = base_config["saver"].get("pretrain_model")
+        if self.policy:
+            theta = load_policy(self.policy)
+        else:
+            if self.rounds < 1 or self.samples < 2 or self.epochs < 1:
+                raise ValueError(
+                    "rounds and epochs must be positive, samples must be >= 2"
+                )
+            if not (
+                self.policy_lr > 0 and 0 < self.clip_eps < 1 and self.update_steps >= 1
+            ):
+                raise ValueError("Invalid PPO update settings")
+            if self.timeout < 0 or not 0 < port <= 65536 - self.samples:
+                raise ValueError("Invalid candidate timeout or port range")
+            devices = candidate_devices(
+                base_config["runtime"]["platform"],
+                num_gpus,
+                min(self.workers, self.samples),
+                self.gpus_per_candidate,
+                self.device_groups,
+            )
+            theta = search(self, base_config, work_dir, pretrained, devices, port)
+        final = materialize_policy_config(
+            base_config,
+            theta,
+            global_batch_size=8 * num_gpus,
+            pretrained=pretrained,
+            run_dir=work_dir / "final_policy_retrain",
+            epochs=self.final_epochs,
         )
+        final["runtime"]["expected_world_size"] = num_gpus
+        path = work_dir / "final_policy.yaml"
+        save_config(path, final)
+        print(f"final-policy training config: {path}", flush=True)
+        return path if self.retrain else None
+
+
+def load_policy(policy):
+    payload = read_json(AUTHOR_POLICY if policy == "author" else policy)
+    if "theta" in payload:
+        return payload["theta"]
+    if "policy_center_theta" in payload:
+        return payload["policy_center_theta"]
+    return encode_parameters(payload)
+
+
+def search(args, base_config, work_dir, pretrained, devices, port):
+    # Hash the expanded model and its overrides, including !include contents.
+    config_digest = hashlib.sha256(
+        json.dumps(base_config, sort_keys=True).encode("utf-8") + RECIPE.read_bytes()
+    ).hexdigest()
+    if not pretrained:
+        raise ValueError("Set saver.pretrain_model to an ImageNet ResNet-50 checkpoint")
     if not Path(pretrained).expanduser().is_file():
         raise FileNotFoundError(f"ResNet-50 checkpoint does not exist: {pretrained}")
     search_inputs = search_data_paths(
@@ -531,23 +587,11 @@ def search(args):
     for name, path in search_inputs.items():
         if not Path(path).exists():
             raise FileNotFoundError(f"PAP search {name} does not exist: {path}")
-    if args.device_groups:
-        _device_environment(args.device_groups, 0)
-        groups = args.device_groups.split("=", 1)[-1].split(";")
-        if args.workers > len(groups):
-            raise ValueError("--workers cannot exceed the number of device groups")
-        devices = [device.strip() for group in groups for device in group.split(",")]
-        if not all(devices) or len(set(devices)) != len(devices):
-            raise ValueError("--device-groups must contain nonempty, disjoint groups")
-    elif args.workers > 1:
-        raise ValueError(
-            "Parallel candidates require --device-groups ENV_NAME=group;group"
-        )
-
-    work_dir = Path(args.work_dir).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
-    signature = build_search_signature(args, config_digest, pretrained, search_inputs)
-    policy = TruncatedNormalPolicy()
+    signature = build_search_signature(
+        args, config_digest, pretrained, search_inputs, devices
+    )
+    policy = TruncatedNormalPolicy(default_policy_parameters())
     torch.manual_seed(args.seed)
     checkpoint_path = work_dir / "search_state.pt"
     history, best, next_round, pending = [], None, 0, None
@@ -583,12 +627,7 @@ def search(args):
         samples = pending["theta"]
 
         results = [None] * len(samples)
-        group_count = (
-            len(args.device_groups.split("=", 1)[-1].split(";"))
-            if args.device_groups
-            else 1
-        )
-        worker_count = min(args.workers, group_count, len(samples))
+        worker_count = len(devices)
 
         def evaluate_group(group_index, samples, worker_count, round_index, results):
             for index in range(group_index, len(samples), worker_count):
@@ -606,10 +645,9 @@ def search(args):
                     val_annotations=search_inputs["val_annotations"],
                     train_image_root=search_inputs["train_image_root"],
                     val_image_root=search_inputs["val_image_root"],
-                    device_groups=args.device_groups,
-                    device_index=group_index,
-                    default_gpus=args.gpus_per_candidate,
-                    port=args.port + index,
+                    worker_env=devices[group_index][0],
+                    gpu_count=devices[group_index][1],
+                    port=port + index,
                     timeout=args.timeout,
                 )
 
@@ -685,44 +723,7 @@ def search(args):
     if best is not None:
         best["kind"] = "highest_reward_sample"
         write_json(work_dir / "best_reward_sample.json", best)
-    final_config = materialize_policy_config(
-        base_config,
-        final["theta"],
-        global_batch_size=args.final_global_batch_size,
-        pretrained=pretrained,
-        run_dir=work_dir / "final_policy_retrain",
-    )
-    save_config(work_dir / "final_policy.yaml", final_config)
     write_json(work_dir / "history.json", history)
     print(f"final policy: {work_dir / 'final_policy.json'}")
     print(f"highest-reward sample: {work_dir / 'best_reward_sample.json'}")
-    print(f"final-policy training config: {work_dir / 'final_policy.yaml'}")
-
-
-def apply_policy(args):
-    base_config = load_config(args.config)
-    parameter_payload = read_json(
-        AUTHOR_POLICY if args.policy == "author" else args.policy
-    )
-    if "theta" in parameter_payload:
-        theta = parameter_payload["theta"]
-    elif "policy_center_theta" in parameter_payload:
-        theta = parameter_payload["policy_center_theta"]
-    else:
-        theta = encode_parameters(parameter_payload)
-    output_path = Path(args.output_config).resolve()
-    run_dir = args.run_dir or str(output_path.parent / output_path.stem)
-    config = materialize_policy_config(
-        base_config,
-        theta,
-        global_batch_size=args.global_batch_size,
-        pretrained=args.pretrained or os.getenv("RESNET50_PRETRAINED"),
-        run_dir=run_dir,
-        epochs=args.epochs,
-        train_annotations=args.train_annotations,
-        val_annotations=args.val_annotations,
-        train_image_root=args.train_image_root,
-        val_image_root=args.val_image_root,
-    )
-    save_config(output_path, config)
-    print(f"wrote PAP training config: {output_path}")
+    return final["theta"]

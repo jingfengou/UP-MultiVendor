@@ -18,6 +18,12 @@ repos:
         exclude: '\.(patch|diff)$'
       - id: check-yaml
         args: [--allow-multiple-documents]
+        exclude: ^configs/det/faster_rcnn/pap_ppo[.]yaml$
+      # UP resolves !include in load_recipe. Its integration test loads the base.
+      - id: check-yaml
+        name: check UP YAML syntax with !include
+        files: ^configs/det/faster_rcnn/pap_ppo[.]yaml$
+        args: [--unsafe]
       - id: check-json
       - id: check-toml
       - id: check-case-conflict

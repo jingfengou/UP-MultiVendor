@@ -67,6 +67,7 @@ INITIALIZER_REGISTRY = Registry()
 
 # runner
 RUNNER_REGISTRY = Registry()
+SEARCH_REGISTRY = Registry()
 
 # inferencer
 INFERENCER_REGISTRY = Registry()
