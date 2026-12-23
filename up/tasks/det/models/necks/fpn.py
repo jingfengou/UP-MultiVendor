@@ -4,7 +4,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from up.runtime import get_runtime
+from up.tasks.det.models.utils.pyramid import pyramid_conv
 from up.utils.general.registry_factory import MODULE_ZOO_REGISTRY
 from up.utils.model.initializer import initialize_from_cfg
 from up.utils.model.normalize import build_conv_norm
@@ -59,16 +59,10 @@ class FPN(nn.Module):
         initialize_from_cfg(self, initializer)
 
     def forward(self, input):
-        features = input["features"]
-        project = None
-        if self.training and torch.is_grad_enabled() and not features[0].is_cpu:
-            project = getattr(get_runtime().native_ops, "fpn_lateral", None)
-        lateral = []
-        for index, feature in enumerate(features):
-            layer = getattr(self, f"c{index + self.start_level}_lateral")
-            lateral.append(
-                layer(feature) if project is None else project(layer, feature)
-            )
+        lateral = [
+            pyramid_conv(getattr(self, f"c{index + self.start_level}_lateral"), feature)
+            for index, feature in enumerate(input["features"])
+        ]
         outputs = []
         for index in reversed(range(len(lateral))):
             if index < len(lateral) - 1:
@@ -79,7 +73,9 @@ class FPN(nn.Module):
                     align_corners=self.align_corners,
                 )
             outputs.append(
-                getattr(self, f"p{index + self.start_level}_conv")(lateral[index])
+                pyramid_conv(
+                    getattr(self, f"p{index + self.start_level}_conv"), lateral[index]
+                )
             )
         outputs.reverse()
         extra = (

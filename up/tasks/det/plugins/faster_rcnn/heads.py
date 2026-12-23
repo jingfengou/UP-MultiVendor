@@ -7,6 +7,7 @@ from torch import nn
 
 from up.extensions import build_generic_roipool
 from up.tasks.det.models.utils.assigner import map_rois_to_level
+from up.tasks.det.models.utils.pyramid import pyramid_conv
 from up.utils.general.registry_factory import (
     MODULE_PROCESS_REGISTRY,
     MODULE_ZOO_REGISTRY,
@@ -47,7 +48,7 @@ class NaiveRPN(nn.Module):
     def forward(self, input):
         predictions = []
         for feature in input["features"][: self.num_level]:
-            feature = self.relu3x3(self.conv3x3(feature))
+            feature = self.relu3x3(pyramid_conv(self.conv3x3, feature))
             cls = self.conv_cls(feature).float()
             loc = self.conv_loc(feature).float()
             predictions.append((cls, loc))

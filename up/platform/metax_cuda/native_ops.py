@@ -59,22 +59,53 @@ class _FrozenLateral(Function):
         return None, None, dw, db
 
 
-def _fpn_lateral(layer, x):
-    # Only the profiled 1x1 projection on frozen C2 uses the split reduction.
+class _PyramidConv(Function):
+    @staticmethod
+    def forward(ctx, layer, x, weight, bias):
+        ctx.save_for_backward(x, weight)
+        return layer(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight = ctx.saved_tensors
+        if torch.is_grad_enabled():
+            dx = torch.nn.grad.conv2d_input(x.shape, weight, grad, padding=1)
+            dw = torch.nn.grad.conv2d_weight(x, weight.shape, grad, padding=1)
+        else:
+            dx, dw = _fpn.pyramid_backward(x, weight, grad)
+        db = grad.sum((0, 2, 3)) if ctx.needs_input_grad[3] else None
+        return None, dx, dw, db
+
+
+def _pyramid_conv(layer, x):
+    # Only the measured FP32 paths on P2 and P3 use specialized gradients.
     if (
-        type(layer) is torch.nn.Conv2d
-        and not x.requires_grad
-        and x.shape == (16, 256, 128, 128)
+        type(layer) is not torch.nn.Conv2d
+        or not layer.weight.requires_grad
+        or x.dtype != torch.float32
+        or torch.is_autocast_enabled()
+        or torch.backends.cudnn.allow_tf32
+        or torch.backends.cuda.matmul.allow_tf32
+        or layer.stride != (1, 1)
+        or layer.groups != 1
+        or x.shape not in ((16, 256, 128, 128), (16, 256, 64, 64))
+    ):
+        return layer(x)
+    if (
+        not x.requires_grad
+        and x.shape[-1] == 128
         and x.is_contiguous(memory_format=torch.channels_last)
         and layer.weight.shape == (256, 256, 1, 1)
-        and layer.stride == (1, 1)
         and layer.padding == (0, 0)
-        and layer.weight.requires_grad
-        and x.dtype == torch.float32
-        and not torch.is_autocast_enabled()
-        and not torch.backends.cudnn.allow_tf32
     ):
         return _FrozenLateral.apply(layer, x, layer.weight, layer.bias)
+    if (
+        x.requires_grad
+        and layer.weight.shape == (256, 256, 3, 3)
+        and layer.padding == layer.dilation == (1, 1)
+        and layer.padding_mode == "zeros"
+    ):
+        return _PyramidConv.apply(layer, x, layer.weight, layer.bias)
     return layer(x)
 
 
@@ -85,7 +116,7 @@ class NativeOps(Contract):
         pap_rank = staticmethod(_pap_rank.pap_rank)
 
     if _fpn is not None:
-        fpn_lateral = staticmethod(_fpn_lateral)
+        pyramid_conv = staticmethod(_pyramid_conv)
 
     nms = staticmethod(continuous_nms)
 

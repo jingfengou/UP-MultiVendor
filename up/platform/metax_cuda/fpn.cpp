@@ -19,6 +19,10 @@ at::Tensor lateral_weight_grad(const at::Tensor& x, const at::Tensor& dy) {
     return partial(0, half) + partial(half, x.size(0) - half);
 }
 
+std::tuple<at::Tensor, at::Tensor> pyramid_backward(
+    const at::Tensor& x, const at::Tensor& weight, const at::Tensor& dy);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("lateral_weight_grad", &lateral_weight_grad);
+    m.def("pyramid_backward", &pyramid_backward);
 }
