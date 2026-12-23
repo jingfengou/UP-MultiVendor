@@ -58,6 +58,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
                                                  "vanilla nms method");
     naive_nms.def("gpu_nms", &gpu_nms, "gpu_nms (CUDA)");
     naive_nms.def("cpu_nms", &cpu_nms, "cpu_nms (CPU)");
+    naive_nms.def("grouped_mask", &grouped_nms_mask,
+                 "Presorted batch and class NMS with UP coordinates (GPU)");
     naive_nms.def("continuous_mask", &continuous_nms_mask,
                  "Sorted continuous-coordinate NMS mask (GPU)");
 

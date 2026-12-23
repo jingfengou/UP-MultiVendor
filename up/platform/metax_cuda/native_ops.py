@@ -9,6 +9,9 @@ Method contracts and the NVIDIA reference locations are in native.NativeOps.
 ResNet50 uses vendor Torch convolution/BN, not these specialized UP operators.
 """
 
+from functools import cached_property
+
+import torch
 from torch.autograd import Function
 
 from up.platform.native import NativeOps as Contract
@@ -32,6 +35,30 @@ class NativeOps(Contract):
     """Explicit MetaX bindings; legacy wrapper names do not select the binary."""
 
     nms = staticmethod(continuous_nms)
+
+    @cached_property
+    def grouped_nms(self):
+        # Older MACA extension builds can still use the original per-image path.
+        kernel = getattr(load_binary().naive_nms, "grouped_mask", None)
+        if kernel is None:
+            return None
+        self._grouped_mask = kernel
+        return self._grouped_nms
+
+    def _grouped_nms(self, boxes, ranks, threshold, limit):
+        """UP supplies descending ranks with one nonzero class per valid box."""
+        if ranks.shape[1] == 1:
+            labels = (ranks[:, 0] > 0).int()
+        else:
+            scores, classes = ranks.max(dim=1)
+            labels = torch.where(scores > 0, classes + 1, 0).int()
+            # The predictor applies a global limit after merging all classes.
+            limit = boxes.shape[1]
+        keep = self._grouped_mask(
+            boxes.contiguous(), labels.contiguous(), float(threshold), 1, limit
+        )
+        batch, index = torch.nonzero(keep, as_tuple=True)
+        return torch.stack((batch, labels[batch, index].long() - 1, index), 1)
 
     def roi_align(
         self,
