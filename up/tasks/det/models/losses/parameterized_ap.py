@@ -7,6 +7,7 @@ The H1 rank normalizer is deliberately detached as in their implementation.
 import torch
 from torch import nn
 
+from up.runtime import get_runtime
 from up.utils.general.registry_factory import LOSSES_REGISTRY
 
 CURVE_ORDER = ("H2", "I2", "I3", "I1", "H1")
@@ -38,6 +39,30 @@ def linear_interpolate(x, curve):
         torch.finfo(x.dtype).eps
     )
     return values[index] + slope * (x - knots[index])
+
+
+def _rank_coefficients(curves):
+    # H1 and H2 both use left intervals, including repeated zero knots.
+    points = torch.stack((curves[4], curves[0])).reshape(2, 6, 2)
+    left = points[:, :-1]
+    delta = points[:, 1:] - left
+    slope = delta[..., 1] / delta[..., 0].clamp_min(torch.finfo(curves.dtype).eps)
+    return torch.cat((left[..., 0], left[..., 1], slope), dim=1).contiguous()
+
+
+class _RankCurves(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, coefficients, kernel):
+        h1, h2, slope = kernel(x.contiguous(), coefficients)
+        ctx.save_for_backward(slope)
+        ctx.mark_non_differentiable(h1)
+        ctx.set_materialize_grads(False)
+        return h1, h2
+
+    @staticmethod
+    def backward(ctx, ignored, grad):
+        (slope,) = ctx.saved_tensors
+        return grad * slope, None, None
 
 
 def box_quality(predicted, target, kind="giou"):
@@ -126,19 +151,28 @@ class ParameterizedAPLoss(nn.Module):
             selected_quality = selected_quality[index]
         curves = self.ctrl_points.to(scores)
         i2 = linear_interpolate(selected_quality, curves[1])[:, None]
+        i3 = linear_interpolate(pos_quality, curves[2])
+        i1 = linear_interpolate(pos_quality, curves[3])
+        kernel = None
+        if (
+            scores.device.type in ("cuda", "mlu")
+            and scores.dtype == torch.float32
+            and not curves.requires_grad
+        ):
+            kernel = getattr(get_runtime().native_ops, "pap_rank", None)
+        if kernel is not None:
+            coefficients = _rank_coefficients(curves)
         total = scores.new_zeros(())
         for start in range(0, pos_scores.numel(), self.positive_chunk_size):
             end = start + self.positive_chunk_size
-            q = pos_quality[start:end]
             diff = ((selected[:, None] - pos_scores[None, start:end]) / 2 + 0.5).clamp(
                 0, 1
             )
-            h1 = linear_interpolate(diff, curves[4]).detach()
-            h2 = linear_interpolate(diff, curves[0])
-            i3 = linear_interpolate(q, curves[2])[None, :]
-            i1 = linear_interpolate(q, curves[3])
-            total = (
-                total
-                + (1 - i1 + (h2 * (1 - i2) * i3).sum(0) / (h1.sum(0) + 1e-8)).sum()
-            )
+            if kernel is None or diff.numel() > 2**31 - 2**20 - 1:
+                h1 = linear_interpolate(diff, curves[4]).detach()
+                h2 = linear_interpolate(diff, curves[0])
+            else:
+                h1, h2 = _RankCurves.apply(diff, coefficients, kernel)
+            numerator = (h2 * (1 - i2) * i3[None, start:end]).sum(0)
+            total = total + (1 - i1[start:end] + numerator / (h1.sum(0) + 1e-8)).sum()
         return total / (pos_scores.numel() + 1e-8) * self.loss_weight

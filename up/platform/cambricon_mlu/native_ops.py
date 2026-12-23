@@ -27,8 +27,17 @@ else:
     _rpn = None
 
 
+if _tested_mlu_version and find_spec(__package__ + "._pap_rank") is not None:
+    from . import _pap_rank
+else:
+    _pap_rank = None
+
+
 class NativeOps(NativeOpsContract):
     """Use registered MLU operators where compatible with UP semantics."""
+
+    if _pap_rank is not None:
+        pap_rank = staticmethod(_pap_rank.pap_rank)
 
     if _batch is not None:
 

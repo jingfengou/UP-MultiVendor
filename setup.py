@@ -3,6 +3,7 @@
 import copy
 import os
 import re
+import subprocess
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -67,7 +68,42 @@ def extensions():
                         extra_compile_args=["-O2", "-g0"],
                     )
                 )
-        return modules, {"build_ext": BuildExtension}
+            if (sdk / "bin/cncc").is_file() and (sdk / "include/cnrt.h").is_file():
+                source = "up/platform/cambricon_mlu/pap_rank.mlu"
+                modules.append(
+                    CppExtension(
+                        "up.platform.cambricon_mlu._pap_rank",
+                        ["up/platform/cambricon_mlu/pap_rank.cpp"],
+                        depends=[source],
+                        include_dirs=[str(root / "include"), str(sdk / "include")],
+                        library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                        libraries=["torch_mlu", "cnrt"],
+                        extra_compile_args=["-O2", "-g0"],
+                    )
+                )
+
+        class CambriconBuildExtension(BuildExtension):
+            def build_extension(self, extension):
+                if extension.name.endswith("._pap_rank"):
+                    obj = Path(self.build_temp) / "pap_rank_mlu.o"
+                    obj.parent.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(
+                        [
+                            str(sdk / "bin/cncc"),
+                            "-O3",
+                            "-fPIC",
+                            "--bang-mlu-arch=mtp_592",
+                            "-c",
+                            source,
+                            "-o",
+                            str(obj),
+                        ],
+                        check=True,
+                    )
+                    extension.extra_objects = [str(obj)]
+                return super().build_extension(extension)
+
+        return modules, {"build_ext": CambriconBuildExtension}
     if platform not in ("nvidia", "metax_cuda"):
         if build == "auto":
             return [], {}  # The vendor SDK or plugin supplies this platform's ops.
@@ -126,7 +162,7 @@ def extensions():
                 os.environ.setdefault("CUBRIDGE_HOME", str(scratch))
 
         def build_extension(self, extension):
-            if platform != "metax_cuda":
+            if platform != "metax_cuda" or extension is not module:
                 return super().build_extension(extension)
             compile_sources = self.compiler.compile
             unfused_sources = {
@@ -182,7 +218,19 @@ def extensions():
             finally:
                 self.compiler.compile = compile_sources
 
-    return [module], {"build_ext": VendorBuildExtension}
+    modules = [module]
+    if platform == "metax_cuda":
+        modules.append(
+            CUDAExtension(
+                "up.platform.metax_cuda._pap_rank",
+                ["up/platform/metax_cuda/pap_rank.cu"],
+                extra_compile_args={
+                    "cxx": ["-O2", "-g0"],
+                    "nvcc": ["-O3", "-std=c++17"],
+                },
+            )
+        )
+    return modules, {"build_ext": VendorBuildExtension}
 
 
 ext_modules, cmdclass = extensions()

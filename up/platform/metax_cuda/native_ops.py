@@ -10,6 +10,7 @@ ResNet50 uses vendor Torch convolution/BN, not these specialized UP operators.
 """
 
 from functools import cached_property
+from importlib.util import find_spec
 
 import torch
 from torch.autograd import Function
@@ -31,8 +32,17 @@ def load_binary():
     )
 
 
+if find_spec(__package__ + "._pap_rank") is not None:
+    from . import _pap_rank
+else:
+    _pap_rank = None
+
+
 class NativeOps(Contract):
     """Explicit MetaX bindings; legacy wrapper names do not select the binary."""
+
+    if _pap_rank is not None:
+        pap_rank = staticmethod(_pap_rank.pap_rank)
 
     nms = staticmethod(continuous_nms)
 
