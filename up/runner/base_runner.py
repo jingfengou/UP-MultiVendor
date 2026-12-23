@@ -300,6 +300,7 @@ class BaseRunner(object):
             builder_type = [builder_type[idx] for idx in test_pool_idxs]
         self.data_loaders = build(builder_type, cfg_data, pool, reload_cfg)
         if "train" in self.data_loaders:
+            self.runtime.optimize_train_loader(self.data_loaders["train"])
             self.set_train_epoch_size()
             self.set_train_batch_size()
 

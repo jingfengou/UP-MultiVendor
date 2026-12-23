@@ -148,6 +148,9 @@ class RuntimeBackend:
     def optimize_model(self, model):
         """Install optional device kernels before loading weights and building DDP."""
 
+    def optimize_train_loader(self, loader):
+        """Prepare optional platform-specific batch reads before workers start."""
+
     def build_prediction_writer(self, engine):
         """Optionally process and write local CPU batches in input order."""
         return None
