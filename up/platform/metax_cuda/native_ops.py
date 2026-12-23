@@ -39,11 +39,53 @@ else:
     _pap_rank = None
 
 
+if find_spec(__package__ + "._fpn") is not None:
+    from . import _fpn
+else:
+    _fpn = None
+
+
+class _FrozenLateral(Function):
+    @staticmethod
+    def forward(ctx, layer, x, weight, bias):
+        ctx.save_for_backward(x)
+        return layer(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (x,) = ctx.saved_tensors
+        dw = _fpn.lateral_weight_grad(x, grad)
+        db = grad.sum((0, 2, 3)) if ctx.needs_input_grad[3] else None
+        return None, None, dw, db
+
+
+def _fpn_lateral(layer, x):
+    # Only the profiled 1x1 projection on frozen C2 uses the split reduction.
+    if (
+        type(layer) is torch.nn.Conv2d
+        and not x.requires_grad
+        and x.shape == (16, 256, 128, 128)
+        and x.is_contiguous(memory_format=torch.channels_last)
+        and layer.weight.shape == (256, 256, 1, 1)
+        and layer.stride == (1, 1)
+        and layer.padding == (0, 0)
+        and layer.weight.requires_grad
+        and x.dtype == torch.float32
+        and not torch.is_autocast_enabled()
+        and not torch.backends.cudnn.allow_tf32
+    ):
+        return _FrozenLateral.apply(layer, x, layer.weight, layer.bias)
+    return layer(x)
+
+
 class NativeOps(Contract):
     """Explicit MetaX bindings; legacy wrapper names do not select the binary."""
 
     if _pap_rank is not None:
         pap_rank = staticmethod(_pap_rank.pap_rank)
+
+    if _fpn is not None:
+        fpn_lateral = staticmethod(_fpn_lateral)
 
     nms = staticmethod(continuous_nms)
 

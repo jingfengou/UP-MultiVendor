@@ -17,7 +17,12 @@ if build == "cambricon_mlu":
     from torch.utils.cpp_extension import BuildExtension, CppExtension
 elif platform in ("nvidia", "metax_cuda"):
     from torch import _utils_internal
-    from torch.utils.cpp_extension import CUDA_HOME, BuildExtension, CUDAExtension
+    from torch.utils.cpp_extension import (
+        CUDA_HOME,
+        BuildExtension,
+        CppExtension,
+        CUDAExtension,
+    )
 
 
 def requirements(name):
@@ -221,6 +226,13 @@ def extensions():
 
     modules = [module]
     if platform == "metax_cuda":
+        modules.append(
+            CppExtension(
+                "up.platform.metax_cuda._fpn",
+                ["up/platform/metax_cuda/fpn.cpp"],
+                extra_compile_args=["-O2", "-g0"],
+            )
+        )
         modules.append(
             CUDAExtension(
                 "up.platform.metax_cuda._pap_rank",

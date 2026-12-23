@@ -1,6 +1,6 @@
 include LICENSE
 recursive-include up/platform/cambricon_mlu *.cpp *.mlu
-recursive-include up/platform/metax_cuda *.cu
+recursive-include up/platform/metax_cuda *.cu *.cpp
 recursive-include up/extensions/csrc *.h *.cpp *.cu
 include up/tasks/det/plugins/detr/official/LICENSE
 recursive-include configs *.yaml *.json
