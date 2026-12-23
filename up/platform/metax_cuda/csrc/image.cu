@@ -3,6 +3,25 @@
 namespace up_metax {
 namespace {
 
+__device__ float unpad(float coord, float pad, float inverse, float upper) {
+    float v = (coord - pad) * inverse;
+    return v < 0.f ? 0.f : (v > upper ? upper : v);
+}
+
+__global__ void restore(const float* src, float* out, int count, BoxBatch transforms) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count) return;
+    int image = blockIdx.y;
+    int base = 6 * (image * count + i);
+    BoxTransform t = transforms.images[image];
+    out[base] = unpad(src[base], t.pad_x, t.inverse, t.width);
+    out[base + 1] = unpad(src[base + 1], t.pad_y, t.inverse, t.height);
+    out[base + 2] = unpad(src[base + 2], t.pad_x, t.inverse, t.width);
+    out[base + 3] = unpad(src[base + 3], t.pad_y, t.inverse, t.height);
+    out[base + 4] = src[base + 4];
+    out[base + 5] = src[base + 5];
+}
+
 __global__ void convert(int n, const uchar4* src, float4* out) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
@@ -29,6 +48,11 @@ __global__ void nearest_cat(int pixels, int width, int first, int second,
 }
 
 }  // namespace
+
+void restore_boxes(const float* src, float* out, int batch, int count,
+                   const BoxBatch& transforms, cudaStream_t stream) {
+    restore<<<dim3((count + 127) / 128, batch), 128, 0, stream>>>(src, out, count, transforms);
+}
 
 void normalize_u8(int size, const unsigned char* src, float* out, cudaStream_t stream) {
     convert<<<(size - 1) / 1024 + 1, 256, 0, stream>>>(

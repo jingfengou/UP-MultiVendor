@@ -60,6 +60,26 @@ Tensor normalize_u8(const Tensor& x) {
     return out;
 }
 
+Tensor restore_boxes(const Tensor& decoded, const std::vector<std::array<double, 5>>& shapes) {
+    TORCH_CHECK(decoded.is_cuda() && decoded.scalar_type() == at::kFloat && decoded.dim() == 3 &&
+                decoded.size(2) == 6 && decoded.size(0) == int64_t(shapes.size()) &&
+                decoded.is_contiguous() && !decoded.requires_grad() && decoded.numel() > 0 &&
+                decoded.numel() <= std::numeric_limits<int>::max() &&
+                shapes.size() <= up_metax::BoxBatch::kCapacity, "Expected FP32 YOLO detections");
+    up_metax::BoxBatch transforms{};
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        auto [x, y, gain, width, height] = shapes[i];
+        TORCH_CHECK(gain > 0 && width > 0 && height > 0, "Invalid scaling geometry");
+        transforms.images[i] = {float(x), float(y), float(1. / gain), float(width), float(height)};
+    }
+    const c10::cuda::CUDAGuard guard(decoded.device());
+    auto out = at::empty_like(decoded);
+    up_metax::restore_boxes(decoded.data_ptr<float>(), out.data_ptr<float>(), decoded.size(0),
+                            decoded.size(1), transforms, at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
+
 Tensor upsample_cat(const Tensor& x, const Tensor& skip) {
     TORCH_CHECK(x.is_cuda() && x.device() == skip.device() && x.dim() == 4 && skip.dim() == 4 &&
                 x.scalar_type() == skip.scalar_type() && x.size(0) == skip.size(0) &&
@@ -422,6 +442,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("muon_poly_", &muon_poly);
     m.def("try_ema", &try_ema);
     m.def("normalize_u8", &normalize_u8);
+    m.def("restore_boxes", &restore_boxes);
     m.def("upsample_cat", &upsample_cat);
     m.def("bias_silu", &bias_silu);
     m.def("affine_relu", &affine_relu);
