@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,6 +17,7 @@ from up.platform.cambricon_mlu.nms import naive_nms as mlu_naive_nms
 from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
 from up.tasks.det.models.utils import matcher as matcher_module
 from up.tasks.det.models.utils.bbox_helper import vanilla_bbox_iou_overlaps
+from up.tasks.det.models.utils.box_sampler import KeepBatchRoiSampler
 from up.tasks.det.plugins.faster_rcnn.postprocess import (
     BboxPost,
     BboxPredictor,
@@ -27,6 +29,11 @@ from up.tasks.det.plugins.pap.codec import THETA_DIMS
 from up.tasks.det.plugins.pap.search import enable_pap
 from up.utils.general.global_flag import ALIGNED_FLAG
 from up.utils.general.yaml_loader import check_cfg, load_yaml
+
+if find_spec("up.platform.cambricon_mlu._sampling") is not None:
+    from up.platform.cambricon_mlu._sampling import randperm_prefix
+else:
+    randperm_prefix = None
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CONFIG = REPO_ROOT / "configs/det/faster_rcnn/faster_rcnn_r50_fpn.yaml"
@@ -85,6 +92,34 @@ def _test_roi_align(
 
 
 class TestFasterRcnnTargets(unittest.TestCase):
+    def test_sampler_preserves_indices_and_generator_state(self):
+        sampler = KeepBatchRoiSampler(256, 0.5)
+        target = torch.tensor([0] * 130 + [-2] * 8 + [-1] * 10000)
+        with torch.random.fork_rng(devices=[]):
+            before = torch.get_rng_state()
+            positive = torch.randperm(130)[:128]
+            negative = torch.randperm(10000)[:128] + 138
+            after = torch.get_rng_state()
+            torch.set_rng_state(before)
+            pos, neg = sampler.sample(target)
+            self.assertTrue(torch.equal(pos, positive))
+            self.assertTrue(torch.equal(neg, negative))
+            self.assertTrue(torch.equal(torch.get_rng_state(), after))
+
+    @unittest.skipIf(randperm_prefix is None, "optional MLU extension")
+    def test_mlu_shuffle_prefix_respects_seed_and_advances_generator(self):
+        with torch.random.fork_rng(devices=[]):
+            for seed in (42, 43, 42):
+                torch.manual_seed(seed)
+                for n, k in [(257, 128), (8192, 1), (8193, 512), (257671, 128)]:
+                    before = torch.get_rng_state()
+                    generator = torch.Generator().set_state(before)
+                    expected = torch.randperm(n, generator=generator)[:k]
+                    self.assertTrue(torch.equal(randperm_prefix(n, k), expected))
+                    self.assertFalse(torch.equal(torch.get_rng_state(), before))
+            with self.assertRaises(RuntimeError):
+                randperm_prefix(10, 11)
+
     def test_rpn_targets_use_up_native_coder(self):
         supervisor = build_roi_supervisor(
             {

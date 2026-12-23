@@ -7,6 +7,16 @@ from pathlib import Path
 
 from setuptools import find_packages, setup
 
+build = os.getenv("UP_BUILD_PLATFORM", "auto" if os.getenv("PLATFORM") else "none")
+platform = os.environ.get("PLATFORM") if build == "auto" else build
+
+# Pure Python installs must work without importing PyTorch build tools.
+if build == "cambricon_mlu":
+    from torch.utils.cpp_extension import BuildExtension, CppExtension
+elif platform in ("nvidia", "metax_cuda"):
+    from torch import _utils_internal
+    from torch.utils.cpp_extension import CUDA_HOME, BuildExtension, CUDAExtension
+
 
 def requirements(name):
     lines = Path("requirements", name).read_text(encoding="utf-8").splitlines()
@@ -14,22 +24,28 @@ def requirements(name):
 
 
 def extensions():
-    build = os.getenv("UP_BUILD_PLATFORM", "auto" if os.getenv("PLATFORM") else "none")
-    platform = os.environ.get("PLATFORM") if build == "auto" else build
     if not platform:
         raise ValueError(
             "Set PLATFORM to the runtime platform name before installing UP"
         )
     if platform == "none":
         return [], {}
+    # The prefix optimization depends on the CPU shuffle used in this MLU
+    # runtime. Keep the existing pure-Python wheel for automatic builds.
+    if build == "cambricon_mlu":
+        module = CppExtension(
+            "up.platform.cambricon_mlu._sampling",
+            ["up/platform/cambricon_mlu/sampling.cpp"],
+            extra_compile_args=["-O3"],
+        )
+        modules = [module]
+        return modules, {"build_ext": BuildExtension}
     if platform not in ("nvidia", "metax_cuda"):
         if build == "auto":
             return [], {}  # The vendor SDK or plugin supplies this platform's ops.
-        raise ValueError("UP_BUILD_PLATFORM accepts auto, none, nvidia or metax_cuda")
-    # Import build tools only for an explicit native build; no GPU probe.
-    from torch import _utils_internal
-    from torch.utils.cpp_extension import CUDA_HOME, BuildExtension, CUDAExtension
-
+        raise ValueError(
+            "UP_BUILD_PLATFORM accepts auto, none, nvidia, metax_cuda or cambricon_mlu"
+        )
     is_maca = bool(getattr(_utils_internal, "USE_MACA", False))
     if is_maca != (platform == "metax_cuda"):
         raise RuntimeError(

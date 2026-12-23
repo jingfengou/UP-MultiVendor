@@ -93,6 +93,10 @@ class RuntimeBackend:
         allocated = self.module.memory_allocated(device)
         return needed_memory < total - allocated - reserve_bytes
 
+    def randperm_prefix(self, n, count, device):
+        """只返回采样需要的前 count 个索引，保持 randperm 的随机数消耗。"""
+        return torch.randperm(n, device=device)[:count]
+
     def configure_dnn(self, options=None, legacy_nocudnn=None):
         """应用配方中的 DNN 开关。非 CUDA 设备遇到显式设置时报告不支持。"""
         options = dict(options or {})

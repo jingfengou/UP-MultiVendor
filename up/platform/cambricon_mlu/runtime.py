@@ -1,10 +1,21 @@
 """Cambricon MLU runtime entry selected by runtime.platform=cambricon_mlu."""
 
 import warnings
+from importlib.util import find_spec
 
 import torch
 
 from up.runtime.backend import RuntimeBackend
+
+# This release repeats the same randperm for a given length across seeds.
+_tested_mlu_version = False
+_randperm_prefix = None
+if torch.__version__.split("+")[0] == "2.11.0" and find_spec("torch_mlu") is not None:
+    import torch_mlu
+
+    _tested_mlu_version = torch_mlu.__version__.split("+")[0] == "1.33.1"
+    if _tested_mlu_version and find_spec(__package__ + "._sampling") is not None:
+        from ._sampling import randperm_prefix as _randperm_prefix
 
 
 class Backend(RuntimeBackend):
@@ -13,6 +24,13 @@ class Backend(RuntimeBackend):
     @property
     def dataloader_pin_memory(self):
         return False
+
+    def randperm_prefix(self, n, count, device):
+        if not _tested_mlu_version or device.type != "mlu":
+            return super().randperm_prefix(n, count, device)
+        if _randperm_prefix is not None and 0 < count < n <= 2_000_000:
+            return _randperm_prefix(n, count).to(device)
+        return torch.randperm(n, device="cpu")[:count].to(device)
 
     def configure_dnn(self, options=None, legacy_nocudnn=None):
         """Apply the supported CNNL and MLU matmul policies."""
