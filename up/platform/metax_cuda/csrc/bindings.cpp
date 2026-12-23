@@ -10,6 +10,7 @@
 #include <optional>
 #include <unordered_set>
 #include "activation.h"
+#include "attention.h"
 #include "ema.h"
 #include "sgd.h"
 #include "muon.h"
@@ -20,6 +21,23 @@
 namespace {
 using at::Tensor;
 using Optional = std::optional<Tensor>;
+
+// Allocate the initial value of baddbmm directly in the output buffer.
+Tensor attention_bias(const Tensor& mask, int64_t heads, int64_t queries) {
+    TORCH_CHECK(mask.is_cuda() && mask.scalar_type() == at::kBool && mask.dim() == 2 &&
+                mask.is_contiguous(), "Expected a contiguous C500 padding mask");
+    const auto batch = mask.size(0), keys = mask.size(1);
+    constexpr auto limit = std::numeric_limits<int>::max();
+    TORCH_CHECK(batch > 0 && batch <= 65535 && keys > 0 && keys <= 65535 &&
+                heads > 0 && heads <= 128 && queries > 0 &&
+                queries <= limit / batch / heads / keys, "Invalid attention dimensions");
+    const c10::cuda::CUDAGuard guard(mask.device());
+    auto out = at::empty({batch * heads, queries, keys}, mask.options().dtype(at::kFloat));
+    up_metax::expand_padding(mask.data_ptr<bool>(), out.data_ptr<float>(), batch,
+                             heads * queries, keys, at::cuda::getCurrentCUDAStream());
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return out;
+}
 
 up_metax::Shape layout(const Tensor& x) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kFloat && x.dim() == 4,
@@ -505,6 +523,7 @@ void muon_poly(const std::vector<Tensor>& dst, const std::vector<Tensor>& src,
 }  // namespace
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.def("attention_bias", &attention_bias);
     m.def("inside", &inside);
     m.def("metrics", &metrics);
     m.def("assign", &assign);

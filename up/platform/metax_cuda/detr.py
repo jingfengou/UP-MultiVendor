@@ -16,6 +16,7 @@ from up.tasks.det.plugins.detr.official.data import transforms as T
 from up.tasks.det.plugins.detr.official.misc import NestedTensor
 
 from . import _fusion
+from .attention import PaddedSelfAttention, optimize_padding
 
 
 class _DetrBatch:
@@ -208,10 +209,24 @@ class FrozenBottleneck(Bottleneck):
         return _activate(y, self.bn3, self.downsample[0](x), self.downsample[1])
 
 
+def _skip_attention_average(module, args, kwargs):
+    # Official DETR consumes only attn_output. Keep the same baddbmm, mask,
+    # softmax and dropout implementation, skipping just the unused head mean.
+    if len(args) < 7:
+        kwargs.setdefault("average_attn_weights", False)
+    return args, kwargs
+
+
 def optimize_detr(model):
     for module in model.modules():
         if not isinstance(module, OfficialDetr):
             continue
+        optimize_padding(module.detector.transformer)
+        for attention in module.detector.transformer.modules():
+            if type(attention) in (nn.MultiheadAttention, PaddedSelfAttention):
+                attention.register_forward_pre_hook(
+                    _skip_attention_average, with_kwargs=True
+                )
         body = module.detector.backbone[0].body
         pool = body.maxpool
         if (
