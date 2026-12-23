@@ -51,6 +51,12 @@ class Backend(RuntimeBackend):
 
                 optimize_resnet_training(model)
 
+    def optimize_train_loader(self, loader):
+        if self.is_c500 and self.purpose == "training":
+            from .classification import overlap_reads
+
+            overlap_reads(getattr(loader, "loader", loader))
+
     def build_prediction_writer(self, engine):
         if self.use_fused_inference and find_spec(__package__ + "._fusion") is not None:
             from .records import build_writer
