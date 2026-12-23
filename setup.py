@@ -3,6 +3,7 @@
 import copy
 import os
 import re
+from importlib.util import find_spec
 from pathlib import Path
 
 from setuptools import find_packages, setup
@@ -39,6 +40,33 @@ def extensions():
             extra_compile_args=["-O3"],
         )
         modules = [module]
+        mlu = find_spec("torch_mlu")
+        sdk = Path(os.environ.get("NEUWARE_HOME", "/usr/local/neuware"))
+        if mlu is not None and (sdk / "include/cnnl.h").is_file():
+            root = Path(mlu.origin).parent / "csrc"
+            modules.append(
+                CppExtension(
+                    "up.platform.cambricon_mlu._batch",
+                    ["up/platform/cambricon_mlu/batch.cpp"],
+                    include_dirs=[str(root / "include"), str(sdk / "include")],
+                    library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                    libraries=["torch_mlu", "cnnl"],
+                    extra_compile_args=["-O2", "-g0"],
+                )
+            )
+            if (sdk / "include/mlu_op.h").is_file() and (
+                sdk / "lib64/libmluops.so"
+            ).exists():
+                modules.append(
+                    CppExtension(
+                        "up.platform.cambricon_mlu._rpn",
+                        ["up/platform/cambricon_mlu/rpn.cpp"],
+                        include_dirs=[str(root / "include"), str(sdk / "include")],
+                        library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                        libraries=["torch_mlu", "mluops"],
+                        extra_compile_args=["-O2", "-g0"],
+                    )
+                )
         return modules, {"build_ext": BuildExtension}
     if platform not in ("nvidia", "metax_cuda"):
         if build == "auto":
