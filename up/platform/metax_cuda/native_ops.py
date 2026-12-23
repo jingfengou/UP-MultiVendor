@@ -16,6 +16,7 @@ import torch
 from torch.autograd import Function
 
 from up.platform.native import NativeOps as Contract
+from up.utils.general.global_flag import ALIGNED_FLAG
 
 from .nms import nms as continuous_nms
 
@@ -65,7 +66,11 @@ class NativeOps(Contract):
             # The predictor applies a global limit after merging all classes.
             limit = boxes.shape[1]
         keep = self._grouped_mask(
-            boxes.contiguous(), labels.contiguous(), float(threshold), 1, limit
+            boxes.contiguous(),
+            labels.contiguous(),
+            float(threshold),
+            ALIGNED_FLAG.offset,
+            limit,
         )
         batch, index = torch.nonzero(keep, as_tuple=True)
         return torch.stack((batch, labels[batch, index].long() - 1, index), 1)
@@ -83,8 +88,6 @@ class NativeOps(Contract):
         aligned,
     ):
         """ROI sampling and feature backward; preserve UP's alignment setting."""
-        from up.utils.general.global_flag import ALIGNED_FLAG
-
         if aligned != ALIGNED_FLAG.aligned:
             raise ValueError("Alignment must match the selected UP configuration")
         from up.extensions.python.roi_align import RoIAlignFunction
@@ -157,8 +160,6 @@ class NativeOps(Contract):
 
     def naive_nms(self, dets, thresh, *, offset):
         """Sorted, offset-aware NMS; preserve the original mask/selection path."""
-        from up.utils.general.global_flag import ALIGNED_FLAG
-
         if offset != ALIGNED_FLAG.offset:
             raise ValueError("Alignment must match the selected UP configuration")
         from up.extensions.python.nms import _nvidia_naive_nms

@@ -31,7 +31,7 @@ def _grouped_nms(tensor):
     if (
         tensor.device.type == "cpu"
         or tensor.dtype != torch.float32
-        or ALIGNED_FLAG.offset != 1
+        or ALIGNED_FLAG.offset not in (0, 1)
     ):
         return None
     return getattr(get_runtime().native_ops, "grouped_nms", None)
@@ -72,7 +72,9 @@ class FasterRoiPredictor(RoiPredictor):
         groups = len(anchors) * batch
         prepare = None
         if scores[0].device.type != "cpu" and self.roi_min_size == 0:
-            prepare = getattr(get_runtime().native_ops, "rpn_proposals", None)
+            # Old native binaries only support inclusive coordinates.
+            name = "rpn_proposals_aligned" if ALIGNED_FLAG.aligned else "rpn_proposals"
+            prepare = getattr(get_runtime().native_ops, name, None)
         if prepare is not None and all(
             x.dtype == torch.float32 for x in (*anchors, *offsets, *scores)
         ):
@@ -80,7 +82,8 @@ class FasterRoiPredictor(RoiPredictor):
             for image in info:
                 h, w = image[:2]
                 dw, dh = image[6:8] if len(image) >= 8 else (0, 0)
-                bounds.append([[w - 1 + dw, h - 1 + dh]])
+                offset = ALIGNED_FLAG.offset
+                bounds.append([[w - offset + dw, h - offset + dh]])
             dets = prepare(anchors, offsets, scores, anchors[0].new_tensor(bounds), k)
             if dets is None:
                 return None
@@ -110,12 +113,18 @@ class FasterRoiPredictor(RoiPredictor):
 
         ranks = torch.arange(k, 0, -1, device=dets.device, dtype=dets.dtype)
         ranks = ranks.expand(groups, 1, k).contiguous()
+        if prepare is not None and ALIGNED_FLAG.offset == 0:
+            # The native filter pads short proposal lists with zero-area boxes.
+            valid = (dets[..., 2:4] > dets[..., :2]).all(2)
+            ranks.masked_fill_(~valid[:, None], 0)
         for level, anchor in enumerate(anchors):
             if len(anchor) < k:
                 ranks[level * batch : (level + 1) * batch, :, len(anchor) :] = 0
 
         limit = min(k, self.post_nms_top_n) if self.post_nms_top_n > 0 else k
         keep = op(dets[..., :4], ranks, self.nms_cfg["nms_iou_thresh"], limit)
+        if not keep.numel():
+            return None
         group, _, index = keep.long().unbind(1)
         selected = dets[group, index]
         image = (group % batch).to(selected)[:, None]
@@ -316,8 +325,8 @@ class BboxPredictor:
         self.share_location = share_location
         self.pre_nms_candidates = pre_nms_candidates
 
-    def _batched_prefix(self, rois, scores, location, info, op):
-        foreground = scores[:, 1:]
+    def _batched_prefix(self, rois, scores, location, info, op, start_index=1):
+        foreground = scores[:, start_index:]
         classes = foreground.size(1)
         # A lower-ranked tie cannot change any strictly higher detection.
         # Retry a larger prefix only when suppression leaves too few boxes.
@@ -327,7 +336,8 @@ class BboxPredictor:
             values, ids = foreground.flatten().topk(k + 1, sorted=True)
             labels = ids[:k] % classes + 1
             rows = ids[:k] // classes
-            offsets = location.reshape(len(rois), -1, 4)[rows, labels]
+            columns = labels + start_index - 1
+            offsets = location.reshape(len(rois), -1, 4)[rows, columns]
             boxes = offset2bbox(rois[rows, 1:5], offsets, **self.bbox_normalize)
             boxes = clip_bbox(boxes, info)
             ranks = torch.arange(k, 0, -1, device=boxes.device, dtype=boxes.dtype)
@@ -336,12 +346,19 @@ class BboxPredictor:
             kept = op(
                 boxes[None], confidence[None], self.nms["nms_iou_thresh"], self.top_n
             )
-            if len(kept) < self.top_n:
+            # The full sigmoid path only sorts when it drops at least one box.
+            needed = self.top_n + int(start_index == 0)
+            if len(kept) < needed:
                 continue
-            order = kept[:, 2].long().topk(self.top_n, largest=False).values
+            ranked = kept[:, 2].long().topk(needed, largest=False).values
+            order = ranked[: self.top_n]
             ties = (values[:-1] == values[1:]) & (ranks >= k - order[-1])
             chosen = values.index_select(0, order)
-            if ties.any() | (chosen[-1] <= 0) | ~values.isfinite().all():
+            if (
+                ties.any()
+                | (values[ranked[-1]] <= self.threshold)
+                | ~values.isfinite().all()
+            ):
                 return None
             return torch.cat(
                 (
@@ -406,6 +423,20 @@ class BboxPredictor:
             return {"dt_bboxes": rois.new_zeros((1, 7))}
         class_scores, location = predictions
         if (
+            start_index == 0
+            and 0 < self.top_n <= self.pre_nms_candidates
+            and not self.share_location
+            and self.threshold >= 0
+            and self.nms["type"] == "naive"
+            and 0 <= self.nms["nms_iou_thresh"] <= 1
+            and location.shape[1] == 4 * class_scores.shape[1]
+        ):
+            op = _grouped_nms(class_scores)
+            if op is not None:
+                return self._predict_images(
+                    rois, class_scores, location, image_info, start_index, op
+                )
+        if (
             0 < self.top_n <= self.pre_nms_candidates
             and len(image_info) == 1
             and start_index == 1
@@ -417,17 +448,38 @@ class BboxPredictor:
             result = self._predict_prefix(rois, class_scores, location, image_info[0])
             if result is not None:
                 return {"dt_bboxes": result}
-        boxes = offset2bbox(
-            rois[:, 1:5],
-            location,
-            **self.bbox_normalize,
+        return self._predict_images(
+            rois, class_scores, location, image_info, start_index
         )
-        boxes = boxes.view(len(rois), -1, 4)
-        if self.share_location:
-            boxes = boxes.expand(-1, class_scores.shape[1], -1)
+
+    def _predict_images(
+        self, rois, class_scores, location, image_info, start_index, op=None
+    ):
         results = []
-        for image in range(len(image_info)):
+        boxes = None
+        for image, info in enumerate(image_info):
             image_mask = rois[:, 0].long() == image
+            if op is not None:
+                rows = torch.nonzero(image_mask).flatten()
+                if rows.numel() == 0:
+                    continue
+                prefix = self._batched_prefix(
+                    rois[rows],
+                    class_scores[rows],
+                    location[rows],
+                    info,
+                    op,
+                    start_index,
+                )
+                if prefix is not None:
+                    prefix[:, 0] = image
+                    results.append(prefix)
+                    continue
+            if boxes is None:
+                boxes = offset2bbox(rois[:, 1:5], location, **self.bbox_normalize)
+                boxes = boxes.view(len(rois), -1, 4)
+                if self.share_location:
+                    boxes = boxes.expand(-1, class_scores.shape[1], -1)
             image_boxes, image_scores = boxes[image_mask], class_scores[image_mask]
             detections = []
             for cls in range(start_index, class_scores.shape[1]):

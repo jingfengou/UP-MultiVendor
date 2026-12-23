@@ -53,6 +53,8 @@ class NativeOps(NativeOpsContract):
 
     if _rpn is not None:
         rpn_proposals = staticmethod(_rpn.proposals)
+        if hasattr(_rpn, "proposals_aligned"):
+            rpn_proposals_aligned = staticmethod(_rpn.proposals_aligned)
         encode_box_targets = staticmethod(_rpn.encode_targets)
 
     @staticmethod

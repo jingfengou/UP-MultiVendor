@@ -48,10 +48,9 @@ at::Tensor encode_targets(const at::Tensor& a, const at::Tensor& b, int offset) 
 }
 
 // XY-paired regression, channel-last box data and original per-level ordering.
-at::Tensor proposals(const std::vector<at::Tensor>& anchors,
-                     const std::vector<at::Tensor>& deltas,
-                     const std::vector<at::Tensor>& scores,
-                     const at::Tensor& bounds, int k) {
+template <int Offset>
+at::Tensor proposals(const std::vector<at::Tensor>& anchors, const std::vector<at::Tensor>& deltas,
+                     const std::vector<at::Tensor>& scores, const at::Tensor& bounds, int k) {
     TORCH_CHECK(bounds.device().type() == c10::DeviceType::PrivateUse1);
     TORCH_CHECK(bounds.dim() == 3 && bounds.size(1) == 1 && bounds.size(2) == 2);
     TORCH_CHECK(!anchors.empty() && anchors.size() == deltas.size() && deltas.size() == scores.size());
@@ -68,36 +67,69 @@ at::Tensor proposals(const std::vector<at::Tensor>& anchors,
         }
     }
     auto a = at::cat(anchors);
-    auto xy = a.narrow(1,0,2);
-    auto wh = a.narrow(1,2,2) - xy + 1;
+    auto xy = a.narrow(1, 0, 2);
+    auto wh = a.narrow(1, 2, 2) - xy + Offset;
     auto ctr = xy + wh * 0.5;
-    auto offset = at::cat(deltas,1);
-    auto center = offset.narrow(2,0,2) * wh + ctr;
-    auto half = (offset.narrow(2,2,2).clamp_max(std::log(1000.0 / 16.0)).exp() * wh) * 0.5;
-    auto lo = at::minimum((center-half).clamp_min_(0), bounds);
-    auto hi = at::minimum((center+half-1).clamp_min_(0), bounds);
-    auto valid = ((hi-lo+1)>0).all();
-    auto boxes = at::cat({lo,hi},2);
-    auto out = at::zeros({L,B,k,5}, a.options());
-    int start=0;
-    for (int level=0;level<L;++level) {
-        int count=anchors[level].size(0);
-        int n=std::min(count,k);
-        auto s = scores[level].squeeze(-1).contiguous();
-        auto x = boxes.narrow(1,start,count);
-        auto dst = out[level].narrow(1,0,n);
-
-        auto top=s.topk(n,1,true,true);
-        auto idx=std::get<1>(top).unsqueeze(-1).expand({B,n,4});
-        dst.copy_(at::cat({x.gather(1,idx),std::get<0>(top).unsqueeze(-1)},2));
-        start+=count;
+    auto offset = at::cat(deltas, 1);
+    auto center = offset.narrow(2, 0, 2) * wh + ctr;
+    auto half = (offset.narrow(2, 2, 2).clamp_max(std::log(1000.0 / 16.0)).exp() * wh) * 0.5;
+    auto lo = at::minimum((center - half).clamp_min_(0), bounds);
+    auto hi = at::minimum((center + half - Offset).clamp_min_(0), bounds);
+    auto valid = ((hi - lo + Offset) > 0).all(2);
+    auto boxes = at::cat({lo, hi}, 2);
+    auto out = at::zeros({L, B, k, 5}, a.options());
+    const auto accepted = at::stack({at::isfinite(at::cat(scores, 1)).all(), valid.all()}).cpu();
+    if (!accepted[0].item<bool>())
+        return {};
+    if (!accepted[1].item<bool>()) {
+        if (Offset != 0)
+            return {};
+        // Preserve per-row topk tie order by compacting valid anchors before sorting.
+        int pos = 0;
+        for (int level = 0; level < L; ++level) {
+            const int count = anchors[level].size(0);
+            auto mask = valid.narrow(1, pos, count);
+            auto counts = mask.sum(1).cpu();
+            auto ids = at::nonzero(mask).select(1, 1).contiguous();
+            auto x = boxes.narrow(1, pos, count);
+            auto s = scores[level].squeeze(-1);
+            int off = 0;
+            for (int b = 0; b < B; ++b) {
+                int size = counts[b].item<int>();
+                if (size == 0)
+                    continue;
+                auto index = ids.narrow(0, off, size);
+                auto values = s[b].index_select(0, index);
+                int n = std::min(k, size);
+                auto top = values.topk(n, 0, true, true);
+                auto picked = index.index_select(0, std::get<1>(top));
+                out[level][b].narrow(0, 0, n).copy_(
+                    at::cat({x[b].index_select(0, picked), std::get<0>(top).unsqueeze(1)}, 1));
+                off += size;
+            }
+            pos += count;
+        }
+        return out.view({L * B, k, 5});
     }
-    if (!(valid & at::isfinite(at::cat(scores,1)).all()).item<bool>()) return {};
-    return out.view({L*B,k,5});
+    int start = 0;
+    for (int level = 0; level < L; ++level) {
+        int count = anchors[level].size(0);
+        int n = std::min(count, k);
+        auto s = scores[level].squeeze(-1).contiguous();
+        auto x = boxes.narrow(1, start, count);
+        auto dst = out[level].narrow(1, 0, n);
+
+        auto top = s.topk(n, 1, true, true);
+        auto idx = std::get<1>(top).unsqueeze(-1).expand({B, n, 4});
+        dst.copy_(at::cat({x.gather(1, idx), std::get<0>(top).unsqueeze(-1)}, 2));
+        start += count;
+    }
+    return out.view({L * B, k, 5});
 }
 }
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-    m.def("proposals", &proposals);
+    m.def("proposals", &proposals<1>);
+    m.def("proposals_aligned", &proposals<0>);
     m.def("encode_targets", &encode_targets);
     m.def("anchor_iou", &anchor_iou);
 }
