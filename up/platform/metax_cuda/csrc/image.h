@@ -19,6 +19,10 @@ void restore_boxes(const float* src, float* out, int batch, int count,
 
 void normalize_u8(int size, const unsigned char* src, float* out, cudaStream_t stream);
 
+void detr_image(int height, int width, int padded_height, int padded_width,
+                const unsigned char* src, const float* lut, float* out, bool* mask,
+                cudaStream_t stream);
+
 void upsample_cat(int pixels, int width, int first, int second, const void* x,
                   const void* skip, void* out, cudaStream_t stream);
 

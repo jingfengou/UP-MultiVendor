@@ -148,6 +148,10 @@ class RuntimeBackend:
     def optimize_model(self, model):
         """Install optional device kernels before loading weights and building DDP."""
 
+    def build_detr_batch(self, transform, *, training=False):
+        """Optionally prepare DETR images from packed RGB bytes."""
+        return None
+
     def optimize_fused_inference(self, module, *, options=None):
         """Apply platform-specific changes after folding inference weights."""
 

@@ -11,6 +11,7 @@ from torch.utils.data import (
 )
 
 from up.data.metrics.base_evaluator import Metric
+from up.runtime import get_runtime
 from up.utils.env.dist_helper import env
 from up.utils.general.registry_factory import DATA_BUILDER_REGISTY
 
@@ -24,6 +25,13 @@ class DetrDataset(torch.utils.data.Dataset):
     def __init__(self, dataset):
         self.official = dataset
         self.metrics_in_place = True
+
+    def __getstate__(self):
+        state = vars(self).copy()
+        view = state.pop("_worker_view", None)
+        if view is not None:
+            state["official"] = view
+        return state
 
     def __len__(self):
         return len(self.official)
@@ -71,14 +79,23 @@ class DetrDataset(torch.utils.data.Dataset):
 class DetrLoader:
     """UP loader protocol with official sampler, collation and finite epochs."""
 
-    def __init__(self, loader):
+    def __init__(self, loader, batch_builder=None):
         self.loader = loader
+        self.batch_builder = batch_builder
         self.dataset, self.batch_sampler = loader.dataset, loader.batch_sampler
         self.batch_size = loader.batch_size
 
     def __iter__(self):
         for samples, targets in self.loader:
+            if self.batch_builder is not None:
+                samples = self.batch_builder.unpack(samples)
             yield {"samples": samples, "targets": targets}
+
+    def close(self):
+        view = getattr(self.dataset, "_worker_view", None)
+        if view is not None:
+            self.dataset._worker_view = None
+            view.close()
 
     def get_epoch_size(self):
         return len(self.loader)
@@ -107,6 +124,13 @@ class DetrDataBuilder:
                 args=Namespace(**config["args"]),
             )
         )
+        builder = None
+        if training:
+            builder = get_runtime().build_detr_batch(
+                dataset.official._transforms, training=True
+            )
+            if builder is not None:
+                dataset.official._transforms = builder.transform
         if env.distributed:
             sampler = DistributedSampler(dataset, shuffle=training)
         else:
@@ -116,7 +140,9 @@ class DetrDataBuilder:
             batch_size=config[self.phase]["batch_size"],
             sampler=sampler,
             drop_last=training,
-            collate_fn=collate_fn,
+            collate_fn=collate_fn if builder is None else builder.collate_train,
             num_workers=config["num_workers"],
         )
-        return DetrLoader(loader)
+        if loader.num_workers and hasattr(builder, "worker_view"):
+            dataset._worker_view = builder.worker_view(dataset.official)
+        return DetrLoader(loader, builder)

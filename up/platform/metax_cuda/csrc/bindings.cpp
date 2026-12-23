@@ -60,6 +60,42 @@ Tensor normalize_u8(const Tensor& x) {
     return out;
 }
 
+std::tuple<Tensor, Tensor> detr_batch(const Tensor& data, const Tensor& lut,
+                                     const std::vector<std::pair<int, int>>& sizes) {
+    TORCH_CHECK(data.is_cuda() && data.scalar_type() == at::kByte && data.dim() == 1 &&
+                data.is_contiguous() && !sizes.empty(), "Expected packed RGB bytes");
+    TORCH_CHECK(lut.device() == data.device() && lut.scalar_type() == at::kFloat &&
+                lut.is_contiguous() && lut.dim() == 2 && lut.size(0) == 3 &&
+                lut.size(1) == 256 && !lut.requires_grad(), "Expected a fixed 3 x 256 RGB lookup");
+    int height = 0, width = 0;
+    int64_t bytes = 0;
+    for (auto [h, w] : sizes) {
+        TORCH_CHECK(h > 0 && w > 0, "Invalid image dimensions");
+        height = std::max(height, h);
+        width = std::max(width, w);
+        TORCH_CHECK(int64_t(height) * width <= std::numeric_limits<int>::max() / 3,
+                    "Padded image is too large");
+        bytes += int64_t(h) * w * 3;
+    }
+    TORCH_CHECK(bytes == data.numel(), "Image sizes do not match RGB bytes");
+    const c10::cuda::CUDAGuard guard(data.device());
+    int64_t count = sizes.size();
+    auto out = at::empty({count, 3, height, width}, data.options().dtype(at::kFloat));
+    auto mask = at::empty({count, height, width}, data.options().dtype(at::kBool));
+    auto stream = at::cuda::getCurrentCUDAStream();
+    const uint8_t* src = data.data_ptr<uint8_t>();
+    float* dst = out.data_ptr<float>();
+    bool* pad = mask.data_ptr<bool>();
+    for (auto [h, w] : sizes) {
+        up_metax::detr_image(h, w, height, width, src, lut.data_ptr<float>(), dst, pad, stream);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+        src += 3 * h * w;
+        dst += 3 * height * width;
+        pad += height * width;
+    }
+    return {out, mask};
+}
+
 Tensor restore_boxes(const Tensor& decoded, const std::vector<std::array<double, 5>>& shapes) {
     TORCH_CHECK(decoded.is_cuda() && decoded.scalar_type() == at::kFloat && decoded.dim() == 3 &&
                 decoded.size(2) == 6 && decoded.size(0) == int64_t(shapes.size()) &&
@@ -442,6 +478,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("muon_poly_", &muon_poly);
     m.def("try_ema", &try_ema);
     m.def("normalize_u8", &normalize_u8);
+    m.def("detr_batch", &detr_batch);
     m.def("restore_boxes", &restore_boxes);
     m.def("upsample_cat", &upsample_cat);
     m.def("bias_silu", &bias_silu);

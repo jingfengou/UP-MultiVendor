@@ -30,6 +30,22 @@ __global__ void convert(int n, const uchar4* src, float4* out) {
     out[i] = make_float4(p.x * scale, p.y * scale, p.z * scale, p.w * scale);
 }
 
+// Convert one packed RGB image to the original padded NCHW layout. Each
+// channel's 256 entries were evaluated by the original CPU transform.
+__global__ void pad_rgb(int height, int width, int plane, int stride,
+                        const unsigned char* src, const float* lut, float* out, bool* mask) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= plane) return;
+    int y = i / stride;
+    int x = i - y * stride;
+    bool pad = y >= height || x >= width;
+    int offset = 3 * (y * width + x);
+    mask[i] = pad;
+    out[i] = pad ? 0.f : lut[src[offset]];
+    out[i + plane] = pad ? 0.f : lut[256 + src[offset + 1]];
+    out[i + 2 * plane] = pad ? 0.f : lut[512 + src[offset + 2]];
+}
+
 // Both feature maps are NHWC. Copy 16 bytes at a time without converting
 // any elements, including FP16 features inside a mixed-precision model.
 __global__ void nearest_cat(int pixels, int width, int first, int second,
@@ -57,6 +73,14 @@ void restore_boxes(const float* src, float* out, int batch, int count,
 void normalize_u8(int size, const unsigned char* src, float* out, cudaStream_t stream) {
     convert<<<(size - 1) / 1024 + 1, 256, 0, stream>>>(
         size / 4, reinterpret_cast<const uchar4*>(src), reinterpret_cast<float4*>(out));
+}
+
+void detr_image(int height, int width, int padded_height, int padded_width,
+                const unsigned char* src, const float* lut, float* out, bool* mask,
+                cudaStream_t stream) {
+    int plane = padded_height * padded_width;
+    pad_rgb<<<(plane + 255) / 256, 256, 0, stream>>>(
+        height, width, plane, padded_width, src, lut, out, mask);
 }
 
 void upsample_cat(int pixels, int width, int first, int second, const void* x,

@@ -45,6 +45,13 @@ class Backend(RuntimeBackend):
 
             optimize_yolo_model(model, self.purpose == "training")
 
+    def build_detr_batch(self, transform, *, training=False):
+        if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
+            from .detr import build_detr_batch
+
+            return build_detr_batch(transform, self.device, training=training)
+        return None
+
     def optimize_fused_inference(self, module, *, options=None):
         from .resnet import optimize_resnet
 
