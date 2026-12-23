@@ -2,6 +2,7 @@
 import copy
 import json
 import re
+from pathlib import Path
 
 from .log_helper import default_logger as logger
 
@@ -67,14 +68,15 @@ def try_decode(val):
     return val
 
 
-def configure_train_run(cfg, run, world_size):
+def configure_train_run(cfg, run, world_size, *, save_dir=None, results_dir=None):
     """Set the runner and saver paths for one UP training run."""
     runtime = cfg["runtime"]
     runtime["expected_world_size"] = world_size
     runtime["runner"].setdefault("kwargs", {})["work_dir"] = str(run)
-    cfg["saver"].update(
-        save_dir=str(run / "checkpoints"), results_dir=str(run / "results")
-    )
+    # Quickstart relocates the model's output folders under its run directory.
+    saver = cfg["saver"]
+    saver["save_dir"] = str(save_dir or run / Path(saver["save_dir"]).name)
+    saver["results_dir"] = str(results_dir or run / Path(saver["results_dir"]).name)
 
 
 def config_index(items, key):
@@ -100,8 +102,8 @@ def merge_opts_into_cfg(opts, cfg):
             val = try_decode(val)
         cur_cfg = cfg
         # for hooks
-        if "-" in key:
-            key_p, key_s = key.split("-")
+        if "-" in key and key.partition("-")[0].count(".") == 1:
+            key_p, key_s = key.split("-", 1)
             k_module, k_type = key_p.split(".")
             cur_cfg = cur_cfg[k_module]
             flag_exist = False

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import torch
 
-from .trials import Trials, write_json, write_recipe
+from .trials import Trials, output_path, write_json, write_recipe
 
 
 def _cdf(value):
@@ -116,6 +116,7 @@ class PPOSearch:
     """PPO schedules policy updates. UP handles each candidate's complete training."""
 
     work_dir: str
+    outputs: dict
     metric: str
     rounds: int
     samples: int
@@ -147,7 +148,9 @@ class PPOSearch:
             theta = self.optimize(root, trials)
         size = args.num_gpus_per_machine
         config = self.recipe(base, theta, size, candidate=False)
-        path = write_recipe(config, root / "final_policy_retrain", size)
+        directory = output_path(root, self.outputs["retrain_dir"])
+        path = output_path(root, self.outputs["retrain_config"])
+        write_recipe(config, directory, size, path)
         print(f"Exported training config {path}", flush=True)
         return path if self.retrain else None
 
@@ -159,12 +162,12 @@ class PPOSearch:
         policy = TruncatedNormalPolicy(mean, [self.sigma] * len(mean))
         torch.manual_seed(self.seed)
         settings = asdict(self)
-        for key in ("resume", "work_dir", "retrain"):
+        for key in ("resume", "work_dir", "outputs", "retrain"):
             settings.pop(key)
         settings["base"] = trials.base
         settings["world_sizes"] = [size for _, size in trials.groups]
         state = dict(settings=settings, history=[], best=None, pending=None)
-        checkpoint = root / "search_state.pt"
+        checkpoint = output_path(root, self.outputs["checkpoint"])
         if self.resume:
             state = torch.load(self.resume, map_location="cpu", weights_only=True)
             if state.get("settings") != settings:
@@ -178,7 +181,7 @@ class PPOSearch:
             state.update(
                 policy=policy.state_dict(), torch_rng_state=torch.get_rng_state()
             )
-            tmp = checkpoint.with_suffix(".tmp")
+            tmp = checkpoint.with_name(checkpoint.name + ".tmp")
             torch.save(state, tmp)
             tmp.replace(checkpoint)
 
@@ -189,9 +192,8 @@ class PPOSearch:
                 state["pending"] = policy.sample(self.samples).tolist()
                 save()
             samples = state["pending"]
-            rewards = trials(
-                root / f"round-{index:03d}", samples, trial_id=state["trial_id"]
-            )
+            folder = output_path(root, self.outputs["round_dir"].format(round=index))
+            rewards = trials(folder, samples, trial_id=state["trial_id"])
             remaining = self.rounds - index
             sigma = policy.sigma
             if remaining > 1:
@@ -222,7 +224,8 @@ class PPOSearch:
             )
             history.append(record)
             state["pending"] = None
-            write_json(root / f"round-{index:03d}.json", record)
+            summary = self.outputs["round_summary"].format(round=index)
+            write_json(output_path(root, summary), record)
             save()
             print(
                 f"Round {index + 1}/{self.rounds}, mean reward {record['mean_ap']:.5f}",
@@ -233,10 +236,10 @@ class PPOSearch:
         final = self.payload(
             theta, kind="final_policy_center", completed_rounds=len(history)
         )
-        write_json(root / "final_policy.json", final)
+        write_json(output_path(root, self.outputs["policy"]), final)
         write_json(
-            root / "best_reward_sample.json",
+            output_path(root, self.outputs["best"]),
             dict(state["best"], kind="highest_reward_sample"),
         )
-        write_json(root / "history.json", history)
+        write_json(output_path(root, self.outputs["history"]), history)
         return theta

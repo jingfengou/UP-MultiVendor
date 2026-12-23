@@ -5,6 +5,21 @@ search:
   type: pap_ppo
   kwargs:
     work_dir: runs/pap
+    outputs:
+      # Relative to work_dir.
+      checkpoint: search_state.pt
+      round_dir: 'round-{round:03d}'
+      round_summary: 'round-{round:03d}.json'
+      history: history.json
+      policy: final_policy.json
+      best: best_reward_sample.json
+      retrain_dir: final_policy_retrain
+      retrain_config: final_policy.yaml
+      # Each round has one directory per candidate.
+      candidate_dir: 'candidate-{candidate:02d}'
+      candidate_config: candidate.yaml
+      log: train.log
+      reward: reward.json
     metric: bbox.AP
     policy: null                 # author, exported policy JSON, or null for PPO
     policies:
@@ -31,6 +46,8 @@ search:
     # Candidate-only UP overrides. The final run uses the full dataset below.
     epochs: 1
     candidate:
+      hooks.auto_save_metric-type: auto_save_metric
+      hooks.auto_save_metric-kwargs.metric_json: metrics.json
       dataset.train.dataset.kwargs.meta_file: coco/annotations/search_train2017.json
       dataset.train.dataset.kwargs.image_reader.kwargs.image_dir: &images coco/train2017
       dataset.test.dataset.kwargs.meta_file: &validation coco/annotations/search_val2017.json
@@ -42,6 +59,9 @@ search:
       net.bbox_head_post_process.kwargs.cfg.bbox_predictor.kwargs.bbox_score_thresh: 0.5
 
 override@:
+  # Relative to each candidate or retraining run.
+  base.saver.save_dir: checkpoints
+  base.saver.results_dir: results
   base.runtime.aligned: true
   base.dataset.train.dataset.kwargs.image_reader.kwargs.to_float32: true
   base.dataset.test.dataset.kwargs.image_reader.kwargs.to_float32: true

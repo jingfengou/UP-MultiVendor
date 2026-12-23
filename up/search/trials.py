@@ -13,32 +13,32 @@ from up.utils.general.cfg_helper import configure_train_run
 from .devices import candidate_devices
 
 
+def output_path(directory, name):
+    """Keep each trial's configured outputs inside its own work directory."""
+    path = (directory / name).resolve()
+    if directory.resolve() not in path.parents:
+        raise ValueError(f"Output {name!r} must stay under {directory}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
 def write_json(path, data):
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     tmp.replace(path)
 
 
-def write_recipe(config, directory, world_size, *, metric=False):
+def write_recipe(config, directory, world_size, path):
     """Isolate outputs without changing the runner, loaders or evaluator."""
     directory.mkdir(parents=True, exist_ok=True)
-    configure_train_run(config, directory, world_size)
-    if metric:
-        hooks = config.setdefault("hooks", [])
-        for hook in hooks:
-            if hook["type"] == "auto_save_metric":
-                break
-        else:
-            hook = {"type": "auto_save_metric"}
-            hooks.append(hook)
-        hook.setdefault("kwargs", {})["metric_json"] = str(directory / "metrics.json")
-    path = (
-        directory / "candidate.yaml"
-        if metric
-        else directory.parent / "final_policy.yaml"
+    configure_train_run(
+        config,
+        directory,
+        world_size,
+        save_dir=output_path(directory, config["saver"]["save_dir"]),
+        results_dir=output_path(directory, config["saver"]["results_dir"]),
     )
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    return path
 
 
 def _train(args, devices, log_path):
@@ -53,6 +53,7 @@ def _train(args, devices, log_path):
 class Trials:
     def __init__(self, search, base, args):
         self.search = search
+        self.outputs = search.outputs
         self.base = base
         self.args = args
         self.groups = candidate_devices(
@@ -64,7 +65,7 @@ class Trials:
         )
 
     def evaluate(self, directory, theta, group, trial_id):
-        result = directory / "reward.json"
+        result = output_path(directory, self.outputs["reward"])
         if result.exists():
             saved = json.loads(result.read_text(encoding="utf-8"))
             if saved.get("trial_id") == trial_id and saved["theta"] == theta:
@@ -72,14 +73,16 @@ class Trials:
 
         devices, size = group
         config = self.search.recipe(self.base, theta, size, candidate=True)
-        path = write_recipe(config, directory, size, metric=True)
-        # AutoSaveMetric appends when the same directory is used for another run.
-        metrics = directory / "metrics.json"
+        hook = next(h for h in config["hooks"] if h["type"] == "auto_save_metric")
+        metrics = output_path(directory, hook["kwargs"]["metric_json"])
+        hook["kwargs"]["metric_json"] = str(metrics)
         metrics.unlink(missing_ok=True)
+        path = output_path(directory, self.outputs["candidate_config"])
+        write_recipe(config, directory, size, path)
         args = copy(self.args)
         args.config, args.model, args.opts = str(path), None, None
         args.num_gpus_per_machine = size
-        log = directory / "train.log"
+        log = output_path(directory, self.outputs["log"])
         proc = mp.get_context("spawn").Process(target=_train, args=(args, devices, log))
         proc.start()
         proc.join(self.search.timeout or None)
@@ -98,11 +101,19 @@ class Trials:
     def __call__(self, folder, samples, *, trial_id):
         # One sequential queue per disjoint device group. Preserve sample order.
         rewards = [None] * len(samples)
+        directories = [
+            output_path(folder, self.outputs["candidate_dir"].format(candidate=i))
+            for i in range(len(samples))
+        ]
+        if len(set(directories)) != len(samples):
+            raise ValueError(
+                "candidate_dir must give each candidate a unique directory"
+            )
 
         def evaluate_group(slot):
             for i in range(slot, len(samples), len(self.groups)):
                 rewards[i] = self.evaluate(
-                    folder / f"candidate-{i:02d}",
+                    directories[i],
                     samples[i],
                     self.groups[slot],
                     trial_id,
