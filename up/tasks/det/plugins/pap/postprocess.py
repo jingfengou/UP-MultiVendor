@@ -11,8 +11,6 @@ from up.tasks.det.models.utils.bbox_helper import (
 )
 from up.tasks.det.plugins.faster_rcnn.postprocess import BboxPost, RPNPost
 
-from .targets import make_pap_targets
-
 
 class PAPRPNPost(RPNPost):
     def __init__(self, num_classes, cfg, prefix="RPN"):
@@ -82,9 +80,15 @@ class PAPBboxPost(BboxPost):
         labels = input["cls_target"]
         positive = labels > 0
         classes = cls.shape[-1]
-        pap_labels, quality = make_pap_targets(labels, classes, cls.device)
+        # UP labels start at 1. Sigmoid has no background column.
+        pap_labels = torch.zeros_like(cls, dtype=torch.float32)
+        pap_labels[labels < 0] = -1
+        quality = torch.zeros_like(pap_labels)
         if positive.any():
             class_index = labels[positive] - 1
+            if (class_index >= classes).any():
+                raise ValueError("PAP received a class label outside the sigmoid head")
+            pap_labels[positive, class_index] = 1
             locations = loc.view(len(loc), classes, 4)
             selected = scale_gradient(locations[positive, class_index], self.reg_weight)
             selected = unnormalize_offset(
