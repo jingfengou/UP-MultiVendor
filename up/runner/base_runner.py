@@ -591,7 +591,13 @@ class BaseRunner(object):
             # Keep cur_iter on the current batch through validation/save hooks.
             # The checkpoint writes the next batch explicitly below.
             if self.is_test(iter_idx):
-                if iter_idx == self.start_iter and not self.execution:
+                # A short run can finish on its first batch. It still needs
+                # the final evaluation and checkpoint.
+                if (
+                    iter_idx == self.start_iter
+                    and not self.execution
+                    and iter_idx + 1 < end_iter
+                ):
                     continue
                 if self.config["runtime"]["async_norm"]:
                     from up.utils.env.dist_helper import all_reduce_norm

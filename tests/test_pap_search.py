@@ -3,10 +3,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 import torch
 
 from up.models.model_helper import ModelHelper
+from up.runner.base_runner import BaseRunner
 from up.tasks.det.plugins.pap.search.codec import (
     THETA_DIMS,
     decode_theta,
@@ -35,6 +37,30 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestPAPSearch(unittest.TestCase):
+    def test_single_batch_run_evaluates_and_saves(self):
+        runner = BaseRunner.__new__(BaseRunner)
+        runner.config = {"trainer": {}, "runtime": {"async_norm": False}}
+        runner.start_iter, runner.max_iter = 0, 1
+        runner.execution = False
+        runner.is_eval = True
+        runner.only_save_latest = False
+        runner.ema = None
+        runner.model = Mock()
+        runner.device = "cpu"
+        runner.lr_scheduler = Mock(accumulate=1)
+        runner._hooks = Mock()
+        runner.get_batch = Mock()
+        runner.forward_train = Mock()
+        runner.backward = Mock()
+        runner.update = Mock()
+        runner.evaluate = Mock()
+        runner.save = Mock()
+        runner.train()
+        runner.evaluate.assert_called_once()
+        runner.save.assert_called_once()
+        runner.lr_scheduler.step.assert_called_once()
+        runner._hooks.assert_called_with("after_train")
+
     def test_up_command_can_apply_author_policy_without_search_arguments(self):
         parser = argparse.ArgumentParser()
         SUBCOMMAND_REGISTRY.get("pap")().add_subparser("pap", parser.add_subparsers())

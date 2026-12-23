@@ -191,6 +191,11 @@ class TrainEvalLogger(Hook):
         self.t_after_backward = 0
         self.t_after_forward = 0
 
+    def after_train(self):
+        # Finish the writer thread before a spawned rank closes its queues.
+        if env.is_master():
+            self.summary_writer.close()
+
     def before_data(self, cur_iter):
         self.t_before_data = time.time()
 
