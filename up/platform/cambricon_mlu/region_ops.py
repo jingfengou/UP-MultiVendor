@@ -55,12 +55,17 @@ def roi_align(
         and len(rois) > 256
         and pooled_h == pooled_w == 7
         and sampling_ratio == 0
-        and not aligned
         and torch.is_grad_enabled()
         and features.requires_grad
     ):
         return _SplitRoIAlign.apply(
-            features, rois, pooled_h, pooled_w, spatial_scale, sampling_ratio, aligned
+            features.contiguous(memory_format=torch.channels_last),
+            rois,
+            pooled_h,
+            pooled_w,
+            spatial_scale,
+            sampling_ratio,
+            aligned,
         )
     return tv_roi_align(
         features,
