@@ -46,6 +46,10 @@ class Backend(RuntimeBackend):
 
             optimize_detr(model)
             optimize_yolo_model(model, self.purpose == "training")
+            if self.purpose == "training":
+                from .resnet_train import optimize_resnet_training
+
+                optimize_resnet_training(model)
 
     def build_prediction_writer(self, engine):
         if self.use_fused_inference and find_spec(__package__ + "._fusion") is not None:
