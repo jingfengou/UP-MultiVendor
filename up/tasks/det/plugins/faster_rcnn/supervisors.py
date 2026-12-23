@@ -3,8 +3,8 @@
 import torch
 
 from up.tasks.det.models.utils.bbox_helper import (
-    bbox2offset,
     clip_bbox,
+    encode_box_targets,
     filter_by_size,
     normalize_offset,
 )
@@ -24,6 +24,7 @@ class BboxSupervisor:
     def get_targets(self, input):
         proposals = input["dt_bboxes"]
         chunks, labels, targets, weights, record = [], [], [], [], []
+        positives, matched_gt, destinations = [], [], []
         ignores = input.get("gt_ignores", [None] * len(input["gt_bboxes"]))
         if ignores is None:
             ignores = [None] * len(input["gt_bboxes"])
@@ -44,18 +45,14 @@ class BboxSupervisor:
             target = boxes.new_zeros((len(chosen), 4))
             label = chosen.new_zeros(len(chosen))
             weight = target.clone()
+            gt_indices = matched[positive]
+            pos_boxes = boxes[positive]
             if positive.numel():
-                selected_gt = gt[matched[positive]]
+                selected_gt = gt[gt_indices]
                 label[: len(positive)] = selected_gt[:, 4].long()
-                target[: len(positive)] = normalize_offset(
-                    bbox2offset(
-                        boxes[positive],
-                        selected_gt[:, :4],
-                        weights=(1.0, 1.0, 1.0, 1.0),
-                    ),
-                    self.normalize["means"],
-                    self.normalize["stds"],
-                )
+                positives.append(pos_boxes)
+                matched_gt.append(selected_gt[:, :4])
+                destinations.append(target[: len(positive)])
                 weight[: len(positive)] = 1
             chunks.append(
                 torch.cat((boxes.new_full((len(chosen), 1), image), boxes[chosen]), 1)
@@ -63,9 +60,17 @@ class BboxSupervisor:
             labels.append(label)
             targets.append(target)
             weights.append(weight)
-            record.append(
-                (positive, matched[positive], boxes[positive], label[: len(positive)])
+            record.append((positive, gt_indices, pos_boxes, label[: len(positive)]))
+        if positives:
+            offsets = normalize_offset(
+                encode_box_targets(positives, matched_gt),
+                self.normalize["means"],
+                self.normalize["stds"],
             )
+            for dest, part in zip(
+                destinations, offsets.split([len(d) for d in destinations])
+            ):
+                dest.copy_(part)
         if not chunks:
             return (
                 record,

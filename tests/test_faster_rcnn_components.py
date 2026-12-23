@@ -121,6 +121,46 @@ class TestFasterRcnnTargets(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 randperm_prefix(10, 11)
 
+    def test_batch_encoding_preserves_image_order_and_empty_gt(self):
+        common = {"matcher": _matcher_config(), "sampler": {"type": "keep_all"}}
+        rpn = build_roi_supervisor(
+            {
+                "type": "rpn",
+                "kwargs": dict(common, allowed_border=-1, return_pos_inds=True),
+            }
+        )
+        norm = {"means": [0, 0, 0, 0], "stds": [0.1, 0.1, 0.2, 0.2]}
+        roi = build_bbox_supervisor(
+            {"type": "faster", "kwargs": dict(common, bbox_normalize=norm)}
+        )
+        anchor = torch.tensor([[3.0, 3.0, 13.0, 13.0]])
+        batch = {
+            "gt_bboxes": [
+                torch.tensor([[4.0, 3.0, 14.0, 13.0, 2.0]]),
+                torch.empty(0, 5),
+                torch.tensor([[3.0, 2.0, 13.0, 12.0, 3.0]]),
+            ],
+            "image_info": [[20, 20, 1.0]] * 3,
+            "dt_bboxes": torch.tensor(
+                [[i, 3.0, 3.0, 13.0, 13.0, 0.9, 1.0] for i in range(3)]
+            ),
+        }
+        with (
+            patch.object(matcher_module, "cuda_memory_available", return_value=True),
+            patch.object(ALIGNED_FLAG, "offset", 0),
+        ):
+            targets = rpn.get_targets([anchor], batch)
+            _, rois, labels, offsets, weights = roi.get_targets(batch)
+        self.assertEqual([x.tolist() for x in targets[4]], [[0], [], [0]])
+        expected = torch.tensor(
+            [[0.1, 0.0, 0.0, 0.0], [0.0] * 4, [0.0, -0.1, 0.0, 0.0]]
+        )
+        torch.testing.assert_close(targets[1][:, 0], expected)
+        self.assertEqual(rois[:, 0].tolist(), [0.0, 0.0, 1.0, 2.0, 2.0])
+        self.assertEqual(labels.tolist(), [2, 2, 0, 3, 3])
+        torch.testing.assert_close(offsets[[0, 2, 3]], expected * 10)
+        self.assertFalse(weights[2].any())
+
     def test_rpn_targets_use_up_native_coder(self):
         supervisor = build_roi_supervisor(
             {
