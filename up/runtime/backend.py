@@ -148,6 +148,10 @@ class RuntimeBackend:
     def optimize_model(self, model):
         """Install optional device kernels before loading weights and building DDP."""
 
+    def build_prediction_writer(self, engine):
+        """Optionally process and write local CPU batches in input order."""
+        return None
+
     def build_detr_batch(self, transform, *, training=False):
         """Optionally prepare DETR images from packed RGB bytes."""
         return None

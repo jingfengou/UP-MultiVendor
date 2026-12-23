@@ -47,6 +47,13 @@ class Backend(RuntimeBackend):
             optimize_detr(model)
             optimize_yolo_model(model, self.purpose == "training")
 
+    def build_prediction_writer(self, engine):
+        if self.use_fused_inference and find_spec(__package__ + "._fusion") is not None:
+            from .records import build_writer
+
+            return build_writer(engine)
+        return None
+
     def build_detr_batch(self, transform, *, training=False):
         if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
             from .detr import build_detr_batch

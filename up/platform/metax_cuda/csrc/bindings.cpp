@@ -569,7 +569,10 @@ void muon_poly(const std::vector<Tensor>& dst, const std::vector<Tensor>& src,
 }
 }  // namespace
 
+void register_coco_output(pybind11::module_& m);
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    register_coco_output(m);
     m.def("attention_bias", &attention_bias);
     m.def("matching_cost", &matching_cost);
     m.def("inside", &inside);
