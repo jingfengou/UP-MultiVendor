@@ -2,6 +2,7 @@
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
 #include <ATen/cuda/CUDAApplyUtils.cuh>
 
 using at::Tensor;
@@ -197,16 +198,19 @@ using at::Tensor;
         return;
     }
 
-    template <typename scalar_t>
+    template <typename scalar_t, bool channels_last = false>
     __global__ void ROIAlignAvgBackward(const bool aligned, const int nthreads, const scalar_t* top_diff, const scalar_t spatial_scale, const int height, const int width,
                                      const int channels, const int aligned_height, const int aligned_width, const int sampling_ratio,
                                      scalar_t* bottom_diff, const scalar_t* bottom_rois) {
         CUDA_1D_KERNEL_LOOP(index, nthreads) {
-            // (n, c, ph, pw) is an element in the aligned output
-            int pw = index % aligned_width;
-            int ph = (index / aligned_width) % aligned_height;
-            int c  = (index / aligned_width / aligned_height) % channels;
-            int n  = index / aligned_width / aligned_height / channels;
+            // With NHWC accumulation, adjacent lanes update adjacent channels
+            // of the same sampled point. The incoming gradient stays NCHW.
+            const int bin = channels_last ? index / channels : index;
+            const int pw = bin % aligned_width;
+            const int ph = (bin / aligned_width) % aligned_height;
+            const int c = channels_last ? index % channels
+                                        : (index / aligned_width / aligned_height) % channels;
+            const int n = index / aligned_width / aligned_height / channels;
 
             const scalar_t* offset_bottom_rois = bottom_rois + n * 5;
             int roi_batch_ind = offset_bottom_rois[0];
@@ -228,8 +232,9 @@ using at::Tensor;
             scalar_t bin_size_h = roi_height / aligned_height;
             scalar_t bin_size_w = roi_width / aligned_width;
 
-            scalar_t* offset_bottom_diff =
-                bottom_diff + (roi_batch_ind * channels + c) * height * width;
+            const int pixel_stride = channels_last ? channels : 1;
+            scalar_t* offset_bottom_diff = bottom_diff + roi_batch_ind * channels * height * width
+                + (channels_last ? c : c * height * width);
 
             int top_offset = (n * channels + c) * aligned_height * aligned_width;
             const scalar_t* offset_top_diff = top_diff + top_offset;
@@ -266,14 +271,10 @@ using at::Tensor;
                     scalar_t g4 = top_diff_this_bin * w4 / count;
 
                     if (x_low >= 0 && x_high >= 0 && y_low >= 0 && y_high >= 0) {
-                        atomicAdd(offset_bottom_diff + y_low * width + x_low, g1);
-                        atomicAdd(offset_bottom_diff + y_low * width + x_high, g2);
-                        atomicAdd(offset_bottom_diff + y_high * width + x_low, g3);
-                        atomicAdd(offset_bottom_diff + y_high * width + x_high, g4);
-                        // gpu_atomic_add<scalar_t>(g1, offset_bottom_diff + y_low * width + x_low);
-                        // gpu_atomic_add<scalar_t>(g2, offset_bottom_diff + y_low * width + x_high);
-                        // gpu_atomic_add<scalar_t>(g3, offset_bottom_diff + y_high * width + x_low);
-                        // gpu_atomic_add<scalar_t>(g4, offset_bottom_diff + y_high * width + x_high);
+                        atomicAdd(offset_bottom_diff + (y_low * width + x_low) * pixel_stride, g1);
+                        atomicAdd(offset_bottom_diff + (y_low * width + x_high) * pixel_stride, g2);
+                        atomicAdd(offset_bottom_diff + (y_high * width + x_low) * pixel_stride, g3);
+                        atomicAdd(offset_bottom_diff + (y_high * width + x_high) * pixel_stride, g4);
                     } // if
                 } // ix
             } // iy
@@ -287,6 +288,22 @@ using at::Tensor;
         // Keep the same per-output calculation and the FP16/FP32 launch sizes.
         const int kThreadsPerBlock = top_diff.scalar_type() == at::kDouble ? 256 : 1024;
         const int output_size = num_rois * aligned_height * aligned_width * channels;
+#ifdef UP_METAX_ROI_NHWC
+        // Limit the extra workspace to the validated Faster R-CNN FP32 path.
+        if (top_diff.scalar_type() == at::kFloat && channels == 256 &&
+            aligned_height == 7 && aligned_width == 7 && sampling_ratio == 0 && output_size > 0) {
+            const c10::cuda::CUDAGuard guard(top_diff.device());
+            auto grad = at::zeros({batch_size, height, width, channels}, bottom_diff.options());
+            const auto stream = at::cuda::getCurrentCUDAStream();
+            ROIAlignAvgBackward<float, true><<<(output_size + 255) / 256, 256, 0, stream>>>(
+                aligned, output_size, top_diff.data_ptr<float>(), spatial_scale, height, width,
+                channels, aligned_height, aligned_width, sampling_ratio,
+                grad.data_ptr<float>(), bottom_rois.data_ptr<float>());
+            C10_CUDA_KERNEL_LAUNCH_CHECK();
+            bottom_diff.copy_(grad.permute({0, 3, 1, 2}));
+            return 1;
+        }
+#endif
         cudaError_t err;
         AT_DISPATCH_FLOATING_TYPES_AND_HALF(top_diff.scalar_type(), "roi_align_forward_cuda", ([&] {
             ROIAlignAvgBackward<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(

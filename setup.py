@@ -115,6 +115,7 @@ def extensions():
                     directory = output_dir
                     if is_roi:
                         flags["nvcc"].append("--fmad=false")
+                        flags["nvcc"].append("-DUP_METAX_ROI_NHWC")
                         directory = str(Path(output_dir) / "roi_align_fmad_off")
                     objects.extend(
                         compile_sources(
