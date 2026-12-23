@@ -24,25 +24,91 @@ python -m up inference --config "$CFG" \
 
 - [检测头](../up/tasks/det/plugins/faster_rcnn/heads.py) 通过 UP 的 `build_generic_roipool` 和 `RoIAlignPool` 调用平台 RoIAlign。
 - [监督器](../up/tasks/det/plugins/faster_rcnn/supervisors.py) 复用 UP 的匹配器、采样器和框编码。匹配时由 `bbox_iou_overlaps` 分派 IoU 算子。
-- [两阶段处理](../up/tasks/det/plugins/faster_rcnn/postprocess.py) 使用 UP 的 RPN 预测器和注册的 `faster` 框预测器。两个阶段都通过 `up.extensions.nms` 做抑制。
+- [两阶段处理](../up/tasks/det/plugins/faster_rcnn/postprocess.py) 使用 UP 的 RPN 预测器和注册的 `faster` 框预测器。两个阶段默认通过 `up.extensions.nms` 做抑制。
 
-## 按需启用 PAP
+### 一张图片如何变成检测框
 
-[UP 命令](../up/commands/pap.py) 将策略搜索与配置导出分开。只有生成的 PAP 配方才通过 `ModelHelper` 加载 [PAP 处理组件](../up/tasks/det/plugins/pap/postprocess.py)。训练时 RPN、RoI 各计算一个联合损失，回归梯度系数只作用于这一阶段的框分支。PAP 采用连续坐标和 80 通道 sigmoid 分类，基础模型采用 81 通道 softmax。每个 checkpoint 配套使用训练时的 YAML。
+1. [训练入口](../up/commands/train.py) 读取配置。[BaseRunner](../up/runner/base_runner.py) 负责加载数据、前向计算、反向传播和更新参数。[ModelHelper](../up/models/model_helper.py) 按 `net` 里的名称和类型构建网络，模块之间用字典传递张量。
+2. ResNet-50 提取图像特征，FPN 生成 5 层特征图。`NaiveRPN` 在每个位置放 3 种形状的锚框，预测前景分数和 4 个坐标偏移量。RPN 只判断有没有物体。训练时 `RPNPost` 计算前景分类和框回归损失，同时解码、裁剪并通过 NMS 筛出候选框。
+3. `BboxFCPre` 按框大小分配特征层，用 RoIAlign 为每个候选框取出 `256 × 7 × 7` 特征，并记录恢复原顺序的索引。`BboxFC` 再预测具体类别和坐标修正量。`BboxPost` 在训练时计算第二阶段的两项损失，推理时按类别抑制重复框，输出每图得分最高的至多 100 个结果。
 
-```bash
-# 使用随包提供的作者参数生成正式训练配置。单卡每批 8 张。
-python -m up pap apply --config "$CFG" --policy author \
-  --global-batch-size 8 --output-config runs/author.yaml
-python -m up train --config runs/author.yaml --ng 1
-```
+### 沐曦 C500
 
-[搜索模块](../up/tasks/det/plugins/pap/search/engine.py) 对每个候选调用一次 `up train`，收齐验证 AP 后执行 PPO 更新。每个候选默认训练 1 轮。请提前准备 `coco/annotations/search_train2017.json` 和 `search_val2017.json`，两者均从 train2017 划分。下例指定单卡串行搜索。默认正式搜索为 40 轮，每轮 8 个候选。
+在匹配 MACA 的 PyTorch 环境中编译，训练时指定 `--opts runtime.platform metax_cuda`。
 
 ```bash
-python -m up pap search --config "$CFG" --work-dir runs/search \
-  --workers 1 --gpus-per-candidate 1 --final-global-batch-size 8
-python -m up train --config runs/search/final_policy.yaml --ng 1
+UP_BUILD_PLATFORM=metax_cuda python -m pip install --no-build-isolation --no-deps .
+python -c 'import torch; from up.platform.metax_cuda import _C; print(_C.naive_nms.grouped_mask)'
 ```
 
-`final_policy.yaml` 采用最后一次更新后的策略中心，默认正式复训 100 轮。`best_reward_sample.json` 单独保存最高奖励样本。恢复搜索时，在原命令后追加 `--resume runs/search/search_state.pt`。正式配置默认每卡 8 张，`--global-batch-size` 和 `--final-global-batch-size` 用于计算学习率，需与复训时每卡 batch 乘以总卡数一致。
+[RoIAlign 反向](../up/extensions/csrc/roi_align/roi_align_kernel.cu) 在匹配上述尺寸、FP32 和自适应采样时按通道连续的布局累加梯度。[分组 NMS](../up/extensions/csrc/nms/nms_kernel.cu) 复用 UP 的 IoU 计算，在设备上生成抑制掩码并筛选保留框。
+
+### 寒武纪 MLU590
+
+在项目根目录、已安装 torch_mlu 和 CNNL 开发包的训练镜像中编译原生扩展。需要批量目标编码和 RPN 扩展时还须安装 MLU-OPS 开发包。SDK 安装在其他位置时先设置 `NEUWARE_HOME`。
+
+```bash
+UP_BUILD_PLATFORM=cambricon_mlu python -m pip install --no-build-isolation --no-deps .
+python -c 'import torch, torch_mlu; from up.platform.cambricon_mlu import _batch, _sampling, _rpn'
+```
+
+在 YAML 中选择 `runtime.platform: cambricon_mlu`，或在训练命令后加 `--opts runtime.platform cambricon_mlu`。单类 RPN 合并各层解码，按特征层和图片分组。最终检测框按类别分组。两处都使用 [CNNL 批量 NMS](../up/platform/cambricon_mlu/batch.cpp)，保留 UP 的框坐标和排序。没有编译批量扩展时沿用逐组 NMS。
+
+在 PyTorch 2.11.0 和 torch_mlu 1.33.1 下，[采样扩展](../up/platform/cambricon_mlu/sampling.cpp) 从各进程已设种子的 CPU 生成器取随机数，只把需要的索引传到设备。[RPN 扩展](../up/platform/cambricon_mlu/rpn.cpp) 提供锚框 IoU、候选框生成和回归目标编码。四卡训练可追加 `runtime.ddp.bucket_cap_mb 6 runtime.ddp.gradient_as_bucket_view True` 来设置 DDP 梯度桶和梯度视图。
+
+### 算子选择条件
+
+两平台的分组 NMS 都要求 FP32 和包含右下端点的坐标。普通模型单图推理时，在满足条件的分组路径中先处理 2,048 个高分候选，保留框不足时扩大到 4,096 个。并列分数可能改变前 100 个结果或候选仍不足时，执行完整后处理。
+
+PAP 采用连续坐标，宽度为 `x2 - x1`。普通模型的宽度为 `x2 - x1 + 1`。复用错误的公式会改变小框的 IoU、匹配结果和 NMS。PAP 跳过上述分组 NMS、寒武纪专用锚框 IoU 和批量候选框生成，继续使用兼容的 RoIAlign、采样和目标编码。
+
+## 用同一个训练入口搜索 PAP 策略
+
+[搜索配置](../configs/det/faster_rcnn/pap_ppo.yaml) 用 `!include` 复用同目录的 Faster R-CNN 配置。沿用上面的 `CFG` 和 `RESNET50_PRETRAINED`。从 COCO train2017 划分互不重叠的搜索训练集与验证集，将标注放在 `coco/annotations/search_train2017.json` 和 `coco/annotations/search_val2017.json`，两者默认读取 `coco/train2017`。正式复训仍用原配置的训练集与验证集。
+
+```bash
+PAP_CFG="$(dirname "$CFG")/pap_ppo.yaml"
+python -m up train --config "$PAP_CFG" --ng 8
+```
+
+一个主进程在初始化分布式训练前调度搜索。默认 40 轮，每轮 8 个候选，每个候选训练 1 个 epoch，验证 bbox AP 作为 PPO 奖励。搜索完成后导出 `runs/pap/final_policy.yaml`，自动用 8 卡复训 100 个 epoch。候选和复训都使用 `BaseRunner`。每卡 8 张图，学习率按各阶段实际总批量计算。
+
+在单机上执行一次命令。`--ng` 表示可用总卡数，`workers` 限制同时运行的候选数，`gpus_per_candidate` 指定每个候选占用的卡数。按平台的可见卡顺序分配互不重叠的组，卡数不足时分批运行。用 `--opts runtime.platform cambricon_mlu` 等常规覆盖项设置基础模型，搜索选项使用 `search.kwargs.*`。
+
+```bash
+# 两卡小规模搜索，仅导出配置
+python -m up train --config "$PAP_CFG" --ng 2 --opts \
+  search.kwargs.work_dir runs/pap_small search.kwargs.rounds 1 \
+  search.kwargs.samples 2 search.kwargs.retrain False
+
+# 在相同的两卡规模下单独启动复训
+python -m up train --config runs/pap_small/final_policy.yaml --ng 2
+
+# 跳过搜索，用作者策略直接训练。也可以把 author 换成策略 JSON 路径
+python -m up train --config "$PAP_CFG" --ng 1 --opts \
+  search.kwargs.policy author search.kwargs.work_dir runs/pap_author
+```
+
+### 四卡复训作者策略
+
+下面的命令直接加载[作者参数](../up/tasks/det/plugins/pap/author_parameters.json)，可使用正式训练集和验证集，无需准备搜索子集。每卡 16 张，总批量 64，初始目标学习率 0.024，训练 100 轮。沐曦环境将平台名换为 `metax_cuda`，使用独立的输出目录。
+
+```bash
+python -m up train --config "$PAP_CFG" --ng 4 --opts \
+  runtime.platform cambricon_mlu search.kwargs.policy author \
+  search.kwargs.final_batch_size_per_gpu 16 \
+  search.kwargs.work_dir runs/pap_author_4gpu \
+  dataset.test.dataset.kwargs.include_unannotated True
+```
+
+### 搜索的输出与恢复
+
+恢复搜索时保留原配置和覆盖项，在 `--opts` 里追加 `search.kwargs.resume runs/pap/search_state.pt`。中断轮次会复用已完成且设置匹配的候选。每次独立实验使用新的 `work_dir`。`final_policy.json` 保存最后一次 PPO 更新后的策略中心，`best_reward_sample.json` 保存验证 AP 最高的候选。推理请给 `--config` 传入复训时的 `final_policy.yaml`，并加载对应的检测器权重。
+
+### PAP 和 PPO 分别改变什么
+
+[enable_pap](../up/tasks/det/plugins/pap/search.py) 复制基础配置，切换[数据增强](../up/tasks/det/plugins/pap/recipe.yaml)、采样、坐标规则、检测头和训练计划。普通模型的第二阶段用 81 通道 softmax，背景占一个通道。PAP 采用 80 通道 sigmoid，保留全部参与第二阶段训练的候选框。
+
+[PAPRPNPost 和 PAPBboxPost](../up/tasks/det/plugins/pap/postprocess.py) 继承两个阶段的处理模块。训练时用匹配的真值框计算定位质量 `(GIoU + 1) / 2`，将质量、分数和标签送入[参数化 AP 损失](../up/tasks/det/models/losses/parameterized_ap.py)。例如，一个负样本得分超过正样本时，它会影响该正样本的排名代价。每阶段 5 条曲线调节分数差和框质量的影响，另有 1 个系数缩放回归分支的梯度。推理只用已训练的检测器，跳过损失计算。
+
+[搜索构建器](../up/search/builder.py) 通过注册表选择 PAP 插件。[通用 PPO](../up/search/ppo.py) 采样候选向量，[参数编码器](../up/tasks/det/plugins/pap/codec.py) 将其转换为曲线和系数。每条曲线固定首尾两点，4 个内部点各有两个坐标，所以总维数为 `2 × (5 × 4 × 2 + 1) = 82`。候选训练更新检测器权重，PPO 用各候选的验证 AP 更新采样分布。指定 `policy author` 时直接导出复训配置，跳过采样和 PPO 更新。
