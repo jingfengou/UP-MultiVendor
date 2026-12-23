@@ -816,6 +816,9 @@ class BaseRunner(object):
         assert batch_type in self.data_loaders
         if not hasattr(self, "data_iterators"):
             self.data_iterators = {}
+            # Release partially consumed iterators while the worker runtime is
+            # still alive, including generators suspended after their last yield.
+            self.register_cleanup(self.data_iterators.clear)
         if batch_type not in self.data_iterators:
             iterator = self.data_iterators[batch_type] = iter(
                 self.data_loaders[batch_type]
