@@ -14,6 +14,7 @@ from up.models.model_helper import ModelHelper
 from up.platform import torch_native
 from up.platform.ascend_npu.native_ops import NativeOps as AscendOps
 from up.platform.cambricon_mlu.nms import naive_nms as mlu_naive_nms
+from up.platform.cambricon_mlu.region_ops import _SplitRoIAlign, tv_roi_align
 from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
 from up.tasks.det.models.utils import matcher as matcher_module
 from up.tasks.det.models.utils.bbox_helper import vanilla_bbox_iou_overlaps
@@ -174,6 +175,19 @@ class TestFasterRcnnTargets(unittest.TestCase):
 
 
 class TestFasterRcnnPrediction(unittest.TestCase):
+    def test_split_roi_align_matches_single_forward_and_backward(self):
+        x = torch.randn(2, 3, 12, 12, requires_grad=True)
+        rois = torch.tensor(
+            [[0.0, 1.0, 0.0, 8.0, 7.0], [1.0, 0.0, 2.0, 6.0, 9.0]]
+        ).repeat(129, 1)
+        expected = tv_roi_align(x, rois, (7, 7), 1.0, 0, False)
+        actual = _SplitRoIAlign.apply(x, rois, 7, 7, 1.0, 0, False)
+        grad = torch.randn_like(actual)
+        ref_grad = torch.autograd.grad(expected, x, grad)[0]
+        actual_grad = torch.autograd.grad(actual, x, grad)[0]
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        torch.testing.assert_close(actual_grad, ref_grad, rtol=0, atol=0)
+
     def test_ascend_overlap_matches_inclusive_box_reference(self):
         ops = AscendOps("ascend_npu")
         # Include extra columns, one-pixel boxes, fractional coordinates and disjoint pairs.
