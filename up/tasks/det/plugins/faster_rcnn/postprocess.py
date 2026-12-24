@@ -227,14 +227,18 @@ class RPNPost(nn.Module):
             f"{self.prefix}.loc_loss": loc_loss,
         }
 
-    def forward(self, input):
-        predictions, shapes = self._flatten(input["preds"], input["strides"])
+    def _prepare(self, input, predictions, shapes):
         anchors = self.anchor_generator.get_anchors(
             shapes, device=predictions[0][0].device
         )
+        targets = self._targets(anchors, input, predictions) if self.training else None
+        return anchors, targets
+
+    def forward(self, input):
+        predictions, shapes = self._flatten(input["preds"], input["strides"])
+        anchors, targets = self._prepare(input, predictions, shapes)
         output = {}
         if self.training:
-            targets = self._targets(anchors, input, predictions)
             output.update(self._loss(targets, predictions, input, anchors))
             predictor = self.train_predictor
         else:
