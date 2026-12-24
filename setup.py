@@ -54,9 +54,7 @@ def extensions():
                     extra_compile_args=["-O2", "-g0"],
                 )
             )
-            if (sdk / "include/mlu_op.h").is_file() and (
-                sdk / "lib64/libmluops.so"
-            ).exists():
+            if (sdk / "include/mlu_op.h").is_file() and (sdk / "lib64/libmluops.so").exists():
                 modules.append(
                     CppExtension(
                         "up.platform.cambricon_mlu._rpn",

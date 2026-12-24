@@ -60,16 +60,16 @@ class BboxSupervisor:
             labels.append(label)
             targets.append(target)
             weights.append(weight)
-            record.append((positive, gt_indices, pos_boxes, label[: len(positive)]))
+            record.append(
+                (positive, gt_indices, pos_boxes, label[: len(positive)])
+            )
         if positives:
             offsets = normalize_offset(
                 encode_box_targets(positives, matched_gt),
                 self.normalize["means"],
                 self.normalize["stds"],
             )
-            for dest, part in zip(
-                destinations, offsets.split([len(d) for d in destinations])
-            ):
+            for dest, part in zip(destinations, offsets.split([len(d) for d in destinations])):
                 dest.copy_(part)
         if not chunks:
             return (

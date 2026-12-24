@@ -518,10 +518,7 @@ class PAPSearch:
             raise ValueError("PAP needs a plain Faster R-CNN base recipe")
         if self.policy and self.resume:
             raise ValueError("Choose either a fixed policy or a search checkpoint")
-        if (
-            type(self.final_batch_size_per_gpu) is not int
-            or self.final_batch_size_per_gpu < 1
-        ):
+        if type(self.final_batch_size_per_gpu) is not int or self.final_batch_size_per_gpu < 1:
             raise ValueError("final_batch_size_per_gpu must be a positive integer")
         if self.final_epochs < 1 or not isinstance(self.retrain, bool):
             raise ValueError(

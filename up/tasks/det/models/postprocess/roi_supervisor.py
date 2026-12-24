@@ -3,8 +3,8 @@ import torch
 from up.runtime import get_runtime
 from up.tasks.det.models.utils.bbox_helper import (
     bbox2offset,
-    bbox_iou_overlaps,
     encode_box_targets,
+    bbox_iou_overlaps,
     filter_by_size,
     offset2bbox,
 )

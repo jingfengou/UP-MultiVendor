@@ -28,11 +28,7 @@ from up.utils.general.registry_factory import (
 
 
 def _grouped_nms(tensor):
-    if (
-        tensor.device.type == "cpu"
-        or tensor.dtype != torch.float32
-        or ALIGNED_FLAG.offset != 1
-    ):
+    if tensor.device.type == "cpu" or tensor.dtype != torch.float32 or ALIGNED_FLAG.offset != 1:
         return None
     return getattr(get_runtime().native_ops, "grouped_nms", None)
 
@@ -56,9 +52,7 @@ class FasterRoiPredictor(RoiPredictor):
             and 0 <= self.nms_cfg["nms_iou_thresh"] <= 1
             and all(s.shape[-1] == 1 and s.numel() for s, _ in mlvl_preds)
         ):
-            proposals = self._batched_proposals(
-                mlvl_anchors, mlvl_preds, image_info, op
-            )
+            proposals = self._batched_proposals(mlvl_anchors, mlvl_preds, image_info, op)
             if proposals is not None:
                 if self.merger is not None:
                     proposals = self.merger.merge(proposals)
@@ -73,9 +67,7 @@ class FasterRoiPredictor(RoiPredictor):
         prepare = None
         if scores[0].device.type != "cpu" and self.roi_min_size == 0:
             prepare = getattr(get_runtime().native_ops, "rpn_proposals", None)
-        if prepare is not None and all(
-            x.dtype == torch.float32 for x in (*anchors, *offsets, *scores)
-        ):
+        if prepare is not None and all(x.dtype == torch.float32 for x in (*anchors, *offsets, *scores)):
             bounds = []
             for image in info:
                 h, w = image[:2]
@@ -101,9 +93,7 @@ class FasterRoiPredictor(RoiPredictor):
                 end = start + len(anchor)
                 n = min(k, len(anchor))
                 for b in range(batch):
-                    conf, order = (
-                        scores[b, start:end, 0].contiguous().topk(n, sorted=True)
-                    )
+                    conf, order = scores[b, start:end, 0].contiguous().topk(n, sorted=True)
                     xyxy = boxes[b, start:end].index_select(0, order)
                     dets[level * batch + b, :n] = torch.cat((xyxy, conf[:, None]), 1)
                 start = end
@@ -112,7 +102,7 @@ class FasterRoiPredictor(RoiPredictor):
         ranks = ranks.expand(groups, 1, k).contiguous()
         for level, anchor in enumerate(anchors):
             if len(anchor) < k:
-                ranks[level * batch : (level + 1) * batch, :, len(anchor) :] = 0
+                ranks[level * batch : (level + 1) * batch, :, len(anchor):] = 0
 
         limit = min(k, self.post_nms_top_n) if self.post_nms_top_n > 0 else k
         keep = op(dets[..., :4], ranks, self.nms_cfg["nms_iou_thresh"], limit)
@@ -333,9 +323,7 @@ class BboxPredictor:
             ranks = torch.arange(k, 0, -1, device=boxes.device, dtype=boxes.dtype)
             cls = torch.arange(1, classes + 1, device=labels.device)
             confidence = (cls[:, None] == labels) * ranks
-            kept = op(
-                boxes[None], confidence[None], self.nms["nms_iou_thresh"], self.top_n
-            )
+            kept = op(boxes[None], confidence[None], self.nms["nms_iou_thresh"], self.top_n)
             if len(kept) < self.top_n:
                 continue
             order = kept[:, 2].long().topk(self.top_n, largest=False).values
@@ -344,13 +332,8 @@ class BboxPredictor:
             if ties.any() | (chosen[-1] <= 0) | ~values.isfinite().all():
                 return None
             return torch.cat(
-                (
-                    boxes.new_zeros((self.top_n, 1)),
-                    boxes[order],
-                    chosen[:, None],
-                    labels[order, None].to(boxes),
-                ),
-                1,
+                (boxes.new_zeros((self.top_n, 1)), boxes[order], chosen[:, None],
+                 labels[order, None].to(boxes)), 1
             )
         return None
 

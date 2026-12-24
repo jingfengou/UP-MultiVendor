@@ -2,9 +2,7 @@
 
 import torch
 from torch.nn.modules.utils import _pair
-from torchvision.ops import deform_conv2d
-from torchvision.ops import roi_align as tv_roi_align
-
+from torchvision.ops import deform_conv2d, roi_align as tv_roi_align
 from up.platform.cambricon_mlu.runtime import _tested_mlu_version
 
 
