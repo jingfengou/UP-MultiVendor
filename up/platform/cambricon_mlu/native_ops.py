@@ -33,8 +33,18 @@ else:
     _pap_rank = None
 
 
+if _tested_mlu_version and find_spec(__package__ + "._bn") is not None:
+    from . import bn
+else:
+    bn = None
+
+
+
 class NativeOps(NativeOpsContract):
     """Use registered MLU operators where compatible with UP semantics."""
+
+    if bn is not None:
+        frozen_bottleneck = staticmethod(bn.frozen_bottleneck)
 
     if _pap_rank is not None:
         pap_quality_curves = getattr(_pap_rank, "quality_curves", False)

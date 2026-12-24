@@ -55,6 +55,16 @@ def extensions():
                     extra_compile_args=["-O2", "-g0"],
                 )
             )
+            modules.append(
+                CppExtension(
+                    "up.platform.cambricon_mlu._bn",
+                    ["up/platform/cambricon_mlu/bn.cpp"],
+                    include_dirs=[str(root / "include"), str(sdk / "include")],
+                    library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                    libraries=["torch_mlu", "cnnl"],
+                    extra_compile_args=["-O2", "-g0"],
+                )
+            )
             if (sdk / "include/mlu_op.h").is_file() and (
                 sdk / "lib64/libmluops.so"
             ).exists():
