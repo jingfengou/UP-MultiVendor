@@ -923,6 +923,8 @@ class BaseRunner(object):
         model_helper_ins = MODEL_HELPER_REGISTRY[model_helper_type]
         self.model = model_helper_ins(self.config["net"], **model_helper_kwargs)
         self.model = self.model.to(self.device)
+        if self.config["runtime"].get("channels_last", False):
+            self.model.to(memory_format=torch.channels_last)
         if self.config["runtime"]["special_bn_init"]:
             self.special_bn_init()
         logger.info(print_network(self.model))
