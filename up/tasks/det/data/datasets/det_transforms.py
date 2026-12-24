@@ -476,12 +476,22 @@ class ImageExpand(Augmentation):
         boxes_t = new_gts.copy()
         boxes_t[:, :2] += (left, top)
         boxes_t[:, 2:4] += (left, top)
-        if len(image.shape) == 3:
-            expand_image = np.empty((h, w, 3), dtype=image.dtype)
+        if (
+            image.dtype == np.float32 and image.ndim == 3
+            and image.shape[2] == 3 and np.shape(self.means) == (3,)
+        ):
+            # OpenCV copies a prepared border row instead of broadcasting
+            # three scalar values across every pixel of the expanded canvas.
+            expand_image = cv2.copyMakeBorder(
+                image, top, h - height - top, left, w - width - left,
+                cv2.BORDER_CONSTANT | cv2.BORDER_ISOLATED,
+                value=np.asarray(self.means, dtype=np.float32).tolist(),
+            )
         else:
-            expand_image = np.empty((h, w), dtype=image.dtype)
-        expand_image[:, :] = self.means
-        expand_image[top : top + height, left : left + width] = image
+            shape = (h, w, 3) if image.ndim == 3 else (h, w)
+            expand_image = np.empty(shape, dtype=image.dtype)
+            expand_image[:, :] = self.means
+            expand_image[top : top + height, left : left + width] = image
         gt_bboxes, ig_bboxes = numpy2tensor(boxes_t)
         output.gt_bboxes = gt_bboxes
         output.gt_ignores = ig_bboxes

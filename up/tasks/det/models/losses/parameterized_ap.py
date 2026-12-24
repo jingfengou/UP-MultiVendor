@@ -41,13 +41,17 @@ def linear_interpolate(x, curve):
     return values[index] + slope * (x - knots[index])
 
 
-def _rank_coefficients(curves):
+def _coefficients(curves):
     # H1 and H2 both use left intervals, including repeated zero knots.
-    points = torch.stack((curves[4], curves[0])).reshape(2, 6, 2)
+    points = curves.reshape(-1, 6, 2)
     left = points[:, :-1]
     delta = points[:, 1:] - left
     slope = delta[..., 1] / delta[..., 0].clamp_min(torch.finfo(curves.dtype).eps)
     return torch.cat((left[..., 0], left[..., 1], slope), dim=1).contiguous()
+
+
+def _rank_coefficients(curves):
+    return _coefficients(torch.stack((curves[4], curves[0])))
 
 
 class _RankCurves(torch.autograd.Function):
@@ -141,18 +145,23 @@ class ParameterizedAPLoss(nn.Module):
         # Keep AMP geometry/ranking in FP32, while preserving double precision tests.
         if scores.dtype in (torch.float16, torch.bfloat16):
             scores, quality = scores.float(), quality.float()
-        positive, valid = labels == 1, labels != -1
+        # Reuse integer indices for both gathers and their backward passes.
+        scores = scores.reshape(-1)
+        labels = labels.reshape(-1)
+        quality = quality.reshape(-1)
+        positive = (labels == 1).nonzero().flatten()
         pos_scores, pos_quality = scores[positive], quality[positive]
         if pos_scores.numel() == 0:
             return (scores.sum() + quality.sum()) * 0
-        selected, selected_quality = scores[valid], quality[valid]
+        if (labels == -1).any():
+            valid = (labels != -1).nonzero().flatten()
+            selected, selected_quality = scores[valid], quality[valid]
+        else:
+            selected, selected_quality = scores, quality
         if selected.numel() > self.num_topk:
             selected, index = selected.topk(self.num_topk)
             selected_quality = selected_quality[index]
         curves = self.ctrl_points.to(scores)
-        i2 = linear_interpolate(selected_quality, curves[1])[:, None]
-        i3 = linear_interpolate(pos_quality, curves[2])
-        i1 = linear_interpolate(pos_quality, curves[3])
         kernel = None
         if (
             scores.device.type in ("cuda", "mlu")
@@ -160,8 +169,25 @@ class ParameterizedAPLoss(nn.Module):
             and not curves.requires_grad
         ):
             kernel = getattr(get_runtime().native_ops, "pap_rank", None)
-        if kernel is not None:
-            coefficients = _rank_coefficients(curves)
+        if (
+            kernel is not None and scores.device.type == "mlu"
+            and selected_quality.dtype == torch.float32
+            and selected_quality.numel() <= 2**31 - 2**20 - 1
+            and getattr(get_runtime().native_ops, "pap_quality_curves", False)
+        ):
+            # The second output carries the derivative. Adjacent pairs reuse
+            # the same five slopes and the BANG C left-knot convention.
+            coeff = _coefficients(curves)
+            coefficients = torch.stack((coeff[4], coeff[0]))
+            i2 = _RankCurves.apply(selected_quality, coeff[:2], kernel)[1][:, None]
+            i3 = _RankCurves.apply(pos_quality, coeff[1:3], kernel)[1]
+            i1 = _RankCurves.apply(pos_quality, coeff[2:4], kernel)[1]
+        else:
+            if kernel is not None:
+                coefficients = _rank_coefficients(curves)
+            i2 = linear_interpolate(selected_quality, curves[1])[:, None]
+            i3 = linear_interpolate(pos_quality, curves[2])
+            i1 = linear_interpolate(pos_quality, curves[3])
         total = scores.new_zeros(())
         for start in range(0, pos_scores.numel(), self.positive_chunk_size):
             end = start + self.positive_chunk_size

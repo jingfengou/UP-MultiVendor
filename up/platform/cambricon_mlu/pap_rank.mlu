@@ -6,7 +6,8 @@
 #define Tile 4096
 __mlu_func__ void evaluate(float* out, float* slope, float* x, const float* c, float* left, float* a,
                            float* b, float* tmp, float* mask, int n) {
-    __bang_ge_scalar(a, x, 0.0f, n);
+    // The first interval also covers extrapolation below zero for quality.
+    __bang_write_value(a, n, 1.0f);
     for (int j = 0; j < 5; ++j) {
         if (j < 4) {
             const float cut = c[j + 1];

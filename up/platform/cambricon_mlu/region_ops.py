@@ -16,16 +16,25 @@ else:
 
 
 class _SplitRoIAlign(torch.autograd.Function):
-    """Use short MLU forward calls and one native backward reduction."""
+    """Adaptive FP32 pooling for large aligned RoI batches."""
 
     @staticmethod
     def forward(ctx, features, rois, height, width, scale, ratio, aligned):
         ctx.save_for_backward(rois)
         ctx.options = (scale, height, width, *features.shape, ratio, aligned)
+        if (
+            aligned
+            and hasattr(_roi_align, "forward")
+            and features.shape[1] == 256
+            and features.shape[0] <= 64
+            and max(features.shape[2:]) <= 256
+            and len(rois) <= 65536
+        ):
+            return _roi_align.forward(features, rois, scale)
         return torch.cat(
             [
                 tv_roi_align(features, part, (height, width), scale, ratio, aligned)
-                for part in rois.split(256)
+                for part in rois.split(1024)
             ],
             dim=0,
         )
@@ -63,7 +72,6 @@ def roi_align(
 ):
     if pooled_mode != "AVG":
         raise ValueError("UP RoIAlign supports AVG")
-    features = features.contiguous()
     rois = rois.detach().to(features).contiguous()
     if (
         _tested_mlu_version
@@ -86,7 +94,7 @@ def roi_align(
             aligned,
         )
     return tv_roi_align(
-        features,
+        features.contiguous(),
         rois,
         (pooled_h, pooled_w),
         spatial_scale,

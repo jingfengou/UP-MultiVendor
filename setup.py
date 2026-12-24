@@ -55,6 +55,16 @@ def extensions():
                     extra_compile_args=["-O2", "-g0"],
                 )
             )
+            modules.append(
+                CppExtension(
+                    "up.platform.cambricon_mlu._bn",
+                    ["up/platform/cambricon_mlu/bn.cpp"],
+                    include_dirs=[str(root / "include"), str(sdk / "include")],
+                    library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                    libraries=["torch_mlu", "cnnl"],
+                    extra_compile_args=["-O2", "-g0"],
+                )
+            )
             if (sdk / "include/mlu_op.h").is_file() and (
                 sdk / "lib64/libmluops.so"
             ).exists():
@@ -221,6 +231,19 @@ def extensions():
 
     modules = [module]
     if platform == "metax_cuda":
+        modules.append(
+            CUDAExtension(
+                "up.platform.metax_cuda._fpn",
+                [
+                    "up/platform/metax_cuda/fpn.cpp",
+                    "up/platform/metax_cuda/winograd.cu",
+                ],
+                extra_compile_args={
+                    "cxx": ["-O2", "-g0"],
+                    "nvcc": ["-O3", "-std=c++17"],
+                },
+            )
+        )
         modules.append(
             CUDAExtension(
                 "up.platform.metax_cuda._pap_rank",

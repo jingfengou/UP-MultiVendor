@@ -8,8 +8,8 @@ from up.tasks.det.models.utils.bbox_helper import (
     filter_by_size,
     offset2bbox,
 )
-from up.tasks.det.models.utils.box_sampler import build_roi_sampler
-from up.tasks.det.models.utils.matcher import build_matcher
+from up.tasks.det.models.utils.box_sampler import KeepBatchRoiSampler, build_roi_sampler
+from up.tasks.det.models.utils.matcher import MaxIoUMatcher, build_matcher
 from up.utils.general.fp16_helper import to_float32
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import ROI_SUPERVISOR_REGISTRY
@@ -165,6 +165,22 @@ class RpnSupervisor(RetinaSupervisor):
 
     @torch.no_grad()
     def get_targets(self, mlvl_anchors, input, mlvl_preds=None):
+        if (
+            self.return_pos_inds
+            and self.bbox_encode
+            and self.border < 0
+            and (input.get("neg_targets") is None or not any(input["neg_targets"]))
+            and type(self.matcher) is MaxIoUMatcher
+            and type(self.sampler) is KeepBatchRoiSampler
+            and mlvl_anchors[0].device.type != "cpu"
+        ):
+            assign = getattr(get_runtime().native_ops, "rpn_targets", None)
+            if assign is not None:
+                targets = assign(
+                    torch.cat(mlvl_anchors), input, self.matcher, self.sampler
+                )
+                if targets is not None:
+                    return targets
         targets = super(RpnSupervisor, self).get_targets(
             mlvl_anchors, input, mlvl_preds
         )

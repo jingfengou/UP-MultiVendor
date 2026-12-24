@@ -9,6 +9,32 @@
 #include <aten/mluop/mluopTensorDescriptors.h>
 
 namespace {
+// PAP uses continuous coordinates. Pair x and y to avoid four independent
+// slice/scatter chains while keeping autograd on the regression deltas.
+at::Tensor decoded_giou(const at::Tensor& boxes, const at::Tensor& deltas, const at::Tensor& target) {
+    TORCH_CHECK(boxes.dim() == 2 && boxes.size(1) == 4);
+    for (const auto* t : {&boxes, &deltas, &target}) {
+        TORCH_CHECK(t->device() == boxes.device() && t->sizes() == boxes.sizes());
+        TORCH_CHECK(t->scalar_type() == at::kFloat);
+    }
+    c10::DeviceGuard guard(boxes.device());
+    const auto left = boxes.narrow(1, 0, 2);
+    const auto size = boxes.narrow(1, 2, 2) - left;
+    const auto center = deltas.narrow(1, 0, 2) * size + (left + size * 0.5);
+    const auto log_size = deltas.narrow(1, 2, 2).clamp_max(std::log(1000.0 / 16.0));
+    const auto half = log_size.exp() * size * 0.5;
+    const auto lo = center - half, hi = center + half;
+    const auto gt_lo = target.narrow(1, 0, 2), gt_hi = target.narrow(1, 2, 2);
+    auto area = [](const at::Tensor& extent) {
+        auto wh = extent.clamp_min(0);
+        return wh.select(1, 0) * wh.select(1, 1);
+    };
+    const auto inter = area(at::minimum(hi, gt_hi) - at::maximum(lo, gt_lo));
+    const auto united = (area(hi - lo) + area(gt_hi - gt_lo) - inter).clamp_min(1e-7);
+    const auto cover = area(at::maximum(hi, gt_hi) - at::minimum(lo, gt_lo)).clamp_min(1e-7);
+    return (inter / united - (cover - united) / cover + 1) / 2;
+}
+
 at::Tensor anchor_iou(const at::Tensor& anchors, const at::Tensor& gt) {
     // The SDK parallelizes along the second axis. Put the long axis there.
     const auto& a = gt;
@@ -32,6 +58,43 @@ at::Tensor anchor_iou(const at::Tensor& anchors, const at::Tensor& gt) {
     return result.t();
 }
 
+// Match a batch without synchronizing the host for each image. Shared RPN
+// anchors use the SDK's long axis. RoIs are image-specific.
+// Overlap on MLU uses inclusive areas even when UP encodes continuous deltas.
+at::Tensor roi_iou(const at::Tensor& boxes, const at::Tensor& gt) {
+    auto lo = boxes.narrow(2, 0, 2), hi = boxes.narrow(2, 2, 2);
+    auto gl = gt.narrow(2, 0, 2), gh = gt.narrow(2, 2, 2);
+    auto left = at::maximum(lo.unsqueeze(1), gl.unsqueeze(2));
+    auto right = at::minimum(hi.unsqueeze(1), gh.unsqueeze(2));
+    auto inter = (right - left + 1).clamp_min_(0).prod(-1);
+    auto area = (hi - lo + 1).prod(-1).unsqueeze(1);
+    auto total = area + (gh - gl + 1).prod(-1).unsqueeze(2) - inter;
+    return inter / total.clamp_min_(1);
+}
+
+at::Tensor batch_match(const at::Tensor& boxes, const at::Tensor& gt,
+                       const at::Tensor& valid, double positive, double negative,
+                       bool low_quality, double low_thresh) {
+    TORCH_CHECK(boxes.dim() == 3 && boxes.size(2) == 4 && gt.dim() == 3);
+    const auto batch = gt.size(0), count = gt.size(1);
+    TORCH_CHECK(boxes.size(0) == batch || boxes.size(0) == 1);
+    c10::DeviceGuard guard(boxes.device());
+    auto iou = boxes.size(0) == 1
+        ? anchor_iou(boxes[0], gt.flatten(0, 1)).t().view({batch, count, -1})
+        : roi_iou(boxes, gt);
+    iou.masked_fill_(~valid.unsqueeze(2), -1);
+    auto best = iou.max(1);
+    auto score = std::get<0>(best).clamp_min(0);
+    auto pos = score > positive;
+    auto neg = score < negative;
+    if (low_quality) {
+        auto near = iou >= at::amax(iou, {2}, true) - 1e-3;
+        near.logical_and_(low_thresh > 0 ? iou > low_thresh : valid.unsqueeze(2));
+        pos.logical_or_(near.any(1));
+    }
+    return at::where(pos, std::get<1>(best), at::where(neg, -1L, -2L));
+}
+
 // Batch the original UP dx, dy, log(w), log(h) target computations.
 at::Tensor encode_targets(const at::Tensor& a, const at::Tensor& b, int offset) {
     TORCH_CHECK(a.device().type() == c10::DeviceType::PrivateUse1 && a.device() == b.device());
@@ -45,6 +108,33 @@ at::Tensor encode_targets(const at::Tensor& a, const at::Tensor& b, int offset) 
     auto target_wh = b.narrow(1, 2, 2) - target_xy + offset;
     auto delta = (target_xy + target_wh * 0.5) - (xy + wh * 0.5);
     return at::cat({delta / wh, (target_wh / wh).log()}, 1);
+}
+
+// Compact all FPN levels in one pass. Keep each image's exact input length
+// and order for topk so equal scores keep the same proposals as UP.
+at::Tensor merge_proposals(const at::Tensor& rois, int64_t batch, int64_t limit) {
+    TORCH_CHECK(rois.dim() == 2 && rois.size(1) >= 6 && rois.scalar_type() == at::kFloat);
+    TORCH_CHECK(batch > 0 && limit > 0 && batch * rois.size(0) <= 8 * 1024 * 1024);
+    c10::DeviceGuard guard(rois.device());
+    auto groups = at::arange(batch, rois.options()).unsqueeze(1) == rois.select(1, 0);
+    auto counts = groups.sum(1).cpu().contiguous();
+    auto ids = groups.nonzero().select(1, 1).contiguous();
+    auto ordered = rois.index_select(0, ids);
+    int64_t offset = 0;
+    std::vector<at::Tensor> picked;
+    picked.reserve(batch);
+    for (int64_t i = 0; i < batch; ++i) {
+        const int64_t size = counts.data_ptr<int64_t>()[i];
+        if (!size)
+            continue;
+        auto block = ordered.narrow(0, offset, size);
+        auto top = block.select(1, 5).topk(std::min(limit, size), 0, true, true);
+        picked.push_back(block.index_select(0, std::get<1>(top)));
+        offset += size;
+    }
+    if (picked.empty())
+        return at::zeros({1, rois.size(1)}, rois.options());
+    return at::cat(picked);
 }
 
 // XY-paired regression, channel-last box data and original per-level ordering.
@@ -131,5 +221,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("proposals", &proposals<1>);
     m.def("proposals_aligned", &proposals<0>);
     m.def("encode_targets", &encode_targets);
+    m.def("batch_match", &batch_match);
+    m.def("merge_proposals", &merge_proposals);
+    m.def("decoded_giou", &decoded_giou);
     m.def("anchor_iou", &anchor_iou);
 }

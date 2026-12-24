@@ -20,4 +20,7 @@ std::vector<at::Tensor> pap_rank(const at::Tensor& x, const at::Tensor& coeff) {
     return {h1, h2, grad};
 }
 
-PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) { m.def("pap_rank", &pap_rank); }
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+    m.def("pap_rank", &pap_rank);
+    m.attr("quality_curves") = true;
+}
