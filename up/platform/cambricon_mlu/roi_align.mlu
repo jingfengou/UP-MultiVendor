@@ -95,6 +95,81 @@ __mlu_global__ void roi_grad(const float* grad, const float* boxes, float* dx, i
 }
 }  // namespace
 
+#define ForwardTile 16
+namespace {
+// Horizontal input runs are contiguous. Reduce height before width so only
+// the seven pooled rows have to be transposed inside local memory.
+__mlu_global__ void roi_forward(const float* features, const float* boxes, float* out, int n, int batch,
+                                int h, int w, float scale) {
+    __nram__ float roi[32];
+    __nram__ float wx[Limit * Pitch];
+    __nram__ float wy[Limit * Pitch];
+    __nram__ int bounds[4];
+    __nram__ float pixels[10 * ForwardTile * Channels];
+    __nram__ float rows[Bins * ForwardTile * Channels];
+    __nram__ float columns[Bins * ForwardTile * Channels];
+    __nram__ float tmp[ForwardTile * Channels];
+    __nram__ float output[Bins * Bins * Channels];
+    for (int r = taskId; r < n; r += taskDim) {
+        __memcpy(roi, boxes + r * 5, 5 * sizeof(float), GDRAM2NRAM);
+        const int image = (int)roi[0];
+        __bang_write_value(wx, Limit * Pitch, 0.0f);
+        __bang_write_value(wy, Limit * Pitch, 0.0f);
+        __bang_write_value(output, Bins * Bins * Channels, 0.0f);
+        coefficients(wx, bounds, roi[1] * scale - 0.5f, roi[3] * scale - 0.5f, w);
+        coefficients(wy, bounds + 2, roi[2] * scale - 0.5f, roi[4] * scale - 0.5f, h);
+        for (int x = bounds[0]; x < bounds[1] && image >= 0 && image < batch && bounds[2] < bounds[3]; x += ForwardTile) {
+            int width = bounds[1] - x;
+            width = width > ForwardTile ? ForwardTile : width;
+            const int len = width * Channels;
+            const float* src = features + ((image * h + bounds[2]) * w + x) * Channels;
+            __bang_write_value(rows, Bins * len, 0.0f);
+            // Load a rectangular slice in one strided DMA. Use remaining
+            // local space to cover more input rows for narrow proposals.
+            for (int y = bounds[2]; y < bounds[3];) {
+                int height = (ForwardTile * 10) / width;
+                if (height > bounds[3] - y) height = bounds[3] - y;
+                __memcpy(pixels, src, len * sizeof(float), GDRAM2NRAM, len * sizeof(float),
+                         w * Channels * sizeof(float), height - 1);
+                for (int k = 0; k < height; ++k) {
+                    for (int i = 0; i < Bins; ++i) {
+                        float weight = wy[(y + k) * Pitch + i];
+                        if (weight == 0.0f) continue;
+                        __bang_mul_scalar(tmp, pixels + k * len, weight, len);
+                        __bang_add(rows + i * len, rows + i * len, tmp, len);
+                    }
+                }
+                y += height;
+                src += height * w * Channels;
+            }
+            for (int j = 0; j < Bins; ++j)
+                __memcpy(columns + j * Channels, rows + j * len, Channels * sizeof(float),
+                         NRAM2NRAM, Bins * Channels * sizeof(float), Channels * sizeof(float), width - 1);
+            for (int i = 0; i < width; ++i) {
+                for (int j = 0; j < Bins; ++j) {
+                    float weight = wx[(x + i) * Pitch + j];
+                    if (weight == 0.0f) continue;
+                    __bang_mul_scalar(tmp, columns + i * Bins * Channels, weight, Bins * Channels);
+                    float* dst = output + j * Bins * Channels;
+                    __bang_add(dst, dst, tmp, Bins * Channels);
+                }
+            }
+        }
+        for (int j = 0; j < Bins; ++j)
+            __memcpy(rows + j * Channels, output + j * Bins * Channels, Channels * sizeof(float),
+                     NRAM2NRAM, Bins * Channels * sizeof(float), Channels * sizeof(float), Bins - 1);
+        __memcpy(out + r * Bins * Bins * Channels, rows, Bins * Bins * Channels * sizeof(float), NRAM2GDRAM);
+    }
+}
+}  // namespace
+
+extern "C" void roi_align_forward_launch(const float* features, const float* boxes, float* out, int n,
+                                         int batch, int h, int w, float scale, cnrtQueue_t queue) {
+    cnrtDim3_t dim = {static_cast<unsigned>(n < 64 ? n : 64), 1, 1};
+    roi_forward<<<dim, cnrtFuncTypeBlock, queue>>>(features, boxes, out, n, batch, h, w, scale);
+}
+
+
 extern "C" void roi_align_backward_launch(const float* grad, const float* boxes, float* dx, int n, int batch,
                                           int h, int w, float scale, cnrtQueue_t queue) {
     cnrtDim3_t dim = {static_cast<unsigned>(n < 64 ? n : 64), 1, 1};
