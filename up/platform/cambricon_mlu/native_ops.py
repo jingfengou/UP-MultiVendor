@@ -33,11 +33,20 @@ else:
     _pap_rank = None
 
 
+if _tested_mlu_version and find_spec(__package__ + "._sampling") is not None:
+    from . import _sampling
+else:
+    _sampling = None
+
 if _tested_mlu_version and find_spec(__package__ + "._bn") is not None:
     from . import bn
 else:
     bn = None
 
+if hasattr(_rpn, "batch_match") and hasattr(_sampling, "batch_prefix"):
+    from . import targets
+else:
+    targets = None
 
 
 class NativeOps(NativeOpsContract):
@@ -45,6 +54,11 @@ class NativeOps(NativeOpsContract):
 
     if bn is not None:
         frozen_bottleneck = staticmethod(bn.frozen_bottleneck)
+
+    if targets is not None:
+        rpn_targets = staticmethod(targets.rpn_targets)
+        roi_targets = staticmethod(targets.roi_targets)
+        positive_targets = staticmethod(targets.positive_targets)
 
     if _pap_rank is not None:
         pap_quality_curves = getattr(_pap_rank, "quality_curves", False)
@@ -67,7 +81,10 @@ class NativeOps(NativeOpsContract):
         if hasattr(_rpn, "proposals_aligned"):
             rpn_proposals_aligned = staticmethod(_rpn.proposals_aligned)
         encode_box_targets = staticmethod(_rpn.encode_targets)
-
+        if hasattr(_rpn, "merge_proposals"):
+            merge_proposals = staticmethod(_rpn.merge_proposals)
+        if hasattr(_rpn, "decoded_giou"):
+            decoded_giou = staticmethod(_rpn.decoded_giou)
 
     @staticmethod
     def overlap(b1, b2, mode="IoU"):

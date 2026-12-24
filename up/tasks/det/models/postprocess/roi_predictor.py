@@ -2,6 +2,7 @@
 import torch
 
 from up.extensions import nms
+from up.runtime import get_runtime
 from up.tasks.det.models.utils.bbox_helper import clip_bbox, filter_by_size, offset2bbox
 
 # from up.tasks.det.models.utils.nms_wrapper import nms
@@ -336,6 +337,13 @@ class RpnMerger(object):
         else:
             merged_rois = []
             B = int(torch.max(mlvl_rois[:, 0]).item() + 1)
+            if (
+                mlvl_rois.device.type == "mlu" and mlvl_rois.dtype == torch.float32
+                and B > 1 and self.top_n > 0 and B * len(mlvl_rois) <= 8 * 1024**2
+            ):
+                merge = getattr(get_runtime().native_ops, "merge_proposals", None)
+                if merge is not None:
+                    return merge(mlvl_rois, B, self.top_n)
             for b_ix in range(B):
                 rois = mlvl_rois[mlvl_rois[:, 0] == b_ix]
                 if rois.numel() == 0:

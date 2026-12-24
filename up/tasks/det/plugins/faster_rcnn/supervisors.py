@@ -2,14 +2,15 @@
 
 import torch
 
+from up.runtime import get_runtime
 from up.tasks.det.models.utils.bbox_helper import (
     clip_bbox,
     encode_box_targets,
     filter_by_size,
     normalize_offset,
 )
-from up.tasks.det.models.utils.box_sampler import build_roi_sampler
-from up.tasks.det.models.utils.matcher import build_matcher
+from up.tasks.det.models.utils.box_sampler import KeepAllRoiSampler, build_roi_sampler
+from up.tasks.det.models.utils.matcher import MaxIoUMatcher, build_matcher
 from up.utils.general.registry_factory import BBOX_SUPERVISOR_REGISTRY
 
 
@@ -23,6 +24,16 @@ class BboxSupervisor:
     @torch.no_grad()
     def get_targets(self, input):
         proposals = input["dt_bboxes"]
+        if (
+            type(self.matcher) is MaxIoUMatcher
+            and type(self.sampler) is KeepAllRoiSampler
+            and proposals.device.type != "cpu"
+        ):
+            assign = getattr(get_runtime().native_ops, "roi_targets", None)
+            if assign is not None:
+                targets = assign(proposals, input, self.matcher, self.normalize)
+                if targets is not None:
+                    return targets
         chunks, labels, targets, weights, record = [], [], [], [], []
         positives, matched_gt, destinations = [], [], []
         ignores = input.get("gt_ignores", [None] * len(input["gt_bboxes"]))
