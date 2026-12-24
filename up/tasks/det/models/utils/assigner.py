@@ -35,7 +35,9 @@ def map_rois_to_level(levels, base_scale, rois, base_level=0, minus_min_lvl=Fals
         min_lvl = min(levels)
         levels = [lvl - min_lvl for lvl in levels]
     if (
-        rois.device.type == "mlu" and len(levels) > 1 and len(rois)
+        rois.device.type == "mlu"
+        and len(levels) > 1
+        and len(rois)
         and len(levels) * len(rois) <= 1024**2
     ):
         # One ordered gather for all FPN levels, including empty levels.

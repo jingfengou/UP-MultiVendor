@@ -170,7 +170,8 @@ class ParameterizedAPLoss(nn.Module):
         ):
             kernel = getattr(get_runtime().native_ops, "pap_rank", None)
         if (
-            kernel is not None and scores.device.type == "mlu"
+            kernel is not None
+            and scores.device.type == "mlu"
             and selected_quality.dtype == torch.float32
             and selected_quality.numel() <= 2**31 - 2**20 - 1
             and getattr(get_runtime().native_ops, "pap_quality_curves", False)

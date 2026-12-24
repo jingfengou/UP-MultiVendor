@@ -45,10 +45,13 @@ def _match(boxes, gt, valid, regions, matcher):
 
 def _supported(boxes, inputs):
     return (
-        ALIGNED_FLAG.offset == 0 and boxes.device.type == "mlu"
+        ALIGNED_FLAG.offset == 0
+        and boxes.device.type == "mlu"
         and boxes.dtype == torch.float32
-        and all(gt.dtype == boxes.dtype and gt.device == boxes.device
-                for gt in inputs["gt_bboxes"])
+        and all(
+            gt.dtype == boxes.dtype and gt.device == boxes.device
+            for gt in inputs["gt_bboxes"]
+        )
     )
 
 
@@ -59,7 +62,10 @@ def rpn_targets(anchors, inputs, matcher, sampler):
         return None
     gt, valid = _ground_truth(inputs["gt_bboxes"])
     # Leave unusually large padded batches to UP's per-image memory checks.
-    if len(anchors) > 2_000_000 or gt.size(0) * gt.size(1) * len(anchors) > 64 * 1024**2:
+    if (
+        len(anchors) > 2_000_000
+        or gt.size(0) * gt.size(1) * len(anchors) > 64 * 1024**2
+    ):
         return None
     cache = inputs.get("_pap_targets")
     if cache is not None:
@@ -99,7 +105,11 @@ def rpn_targets(anchors, inputs, matcher, sampler):
 
 def roi_targets(proposals, inputs, matcher, normalize):
     batch = len(inputs["gt_bboxes"])
-    if not _supported(proposals, inputs) or not len(proposals) or len(proposals) % batch:
+    if (
+        not _supported(proposals, inputs)
+        or not len(proposals)
+        or len(proposals) % batch
+    ):
         return None
     rows = proposals.reshape(batch, -1, proposals.size(1))
     expected = torch.arange(batch, device=rows.device, dtype=rows.dtype)[:, None]
@@ -120,7 +130,7 @@ def roi_targets(proposals, inputs, matcher, normalize):
         bounds.append([w + dw, h + dh] * 2)
     boxes = torch.minimum(boxes.clamp_min_(0), boxes.new_tensor(bounds)[:, None])
     matches = _match(boxes, gt, valid, inputs.get("gt_ignores"), matcher)
-    matches[:, rows.size(1):].masked_fill_(~valid, -2)
+    matches[:, rows.size(1) :].masked_fill_(~valid, -2)
     pos = matches >= 0
     sizes = pos.sum(1).tolist()
     pairs = torch.cat((pos, matches == -1), 1).nonzero()
@@ -145,7 +155,9 @@ def roi_targets(proposals, inputs, matcher, normalize):
         std = delta.new_tensor(normalize["stds"]).reshape(-1, 4)
         targets[positive] = (delta - mean) / std
         weights[positive] = 1
-    record = list(zip(*(v.split(sizes) for v in (indices, matched, pos_boxes, pos_labels))))
+    record = list(
+        zip(*(v.split(sizes) for v in (indices, matched, pos_boxes, pos_labels)))
+    )
     return record, rois, labels, targets, weights
 
 
