@@ -37,6 +37,7 @@ class NativeOps(NativeOpsContract):
     """Use registered MLU operators where compatible with UP semantics."""
 
     if _pap_rank is not None:
+        pap_quality_curves = getattr(_pap_rank, "quality_curves", False)
         pap_rank = staticmethod(_pap_rank.pap_rank)
 
     if _batch is not None:
@@ -56,6 +57,7 @@ class NativeOps(NativeOpsContract):
         if hasattr(_rpn, "proposals_aligned"):
             rpn_proposals_aligned = staticmethod(_rpn.proposals_aligned)
         encode_box_targets = staticmethod(_rpn.encode_targets)
+
 
     @staticmethod
     def overlap(b1, b2, mode="IoU"):
