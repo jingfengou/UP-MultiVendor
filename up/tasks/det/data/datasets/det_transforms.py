@@ -477,13 +477,19 @@ class ImageExpand(Augmentation):
         boxes_t[:, :2] += (left, top)
         boxes_t[:, 2:4] += (left, top)
         if (
-            image.dtype == np.float32 and image.ndim == 3
-            and image.shape[2] == 3 and np.shape(self.means) == (3,)
+            image.dtype == np.float32
+            and image.ndim == 3
+            and image.shape[2] == 3
+            and np.shape(self.means) == (3,)
         ):
             # OpenCV copies a prepared border row instead of broadcasting
             # three scalar values across every pixel of the expanded canvas.
             expand_image = cv2.copyMakeBorder(
-                image, top, h - height - top, left, w - width - left,
+                image,
+                top,
+                h - height - top,
+                left,
+                w - width - left,
                 cv2.BORDER_CONSTANT | cv2.BORDER_ISOLATED,
                 value=np.asarray(self.means, dtype=np.float32).tolist(),
             )

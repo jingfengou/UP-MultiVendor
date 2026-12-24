@@ -73,8 +73,10 @@ def _positive_targets(gt_boxes, matched):
 def _decoded_quality(boxes, offsets, target, normalization, kind):
     deltas = unnormalize_offset(offsets, normalization["means"], normalization["stds"])
     if (
-        kind == "giou" and ALIGNED_FLAG.offset == 0
-        and deltas.device.type == "mlu" and deltas.dtype == torch.float32
+        kind == "giou"
+        and ALIGNED_FLAG.offset == 0
+        and deltas.device.type == "mlu"
+        and deltas.dtype == torch.float32
         and boxes.dtype == target.dtype == deltas.dtype
     ):
         fused = getattr(get_runtime().native_ops, "decoded_giou", None)
@@ -96,7 +98,11 @@ class PAPRPNPost(RPNPost):
 
     def _prepare(self, input, predictions, shapes):
         stream = input.pop("_pap_stream", None)
-        if stream is None or not self.training or type(self.supervisor) is not RpnSupervisor:
+        if (
+            stream is None
+            or not self.training
+            or type(self.supervisor) is not RpnSupervisor
+        ):
             return super()._prepare(input, predictions, shapes)
 
         # MaxIoU assignment depends on GT and grid shapes, never on logits.
@@ -140,8 +146,11 @@ class PAPRPNPost(RPNPost):
             images, matched_gt = positives
             indices = anchor_ids + images * count
             quality[indices] = _decoded_quality(
-                torch.cat(anchors)[anchor_ids], loc_pred.reshape(-1, 4)[indices],
-                matched_gt, self.bbox_normalize, self.reg_input,
+                torch.cat(anchors)[anchor_ids],
+                loc_pred.reshape(-1, 4)[indices],
+                matched_gt,
+                self.bbox_normalize,
+                self.reg_input,
             )
         labels = cls_target[..., None]
         loss = self.pap_loss(cls_pred, labels, quality.view(batch, count, 1))
@@ -173,12 +182,17 @@ class PAPBboxPost(BboxPost):
             selected = scale_gradient(locations[positive, class_index], self.reg_weight)
             positives = input.get("_pap_targets", {}).get("roi")
             if positives is None:
-                matched = [r[1] if r is not None else None for r in input["sample_record"]]
+                matched = [
+                    r[1] if r is not None else None for r in input["sample_record"]
+                ]
                 positives = _positive_targets(input["gt_bboxes"], matched)
             _, target = positives
             q = _decoded_quality(
-                rois[positive, 1:5], selected, target,
-                self.cfg["bbox_normalize"], self.reg_input,
+                rois[positive, 1:5],
+                selected,
+                target,
+                self.cfg["bbox_normalize"],
+                self.reg_input,
             )
             quality[positive, class_index] = q
         input.pop("_pap_targets", None)

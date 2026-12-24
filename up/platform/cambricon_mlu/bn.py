@@ -23,15 +23,28 @@ class _FrozenBNReLU(torch.autograd.Function):
     def backward(ctx, grad):
         x, out, weight, bias, mean, var = ctx.saved_tensors
         dx, dw, db, dr = _bn.backward(
-            x, out, grad.contiguous(memory_format=torch.channels_last),
-            weight, bias, mean, var, ctx.eps, ctx.residual,
+            x,
+            out,
+            grad.contiguous(memory_format=torch.channels_last),
+            weight,
+            bias,
+            mean,
+            var,
+            ctx.eps,
+            ctx.residual,
         )
         return dx, dw, db, None, None, None, dr if ctx.residual else None
 
 
 def _activate(x, norm, residual=None):
     return _FrozenBNReLU.apply(
-        x, norm.weight, norm.bias, norm.running_mean, norm.running_var, norm.eps, residual
+        x,
+        norm.weight,
+        norm.bias,
+        norm.running_mean,
+        norm.running_var,
+        norm.eps,
+        residual,
     )
 
 
@@ -43,10 +56,13 @@ def frozen_bottleneck(block, x):
         or not x.is_contiguous(memory_format=torch.channels_last)
         or torch.is_autocast_enabled("mlu")
         or not all(
-            type(norm) is FrozenBatchNorm2d and not norm.training
-            and norm.affine and norm.track_running_stats
+            type(norm) is FrozenBatchNorm2d
+            and not norm.training
+            and norm.affine
+            and norm.track_running_stats
             and norm.weight.dtype == x.dtype
-            and not norm._forward_hooks and not norm._forward_pre_hooks
+            and not norm._forward_hooks
+            and not norm._forward_pre_hooks
             for norm in (block.norm1, block.norm2, block.norm3)
         )
     ):
