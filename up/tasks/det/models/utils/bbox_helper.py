@@ -227,6 +227,16 @@ def bbox2offset(boxes, gt_boxes, weights=(1.0, 1.0, 1.0, 1.0)):
     return offset
 
 
+def encode_box_targets(proposals, targets):
+    """Encode matched positive pairs from all images in their original order."""
+    boxes, gt = torch.cat(proposals), torch.cat(targets)
+    if boxes.device.type != "cpu" and boxes.dtype == gt.dtype == torch.float32:
+        encode = getattr(get_runtime().native_ops, "encode_box_targets", None)
+        if encode is not None:
+            return encode(boxes, gt, ALIGNED_FLAG.offset)
+    return bbox2offset(boxes, gt)
+
+
 @allow_empty_tensor(2)
 def offset2bbox(
     boxes,

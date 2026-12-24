@@ -1,0 +1,141 @@
+# UP expands the detector once. Only the PAP differences are listed below.
+base: !include ../faster_rcnn/faster_rcnn_r50_fpn.yaml
+
+search:
+  type: pap_ppo
+  kwargs:
+    work_dir: runs/pap
+    outputs:
+      # Relative to work_dir.
+      checkpoint: search_state.pt
+      round_dir: 'round-{round:03d}'
+      round_summary: 'round-{round:03d}.json'
+      history: history.json
+      policy: final_policy.json
+      best: best_reward_sample.json
+      retrain_dir: final_policy_retrain
+      retrain_config: final_policy.yaml
+      # Each round has one directory per candidate.
+      candidate_dir: 'candidate-{candidate:02d}'
+      candidate_config: candidate.yaml
+      log: train.log
+      reward: reward.json
+    metric: bbox.AP
+    policy: null                 # author, exported policy JSON, or null for PPO
+    policies:
+      author: !include author_parameters.json
+    resume: null
+    retrain: true
+    seed: 0
+    rounds: 40
+    samples: 8
+    workers: 8
+    gpus_per_candidate: 1
+    device_groups: null
+    timeout: 0
+    initial_curve: [0.2, 0.2, 0.25, 0.25, 0.3333333333333333, 0.3333333333333333, 0.5, 0.5]
+    initial_weights: [0.5, 0.5]
+    sigma: 0.2
+    policy_lr: 0.01
+    clip_eps: 0.1
+    update_steps: 100
+    warmup_steps: 30
+    reference_lr: 0.024
+    reference_batch_size: 64
+
+    # Candidate-only UP overrides. The final run uses the full dataset below.
+    epochs: 1
+    candidate:
+      hooks.auto_save_metric-type: auto_save_metric
+      hooks.auto_save_metric-kwargs.metric_json: metrics.json
+      dataset.train.dataset.kwargs.meta_file: coco/annotations/search_train2017.json
+      dataset.train.dataset.kwargs.image_reader.kwargs.image_dir: &images coco/train2017
+      dataset.test.dataset.kwargs.meta_file: &validation coco/annotations/search_val2017.json
+      dataset.test.dataset.kwargs.image_reader.kwargs.image_dir: *images
+      dataset.test.dataset.kwargs.evaluator.kwargs.gt_file: *validation
+      dataset.train.batch_sampler.kwargs.batch_size: 8
+      saver.auto_resume: false
+      trainer.lr_scheduler.kwargs.milestones: []
+      net.bbox_head_post_process.kwargs.cfg.bbox_predictor.kwargs.bbox_score_thresh: 0.5
+
+override@:
+  # Relative to each candidate or retraining run.
+  base.saver.save_dir: checkpoints
+  base.saver.results_dir: results
+  base.runtime.aligned: true
+  base.dataset.train.dataset.kwargs.image_reader.kwargs.to_float32: true
+  base.dataset.test.dataset.kwargs.image_reader.kwargs.to_float32: true
+  base.dataset.train.dataset.kwargs.transformer:
+    - type: photometric_distortion
+      kwargs:
+        brightness_delta: 32
+        contrast_range: [0.5, 1.5]
+        saturation_range: [0.5, 1.5]
+        hue_delta: 18
+    - type: expand
+      kwargs:
+        means: [123.675, 116.28, 103.53]
+        expand_ratios: 4.0
+        expand_prob: 0.5
+    - type: min_iou_random_crop
+      kwargs:
+        min_ious: [0.1, 0.3, 0.5, 0.7, 0.9]
+        min_crop_size: 0.3
+    - type: fix_output_resize
+      kwargs:
+        scales: [512, 512]
+    - type: flip
+      kwargs:
+        flip_p: 0.5
+    - type: to_tensor
+    - type: normalize
+      kwargs:
+        mean: [123.675, 116.28, 103.53]
+        std: [58.395, 57.12, 57.375]
+  base.dataset.test.dataset.kwargs.transformer:
+    - type: keep_ar_resize
+      kwargs:
+        scales: [500]
+        max_size: 833
+        separate_wh: true
+    - type: to_tensor
+    - type: normalize
+      kwargs:
+        mean: [123.675, 116.28, 103.53]
+        std: [58.395, 57.12, 57.375]
+
+  # These are ordinary UP training options. --opts takes precedence.
+  base.dataset.train.batch_sampler.kwargs.batch_size: 8
+  base.trainer.max_epoch: 100
+  base.trainer.test_freq: 1
+  base.trainer.save_freq: 1
+  base.trainer.optimizer.kwargs.lr: null  # Scale reference_lr unless an absolute LR is given.
+  base.trainer.lr_scheduler:
+    type: MultiStepLR
+    warmup_register_type: no_scale_lr
+    warmup_iter: 500
+    warmup_ratio: 0.001
+    warmup_type: linear
+    kwargs:
+      milestones: [75, 95]
+      gamma: 0.1
+
+  # RPN postprocess, RoI sampler, box head and box postprocess in the included net.
+  base.net.rpn_post_process.type: pap_rpn_post
+  base.net.rpn_post_process.kwargs.cfg.reg_input: giou
+  base.net.rpn_post_process.kwargs.cfg.bbox_normalize:
+    means: [0.0, 0.0, 0.0, 0.0]
+    stds: [0.1, 0.1, 0.2, 0.2]
+  base.net.rpn_post_process.kwargs.cfg.roi_supervisor.kwargs.return_pos_inds: true
+  base.net.rpn_post_process.kwargs.cfg.pap_loss: &pap_loss
+    type: parameterized_ap
+    kwargs:
+      num_topk: 100000
+      positive_chunk_size: 128
+  base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.sampler: {type: keep_all}
+  base.net.bbox_head.kwargs.cfg.class_activation: sigmoid
+  base.net.bbox_head_post_process.type: pap_bbox_post
+  base.net.bbox_head_post_process.kwargs.cfg.cls_loss: {type: sigmoid_cross_entropy}
+  base.net.bbox_head_post_process.kwargs.cfg.reg_input: giou
+  base.net.bbox_head_post_process.kwargs.cfg.bbox_predictor.kwargs.bbox_score_thresh: 0.05
+  base.net.bbox_head_post_process.kwargs.cfg.pap_loss: *pap_loss

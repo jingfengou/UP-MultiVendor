@@ -11,6 +11,7 @@
 #define CHECK_INPUT(x) CHECK_CUDA(x); CHECK_CONTIGUOUS(x)
 
 int gpu_nms(at::Tensor keep, at::Tensor num_out, at::Tensor boxes, float nms_overlap_thresh, int offset);
+at::Tensor grouped_nms_mask(at::Tensor boxes, at::Tensor labels, float threshold, int offset, int limit);
 at::Tensor continuous_nms_mask(at::Tensor boxes, double threshold);
 int cpu_nms(at::Tensor keep_out, at::Tensor num_out, at::Tensor boxes, at::Tensor order,
             at::Tensor areas, float nms_overlap_thresh, int offset);

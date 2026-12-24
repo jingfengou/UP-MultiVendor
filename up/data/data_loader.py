@@ -1,3 +1,6 @@
+import gc
+from functools import partial
+
 from easydict import EasyDict
 from torch.utils.data import DataLoader
 
@@ -16,6 +19,13 @@ def expand_seg(seg):
         return seg[None, :, :]
 
 
+def _freeze_worker_dataset(init, worker_id):
+    if init is not None:
+        init(worker_id)
+    # Avoid rescanning long-lived annotation dictionaries in this worker.
+    gc.freeze()
+
+
 @DATALOADER_REGISTRY.register("base")
 class BaseDataLoader(DataLoader):
     def __init__(
@@ -32,12 +42,16 @@ class BaseDataLoader(DataLoader):
         pad_value=0,
         pad_type="batch_pad",
         worker_init=False,
+        prefetch_factor=None,
+        freeze_worker_gc=False,
     ):
         worker_init_fn = None
         if worker_init:
             from up.utils.env.gene_env import worker_init_reset_seed
 
             worker_init_fn = worker_init_reset_seed
+        if freeze_worker_gc:
+            worker_init_fn = partial(_freeze_worker_dataset, worker_init_fn)
         super(BaseDataLoader, self).__init__(
             dataset,
             batch_size,
@@ -49,6 +63,7 @@ class BaseDataLoader(DataLoader):
             pin_memory,
             drop_last,
             worker_init_fn=worker_init_fn,
+            prefetch_factor=prefetch_factor,
         )
         self.pad = BATCHING_REGISTRY.get(pad_type)(alignment, pad_value)
 

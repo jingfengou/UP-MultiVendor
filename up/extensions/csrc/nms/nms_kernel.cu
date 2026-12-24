@@ -5,6 +5,9 @@
 // Written by Shaoqing Ren
 // ------------------------------------------------------------------
 #include "nms/nms.h"
+#include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAException.h>
 
 using at::Tensor;
 using at::Half;
@@ -85,4 +88,87 @@ void _nms(int boxes_num, Tensor boxes_dev,
                                   (unsigned long long *)mask_dev.data_ptr<long>(),
                                   offset);
   }));
+}
+
+// Presorted UP proposals and detections. Label zero is padding.
+// Keep the same FP32 arithmetic and threshold as the original UP kernel.
+namespace {
+using Word = unsigned long long;
+
+__global__ void grouped_pairs(const float* boxes, const int* labels, int count,
+                              int words, float threshold, int offset, Word* masks) {
+  const int tile = blockIdx.x;
+  if (tile < blockIdx.y) return;
+  const int lane = threadIdx.x;
+  const int row = blockIdx.y * threadsPerBlock + lane;
+  const int col = tile * threadsPerBlock + lane;
+  const int64_t base = static_cast<int64_t>(blockIdx.z) * count;
+  __shared__ float coords[threadsPerBlock * 4];
+  __shared__ int classes[threadsPerBlock];
+  if (col < count) {
+    classes[lane] = labels[base + col];
+    for (int j = 0; j < 4; ++j)
+      coords[4 * lane + j] = boxes[4 * (base + col) + j];
+  }
+  __syncthreads();
+  if (row >= count) return;
+  const int cls = labels[base + row];
+  const int first = tile == blockIdx.y ? lane + 1 : 0;
+  const int last = min(threadsPerBlock, count - tile * threadsPerBlock);
+  Word bits = 0;
+  for (int i = first; i < last; ++i) {
+    if (cls == classes[i] && devIoU(boxes + 4 * (base + row), coords + 4 * i, offset) > threshold)
+      bits |= 1ULL << i;
+  }
+  masks[(base + row) * words + tile] = bits;
+}
+
+__global__ void grouped_select(const Word* masks, const int* labels, int count,
+                               int words, int limit, Word* removed, bool* keep) {
+  const int64_t base = static_cast<int64_t>(blockIdx.x) * count;
+  removed += static_cast<int64_t>(blockIdx.x) * words;
+  int accepted = 0;
+  for (int w = 0; w < words; ++w) {
+    Word current = removed[w];
+    __syncthreads();
+    for (int i = 0; i < threadsPerBlock && w * threadsPerBlock + i < count; ++i) {
+      const int64_t row = base + w * threadsPerBlock + i;
+      if (!labels[row] || (current & (1ULL << i))) continue;
+      if (threadIdx.x == 0) keep[row] = true;
+      if (++accepted == limit) return;
+      for (int j = w + threadIdx.x; j < words; j += blockDim.x)
+        removed[j] |= masks[row * words + j];
+      __syncthreads();
+      current = removed[w];
+      __syncthreads();
+    }
+  }
+}
+}  // namespace
+
+Tensor grouped_nms_mask(Tensor boxes, Tensor labels, float threshold, int offset, int limit) {
+  TORCH_CHECK(boxes.is_cuda() && boxes.device() == labels.device());
+  TORCH_CHECK(boxes.is_contiguous() && labels.is_contiguous());
+  TORCH_CHECK(boxes.scalar_type() == at::kFloat && labels.scalar_type() == at::kInt);
+  TORCH_CHECK(boxes.dim() == 3 && boxes.size(2) == 4 && labels.dim() == 2 &&
+              labels.size(0) == boxes.size(0) && labels.size(1) == boxes.size(1));
+  TORCH_CHECK((offset == 0 || offset == 1) && threshold >= 0 && threshold <= 1);
+  TORCH_CHECK(boxes.size(0) <= 65535 && boxes.size(1) <= 65535 * threadsPerBlock && limit > 0);
+  const c10::cuda::CUDAGuard guard(boxes.device());
+  const int batch = boxes.size(0), count = boxes.size(1);
+  const int words = DIVUP(count, threadsPerBlock);
+  auto keep = at::zeros({batch, count}, labels.options().dtype(at::kBool));
+  if (!batch || !count) return keep;
+  auto masks = at::empty({batch, count, words}, labels.options().dtype(at::kLong));
+  auto removed = at::zeros({batch, words}, masks.options());
+  const auto stream = at::cuda::getCurrentCUDAStream();
+  auto* bits = reinterpret_cast<Word*>(masks.data_ptr<int64_t>());
+  grouped_pairs<<<dim3(words, words, batch), threadsPerBlock, 0, stream>>>(
+      boxes.data_ptr<float>(), labels.data_ptr<int>(), count, words, threshold, offset, bits);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  grouped_select<<<batch, threadsPerBlock, 0, stream>>>(
+      bits, labels.data_ptr<int>(), count, words, limit,
+      reinterpret_cast<Word*>(removed.data_ptr<int64_t>()), keep.data_ptr<bool>());
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return keep;
 }

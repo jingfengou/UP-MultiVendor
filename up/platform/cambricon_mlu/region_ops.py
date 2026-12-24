@@ -1,7 +1,62 @@
 """ROI and deformable convolution adapters for the UP MLU backend."""
 
+from importlib.util import find_spec
+
 import torch
 from torch.nn.modules.utils import _pair
+from torchvision.ops import deform_conv2d
+from torchvision.ops import roi_align as tv_roi_align
+
+from up.platform.cambricon_mlu.runtime import _tested_mlu_version
+
+if _tested_mlu_version and find_spec(__package__ + "._roi_align") is not None:
+    from . import _roi_align
+else:
+    _roi_align = None
+
+
+class _SplitRoIAlign(torch.autograd.Function):
+    """Adaptive FP32 pooling for large aligned RoI batches."""
+
+    @staticmethod
+    def forward(ctx, features, rois, height, width, scale, ratio, aligned):
+        ctx.save_for_backward(rois)
+        ctx.options = (scale, height, width, *features.shape, ratio, aligned)
+        if (
+            aligned
+            and hasattr(_roi_align, "forward")
+            and features.shape[1] == 256
+            and features.shape[0] <= 64
+            and max(features.shape[2:]) <= 256
+            and len(rois) <= 65536
+        ):
+            return _roi_align.forward(features, rois, scale)
+        return torch.cat(
+            [
+                tv_roi_align(features, part, (height, width), scale, ratio, aligned)
+                for part in rois.split(1024)
+            ],
+            dim=0,
+        )
+
+    @staticmethod
+    def backward(ctx, grad):
+        (rois,) = ctx.saved_tensors
+        scale, _, _, batch, channels, height, width, _, aligned = ctx.options
+        if (
+            _roi_align is not None
+            and aligned
+            and channels == 256
+            and batch <= 64
+            and max(height, width) <= 256
+            and len(rois) <= 65536
+        ):
+            dx = _roi_align.backward(grad, rois, batch, height, width, scale)
+        else:
+            dx = torch.ops.torchvision._roi_align_backward(
+                grad.contiguous(), rois, *ctx.options
+            )
+        return dx, None, None, None, None, None, None
 
 
 def roi_align(
@@ -15,13 +70,32 @@ def roi_align(
     *,
     aligned,
 ):
-    from torchvision.ops import roi_align as tv_roi_align
-
     if pooled_mode != "AVG":
         raise ValueError("UP RoIAlign supports AVG")
+    rois = rois.detach().to(features).contiguous()
+    if (
+        _tested_mlu_version
+        and features.device.type == "mlu"
+        and features.dtype == torch.float32
+        and features.shape[0] > 1
+        and len(rois) > 256
+        and pooled_h == pooled_w == 7
+        and sampling_ratio == 0
+        and torch.is_grad_enabled()
+        and features.requires_grad
+    ):
+        return _SplitRoIAlign.apply(
+            features.contiguous(memory_format=torch.channels_last),
+            rois,
+            pooled_h,
+            pooled_w,
+            spatial_scale,
+            sampling_ratio,
+            aligned,
+        )
     return tv_roi_align(
         features.contiguous(),
-        rois.detach().to(features).contiguous(),
+        rois,
         (pooled_h, pooled_w),
         spatial_scale,
         sampling_ratio,
@@ -41,8 +115,6 @@ def deform_conv(
     groups,
     deformable_groups,
 ):
-    from torchvision.ops import deform_conv2d
-
     kh, kw = _pair(kernel_size)
     if (
         weight.shape[0] != out_channels

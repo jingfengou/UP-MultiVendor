@@ -87,16 +87,13 @@ class MaxIoUMatcher(object):
         else:
             overlaps = bbox_iou_overlaps(candidate_boxes, gt_bboxes)
 
-        target = candidate_boxes.new_full((N,), self.IGNORE_TARGET, dtype=torch.int64)
         dt_to_gt_max, dt_to_gt_argmax = overlaps.max(dim=1)
 
         # rule 1: negative if maxiou < negative_iou_thresh:
         neg_mask = dt_to_gt_max < self.negative_iou_thresh
-        target[neg_mask] = self.NEGATIVE_TARGET
 
         # rule 2: positive if maxiou > pos_iou_thresh
         pos_mask = dt_to_gt_max > self.positive_iou_thresh
-        target[pos_mask] = dt_to_gt_argmax[pos_mask]
 
         # rule 3: positive if a dt has highest iou with any gt
         if self.allow_low_quality_match and M > 0:
@@ -105,11 +102,15 @@ class MaxIoUMatcher(object):
             temp_mask = overlaps >= gt_to_dt_max[:, None] - 1e-3
             if self.low_quality_thresh > 0:
                 temp_mask = temp_mask * (overlaps > self.low_quality_thresh)
-            lqm_dt_inds = torch.nonzero(temp_mask.any(dim=0)).reshape(-1)
-            if lqm_dt_inds.numel() > 0:
-                target[lqm_dt_inds] = dt_to_gt_argmax[lqm_dt_inds]
-                pos_mask[lqm_dt_inds] = 1
+            pos_mask = pos_mask | temp_mask.any(dim=0)
 
+        # Combine the two positive rules before assigning targets. This avoids
+        # materializing variable-length index tensors on the accelerator.
+        target = torch.where(
+            pos_mask,
+            dt_to_gt_argmax,
+            torch.where(neg_mask, self.NEGATIVE_TARGET, self.IGNORE_TARGET),
+        )
         del overlaps
         ignore_overlaps = None
         if gt_ignores is not None and gt_ignores.numel() > 0:

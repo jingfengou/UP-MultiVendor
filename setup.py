@@ -3,9 +3,21 @@
 import copy
 import os
 import re
+import subprocess
+from importlib.util import find_spec
 from pathlib import Path
 
 from setuptools import find_packages, setup
+
+build = os.getenv("UP_BUILD_PLATFORM", "auto" if os.getenv("PLATFORM") else "none")
+platform = os.environ.get("PLATFORM") if build == "auto" else build
+
+# Pure Python installs must work without importing PyTorch build tools.
+if build == "cambricon_mlu":
+    from torch.utils.cpp_extension import BuildExtension, CppExtension
+elif platform in ("nvidia", "metax_cuda"):
+    from torch import _utils_internal
+    from torch.utils.cpp_extension import CUDA_HOME, BuildExtension, CUDAExtension
 
 
 def requirements(name):
@@ -14,22 +26,101 @@ def requirements(name):
 
 
 def extensions():
-    build = os.getenv("UP_BUILD_PLATFORM", "auto" if os.getenv("PLATFORM") else "none")
-    platform = os.environ.get("PLATFORM") if build == "auto" else build
     if not platform:
         raise ValueError(
             "Set PLATFORM to the runtime platform name before installing UP"
         )
     if platform == "none":
         return [], {}
+    # The prefix optimization depends on the CPU shuffle used in this MLU
+    # runtime. Keep the existing pure-Python wheel for automatic builds.
+    if build == "cambricon_mlu":
+        module = CppExtension(
+            "up.platform.cambricon_mlu._sampling",
+            ["up/platform/cambricon_mlu/sampling.cpp"],
+            extra_compile_args=["-O3"],
+        )
+        modules = [module]
+        mlu = find_spec("torch_mlu")
+        sdk = Path(os.environ.get("NEUWARE_HOME", "/usr/local/neuware"))
+        if mlu is not None and (sdk / "include/cnnl.h").is_file():
+            root = Path(mlu.origin).parent / "csrc"
+            modules.append(
+                CppExtension(
+                    "up.platform.cambricon_mlu._batch",
+                    ["up/platform/cambricon_mlu/batch.cpp"],
+                    include_dirs=[str(root / "include"), str(sdk / "include")],
+                    library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                    libraries=["torch_mlu", "cnnl"],
+                    extra_compile_args=["-O2", "-g0"],
+                )
+            )
+            modules.append(
+                CppExtension(
+                    "up.platform.cambricon_mlu._bn",
+                    ["up/platform/cambricon_mlu/bn.cpp"],
+                    include_dirs=[str(root / "include"), str(sdk / "include")],
+                    library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                    libraries=["torch_mlu", "cnnl"],
+                    extra_compile_args=["-O2", "-g0"],
+                )
+            )
+            if (sdk / "include/mlu_op.h").is_file() and (
+                sdk / "lib64/libmluops.so"
+            ).exists():
+                modules.append(
+                    CppExtension(
+                        "up.platform.cambricon_mlu._rpn",
+                        ["up/platform/cambricon_mlu/rpn.cpp"],
+                        include_dirs=[str(root / "include"), str(sdk / "include")],
+                        library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                        libraries=["torch_mlu", "mluops"],
+                        extra_compile_args=["-O2", "-g0"],
+                    )
+                )
+            if (sdk / "bin/cncc").is_file() and (sdk / "include/cnrt.h").is_file():
+                for op in ("pap_rank", "roi_align"):
+                    modules.append(
+                        CppExtension(
+                            f"up.platform.cambricon_mlu._{op}",
+                            [f"up/platform/cambricon_mlu/{op}.cpp"],
+                            depends=[f"up/platform/cambricon_mlu/{op}.mlu"],
+                            include_dirs=[str(root / "include"), str(sdk / "include")],
+                            library_dirs=[str(root / "lib"), str(sdk / "lib64")],
+                            libraries=["torch_mlu", "cnrt"],
+                            extra_compile_args=["-O2", "-g0"],
+                        )
+                    )
+
+        class CambriconBuildExtension(BuildExtension):
+            def build_extension(self, extension):
+                if extension.name.endswith(("._pap_rank", "._roi_align")):
+                    source = extension.depends[0]
+                    obj = Path(self.build_temp) / (Path(source).stem + "_mlu.o")
+                    obj.parent.mkdir(parents=True, exist_ok=True)
+                    subprocess.run(
+                        [
+                            str(sdk / "bin/cncc"),
+                            "-O3",
+                            "-fPIC",
+                            "--bang-mlu-arch=mtp_592",
+                            "-c",
+                            source,
+                            "-o",
+                            str(obj),
+                        ],
+                        check=True,
+                    )
+                    extension.extra_objects = [str(obj)]
+                return super().build_extension(extension)
+
+        return modules, {"build_ext": CambriconBuildExtension}
     if platform not in ("nvidia", "metax_cuda"):
         if build == "auto":
             return [], {}  # The vendor SDK or plugin supplies this platform's ops.
-        raise ValueError("UP_BUILD_PLATFORM accepts auto, none, nvidia or metax_cuda")
-    # Import build tools only for an explicit native build; no GPU probe.
-    from torch import _utils_internal
-    from torch.utils.cpp_extension import CUDA_HOME, BuildExtension, CUDAExtension
-
+        raise ValueError(
+            "UP_BUILD_PLATFORM accepts auto, none, nvidia, metax_cuda or cambricon_mlu"
+        )
     is_maca = bool(getattr(_utils_internal, "USE_MACA", False))
     if is_maca != (platform == "metax_cuda"):
         raise RuntimeError(
@@ -82,7 +173,7 @@ def extensions():
                 os.environ.setdefault("CUBRIDGE_HOME", str(scratch))
 
         def build_extension(self, extension):
-            if platform != "metax_cuda":
+            if platform != "metax_cuda" or extension is not module:
                 return super().build_extension(extension)
             compile_sources = self.compiler.compile
             unfused_sources = {
@@ -115,6 +206,7 @@ def extensions():
                     directory = output_dir
                     if is_roi:
                         flags["nvcc"].append("--fmad=false")
+                        flags["nvcc"].append("-DUP_METAX_ROI_NHWC")
                         directory = str(Path(output_dir) / "roi_align_fmad_off")
                     objects.extend(
                         compile_sources(
@@ -150,6 +242,29 @@ def extensions():
                 extra_compile_args={"cxx": [], "nvcc": ["-O3", "--fmad=false"]},
             )
         )
+        modules.append(
+            CUDAExtension(
+                "up.platform.metax_cuda._fpn",
+                [
+                    "up/platform/metax_cuda/fpn.cpp",
+                    "up/platform/metax_cuda/winograd.cu",
+                ],
+                extra_compile_args={
+                    "cxx": ["-O2", "-g0"],
+                    "nvcc": ["-O3", "-std=c++17"],
+                },
+            )
+        )
+        modules.append(
+            CUDAExtension(
+                "up.platform.metax_cuda._pap_rank",
+                ["up/platform/metax_cuda/pap_rank.cu"],
+                extra_compile_args={
+                    "cxx": ["-O2", "-g0"],
+                    "nvcc": ["-O3", "-std=c++17"],
+                },
+            )
+        )
     return modules, {"build_ext": VendorBuildExtension}
 
 
@@ -170,7 +285,12 @@ setup(
     include_package_data=True,
     package_data={
         "up.tasks.det.plugins.detr.official": ["LICENSE"],
-        "up.configs": ["quickstart/models.yaml", "cls/*/*.yaml", "det/*/*.yaml"],
+        "up.configs": [
+            "quickstart/models.yaml",
+            "cls/*/*.yaml",
+            "det/*/*.yaml",
+            "det/*/*.json",
+        ],
     },
     extras_require={
         "yolo11": ["ultralytics==8.3.225"],

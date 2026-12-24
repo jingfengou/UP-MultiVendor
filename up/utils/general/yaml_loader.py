@@ -6,6 +6,7 @@ import re
 
 import yaml
 
+from .cfg_helper import config_index
 from .log_helper import default_logger as logger
 from .user_analysis_helper import get_task_from_cfg
 
@@ -56,7 +57,7 @@ class IncludeLoader(yaml.SafeLoader):
             lst = []
             for k in key.split("."):
                 if isinstance(current, list):
-                    k = int(k)
+                    k = config_index(current, k)
                 try:
                     current = current[k]
                 except:  # noqa
@@ -81,7 +82,7 @@ class IncludeLoader(yaml.SafeLoader):
                         current[k] = {}
                         current = current[k]
                 elif isinstance(current, list):
-                    k = int(k)
+                    k = config_index(current, k)
                     assert k <= len(current)
                     if idx != len(keys) - 1:
                         if k < len(current):
@@ -132,12 +133,14 @@ def check_cfg(cfg):
             idx2name[name] = idx
         # NaiveRPN: num_classes
         roi_head_type = net_parse["roi_head"]["type"]
+        name_post = "yolox_post" if "yolox_post" in net_parse else "post_process"
         if roi_head_type == "NaiveRPN":
+            if "rpn_post_process" in net_parse:
+                name_post = "rpn_post_process"
             logger.info("auto reset rpn num_classes = 2")
             cfg["net"][idx2name["roi_head"]]["kwargs"]["num_classes"] = 2
-            cfg["net"][idx2name["post_process"]]["kwargs"]["num_classes"] = 2
+            net_parse[name_post]["kwargs"]["num_classes"] = 2
         # roi_head: class_activation
-        name_post = "yolox_post" if "yolox_post" in net_parse else "post_process"
         cls_loss_type = net_parse[name_post]["kwargs"]["cfg"]["cls_loss"]["type"]
         class_activation = "softmax" if "softmax" in cls_loss_type else "sigmoid"
         logger.info("auto reset class activation")

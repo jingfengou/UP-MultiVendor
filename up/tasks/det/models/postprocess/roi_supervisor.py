@@ -4,11 +4,12 @@ from up.runtime import get_runtime
 from up.tasks.det.models.utils.bbox_helper import (
     bbox2offset,
     bbox_iou_overlaps,
+    encode_box_targets,
     filter_by_size,
     offset2bbox,
 )
-from up.tasks.det.models.utils.box_sampler import build_roi_sampler
-from up.tasks.det.models.utils.matcher import build_matcher
+from up.tasks.det.models.utils.box_sampler import KeepBatchRoiSampler, build_roi_sampler
+from up.tasks.det.models.utils.matcher import MaxIoUMatcher, build_matcher
 from up.utils.general.fp16_helper import to_float32
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import ROI_SUPERVISOR_REGISTRY
@@ -73,6 +74,7 @@ class RetinaSupervisor(object):
 
         # aux targets
         pos_inds_list, gt_inds_list = [], []
+        boxes, matches, destinations = [], [], []
         for b_ix in range(B):
             # filter gt bboxes which are too small
             gt, _ = filter_by_size(gt_bboxes[b_ix], min_size=1)
@@ -93,21 +95,17 @@ class RetinaSupervisor(object):
                     inside_anchors = all_anchors[inside_mask]
                     inside_inds = torch.nonzero(inside_mask).reshape(-1)
                 else:
-                    inside_inds = torch.arange(
-                        K, dtype=torch.int64, device=all_anchors.device
-                    )
+                    inside_inds = None
                     inside_anchors = all_anchors
             else:
-                inside_inds = torch.arange(
-                    K, dtype=torch.int64, device=all_anchors.device
-                )
+                inside_inds = None
                 inside_anchors = all_anchors
 
             anchor_target_gt, overlaps = self.matcher.match(
                 inside_anchors, gt, ignore_regions[b_ix], return_max_overlaps=True
             )
 
-            if not self.filter_outside_before_match:
+            if border >= 0 and not self.filter_outside_before_match:
                 anchor_target_gt[~inside_mask] = self.matcher.IGNORE_TARGET
 
             pos_inds, neg_inds = self.sampler.sample(
@@ -116,26 +114,37 @@ class RetinaSupervisor(object):
 
             # acquire target cls and loc for sampled anchors
             pos_anchors = inside_anchors[pos_inds]
-            pos_target_gt = gt[anchor_target_gt[pos_inds]]
-            if self.bbox_encode:
-                pos_loc_target = bbox2offset(pos_anchors, pos_target_gt)
-            else:
-                pos_loc_target = pos_target_gt[:, :4]
+            matched = anchor_target_gt[pos_inds]
+            pos_target_gt = gt[matched]
             if pos_target_gt.numel() > 0:
                 pos_cls_target = pos_target_gt[:, 4].to(dtype=torch.int64)
             else:
                 pos_cls_target = pos_target_gt.new_zeros((0,), dtype=torch.int64)
 
-            cls_target[b_ix, inside_inds[pos_inds]] = pos_cls_target
-            loc_target[b_ix, inside_inds[pos_inds]] = pos_loc_target
-            cls_target[b_ix, inside_inds[neg_inds]] = neg_targets[b_ix]
+            pos = pos_inds if inside_inds is None else inside_inds[pos_inds]
+            neg = neg_inds if inside_inds is None else inside_inds[neg_inds]
+            cls_target[b_ix, pos] = pos_cls_target
+            if pos.numel():
+                if self.bbox_encode:
+                    boxes.append(pos_anchors)
+                    matches.append(pos_target_gt[:, :4])
+                    destinations.append((b_ix, pos))
+                else:
+                    loc_target[b_ix, pos] = pos_target_gt[:, :4]
+            cls_target[b_ix, neg] = neg_targets[b_ix]
 
-            sample_cls_mask[b_ix, inside_inds[pos_inds]] = True
-            sample_cls_mask[b_ix, inside_inds[neg_inds]] = True
-            sample_loc_mask[b_ix, inside_inds[pos_inds]] = True
+            sample_cls_mask[b_ix, pos] = True
+            sample_cls_mask[b_ix, neg] = True
+            sample_loc_mask[b_ix, pos] = True
             # aux inds
-            pos_inds_list.append(inside_inds[pos_inds].view(-1))
-            gt_inds_list.append(anchor_target_gt[pos_inds])
+            pos_inds_list.append(pos.view(-1))
+            gt_inds_list.append(matched)
+
+        if destinations:
+            encoded = encode_box_targets(boxes, matches)
+            chunks = encoded.split([len(indices) for _, indices in destinations])
+            for (image, indices), chunk in zip(destinations, chunks):
+                loc_target[image, indices] = chunk
 
         if self.return_pos_inds:
             return (
@@ -156,6 +165,22 @@ class RpnSupervisor(RetinaSupervisor):
 
     @torch.no_grad()
     def get_targets(self, mlvl_anchors, input, mlvl_preds=None):
+        if (
+            self.return_pos_inds
+            and self.bbox_encode
+            and self.border < 0
+            and (input.get("neg_targets") is None or not any(input["neg_targets"]))
+            and type(self.matcher) is MaxIoUMatcher
+            and type(self.sampler) is KeepBatchRoiSampler
+            and mlvl_anchors[0].device.type != "cpu"
+        ):
+            assign = getattr(get_runtime().native_ops, "rpn_targets", None)
+            if assign is not None:
+                targets = assign(
+                    torch.cat(mlvl_anchors), input, self.matcher, self.sampler
+                )
+                if targets is not None:
+                    return targets
         targets = super(RpnSupervisor, self).get_targets(
             mlvl_anchors, input, mlvl_preds
         )

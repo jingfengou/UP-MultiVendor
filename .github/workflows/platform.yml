@@ -40,6 +40,7 @@ jobs:
           UP_IMAGENET_ROOT: /tmp/up-config/imagenet
           UP_FAIR_OUTPUT_ROOT: /tmp/up-config/resnet50
           COCO_ROOT: /tmp/up-config/coco
+          RESNET50_PRETRAINED: /tmp/up-config/resnet50.pth
           DETR_SOURCE: /tmp/up-config/detr
           COCO_YOLO_YAML: /tmp/up-config/coco/coco.yaml
           YOLO26_DETECT_SOURCE: /tmp/up-config/ultralytics-detect
@@ -59,6 +60,10 @@ jobs:
                   continue
               for for_inference in (False, True):
                   config = load_yaml(path, for_inference=for_inference)
+                  if 'search' in config:
+                      assert set(config) == {'base', 'search'}, path
+                      assert config['search']['type'] and isinstance(config['search']['kwargs'], dict), path
+                      config = config['base']
                   assert 'runtime' in config and 'net' in config, (path, for_inference)
               print(path)
           PY

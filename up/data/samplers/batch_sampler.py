@@ -119,15 +119,14 @@ class InfiniteBatchSampler(object):
         self.start_iter = start_iter
 
     def __iter__(self):
-
-        cur_iter = self.start_iter
-        len_dataset = len(self.batch_sampler)
+        epoch, skip = divmod(self.start_iter, len(self.batch_sampler))
         while True:
             if hasattr(self.batch_sampler.sampler, "set_epoch"):
-                self.batch_sampler.sampler.set_epoch(cur_iter // len_dataset)
-            for batch in self.batch_sampler:
-                cur_iter += 1
-                yield batch
+                self.batch_sampler.sampler.set_epoch(epoch)
+            # Advance batch indices only. Workers never load the skipped images.
+            yield from itertools.islice(self.batch_sampler, skip, None)
+            skip = 0
+            epoch += 1
 
     def __len__(self):
         raise ValueError("Infinite sampler has no length")

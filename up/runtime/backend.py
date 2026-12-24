@@ -10,6 +10,7 @@ from up.platform.native import build_native_ops
 _PLATFORMS = {}
 _runtime = None
 _backend_classes = {}
+_visibility_env = {}
 
 
 class RuntimeBackend:
@@ -95,6 +96,10 @@ class RuntimeBackend:
         total = self.module.get_device_properties(device.index).total_memory
         allocated = self.module.memory_allocated(device)
         return needed_memory < total - allocated - reserve_bytes
+
+    def randperm_prefix(self, n, count, device):
+        """只返回采样需要的前 count 个索引，保持 randperm 的随机数消耗。"""
+        return torch.randperm(n, device=device)[:count]
 
     def configure_dnn(self, options=None, legacy_nocudnn=None):
         """应用配方中的 DNN 开关。非 CUDA 设备遇到显式设置时报告不支持。"""
@@ -193,6 +198,7 @@ def register_backend(
     device_type,
     dist_backend,
     device_module=None,
+    visibility_env=None,
     backend_class=RuntimeBackend,
     replace=False,
 ):
@@ -208,6 +214,14 @@ def register_backend(
         raise ValueError("Platform already registered: " + platform)
     _PLATFORMS[platform] = (device_type, dist_backend, device_module)
     _backend_classes[platform] = backend_class
+    _visibility_env[platform] = visibility_env
+
+
+def visibility_env(platform):
+    """Return the device mask variable without initializing an accelerator."""
+    if platform not in _PLATFORMS:
+        raise ValueError("Unknown runtime.platform: " + str(platform))
+    return _visibility_env[platform]
 
 
 def initialize_runtime(platform, *, purpose="training"):

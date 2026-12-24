@@ -1,0 +1,66 @@
+#include <bang.h>
+#include <cnrt.h>
+
+// The five intervals are left-open except at the repeated initial zero.
+// Their indicators are disjoint, so no large slope differences are summed.
+#define Tile 4096
+__mlu_func__ void evaluate(float* out, float* slope, float* x, const float* c, float* left, float* a,
+                           float* b, float* tmp, float* mask, int n) {
+    // The first interval also covers extrapolation below zero for quality.
+    __bang_write_value(a, n, 1.0f);
+    for (int j = 0; j < 5; ++j) {
+        if (j < 4) {
+            const float cut = c[j + 1];
+            if (cut == 0.0f)
+                __bang_ge_scalar(b, x, 0.0f, n);
+            else
+                __bang_gt_scalar(b, x, cut, n);
+            __bang_sub(mask, a, b, n);
+        } else {
+            mask = a;
+        }
+        if (j == 0) {
+            __bang_mul_scalar(left, mask, c[j], n);
+            __bang_mul_scalar(out, mask, c[5 + j], n);
+            __bang_mul_scalar(slope, mask, c[10 + j], n);
+        } else {
+            __bang_mul_scalar(tmp, mask, c[j], n);
+            __bang_add(left, left, tmp, n);
+            __bang_mul_scalar(tmp, mask, c[5 + j], n);
+            __bang_add(out, out, tmp, n);
+            __bang_mul_scalar(tmp, mask, c[10 + j], n);
+            __bang_add(slope, slope, tmp, n);
+        }
+        float* z = a;
+        a = b;
+        b = z;
+    }
+    __bang_sub(tmp, x, left, n);
+    __bang_mul(tmp, tmp, slope, n);
+    __bang_add(out, out, tmp, n);
+}
+
+__mlu_global__ void pap_curves(const float* src, const float* coeff, float* h1, float* h2, float* gradient,
+                               int count) {
+    __nram__ float data[8 * Tile];
+    __nram__ float c[32];
+    __memcpy(c, coeff, 30 * sizeof(float), GDRAM2NRAM);
+    for (int i = taskId * Tile; i < count; i += taskDim * Tile) {
+        int len = (count - i < Tile) ? count - i : Tile;
+        int n = ((len + 63) / 64) * 64;
+        __memcpy(data, src + i, len * sizeof(float), GDRAM2NRAM);
+        for (int k = 0; k < 2; ++k) {
+            evaluate(data + Tile, data + 2 * Tile, data, c + k * 15, data + 3 * Tile, data + 4 * Tile,
+                     data + 5 * Tile, data + 6 * Tile, data + 7 * Tile, n);
+            __memcpy((k ? h2 : h1) + i, data + Tile, len * sizeof(float), NRAM2GDRAM);
+        }
+        __memcpy(gradient + i, data + 2 * Tile, len * sizeof(float), NRAM2GDRAM);
+    }
+}
+
+extern "C" void pap_rank_launch(const float* x, const float* c, float* y1, float* y2, float* g, int n,
+                                cnrtQueue_t queue) {
+    int tiles = (n - 1) / Tile + 1;
+    cnrtDim3_t dim = {static_cast<unsigned>(tiles > 128 ? 128 : tiles), 1, 1};
+    pap_curves<<<dim, cnrtFuncTypeBlock, queue>>>(x, c, y1, y2, g, n);
+}

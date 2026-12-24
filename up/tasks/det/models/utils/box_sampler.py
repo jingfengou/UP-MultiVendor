@@ -1,6 +1,7 @@
 # Import from third library
 import torch
 
+from up.runtime import get_runtime
 from up.utils.general.registry_factory import ROI_SAMPLER_REGISTRY
 
 __all__ = [
@@ -49,6 +50,16 @@ class KeepBatchA100RoiSampler(object):
         return positive, negative
 
 
+def _sample_prefix(indices, count):
+    if indices.numel() <= count:
+        return indices
+    if indices.device.type == "cpu":
+        order = torch.randperm(indices.numel(), device=indices.device)[:count]
+    else:
+        order = get_runtime().randperm_prefix(indices.numel(), count, indices.device)
+    return indices[order]
+
+
 # sample fixed batch size
 @ROI_SAMPLER_REGISTRY.register("naive")
 class KeepBatchRoiSampler(object):
@@ -70,18 +81,9 @@ class KeepBatchRoiSampler(object):
         negative = torch.nonzero(match_target == -1).reshape(-1)
 
         expected_pos_num = int(self.batch_size * self.positive_percent)
-        if positive.numel() > expected_pos_num:
-            shuffle_pos = torch.randperm(positive.numel(), device=positive.device)[
-                :expected_pos_num
-            ]
-            positive = positive[shuffle_pos]
-
+        positive = _sample_prefix(positive, expected_pos_num)
         expected_neg_num = self.batch_size - positive.numel()
-        if negative.numel() > expected_neg_num:
-            shuffle_neg = torch.randperm(negative.numel(), device=negative.device)[
-                :expected_neg_num
-            ]
-            negative = negative[shuffle_neg]
+        negative = _sample_prefix(negative, expected_neg_num)
         return positive, negative
 
 

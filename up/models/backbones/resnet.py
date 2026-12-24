@@ -12,6 +12,7 @@ try:
     from up.extensions import DeformableConv
 except:  # noqa
     DeformableConv = None
+from up.runtime import get_runtime
 from up.utils.model.block_helper import RepConv
 from up.utils.model.initializer import initialize_from_cfg
 from up.utils.model.normalize import build_norm_layer
@@ -339,6 +340,12 @@ class Bottleneck(nn.Module):
         return getattr(self, self.norm3_name)
 
     def forward(self, x):
+        if x.device.type == "mlu":
+            fused = getattr(get_runtime().native_ops, "frozen_bottleneck", None)
+            if fused is not None:
+                out = fused(self, x)
+                if out is not None:
+                    return out
         residual = x
 
         out = self.conv1(x)

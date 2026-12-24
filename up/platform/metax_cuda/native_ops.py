@@ -9,9 +9,14 @@ Method contracts and the NVIDIA reference locations are in native.NativeOps.
 ResNet50 uses vendor Torch convolution/BN, not these specialized UP operators.
 """
 
+from functools import cached_property
+from importlib.util import find_spec
+
+import torch
 from torch.autograd import Function
 
 from up.platform.native import NativeOps as Contract
+from up.utils.general.global_flag import ALIGNED_FLAG
 
 from .nms import nms as continuous_nms
 
@@ -28,10 +33,120 @@ def load_binary():
     )
 
 
+if find_spec(__package__ + "._pap_rank") is not None:
+    from . import _pap_rank
+else:
+    _pap_rank = None
+
+
+if find_spec(__package__ + "._fpn") is not None:
+    from . import _fpn
+else:
+    _fpn = None
+
+
+class _FrozenLateral(Function):
+    @staticmethod
+    def forward(ctx, layer, x, weight, bias):
+        ctx.save_for_backward(x)
+        return layer(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        (x,) = ctx.saved_tensors
+        dw = _fpn.lateral_weight_grad(x, grad)
+        db = grad.sum((0, 2, 3)) if ctx.needs_input_grad[3] else None
+        return None, None, dw, db
+
+
+class _PyramidConv(Function):
+    @staticmethod
+    def forward(ctx, layer, x, weight, bias):
+        ctx.save_for_backward(x, weight)
+        return layer(x)
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight = ctx.saved_tensors
+        if torch.is_grad_enabled():
+            dx = torch.nn.grad.conv2d_input(x.shape, weight, grad, padding=1)
+            dw = torch.nn.grad.conv2d_weight(x, weight.shape, grad, padding=1)
+        else:
+            dx, dw = _fpn.pyramid_backward(x, weight, grad)
+        db = grad.sum((0, 2, 3)) if ctx.needs_input_grad[3] else None
+        return None, dx, dw, db
+
+
+def _pyramid_conv(layer, x):
+    # Only the measured FP32 paths on P2 and P3 use specialized gradients.
+    if (
+        type(layer) is not torch.nn.Conv2d
+        or not layer.weight.requires_grad
+        or x.dtype != torch.float32
+        or torch.is_autocast_enabled()
+        or torch.backends.cudnn.allow_tf32
+        or torch.backends.cuda.matmul.allow_tf32
+        or layer.stride != (1, 1)
+        or layer.groups != 1
+        or x.shape not in ((16, 256, 128, 128), (16, 256, 64, 64))
+    ):
+        return layer(x)
+    if (
+        not x.requires_grad
+        and x.shape[-1] == 128
+        and x.is_contiguous(memory_format=torch.channels_last)
+        and layer.weight.shape == (256, 256, 1, 1)
+        and layer.padding == (0, 0)
+    ):
+        return _FrozenLateral.apply(layer, x, layer.weight, layer.bias)
+    if (
+        x.requires_grad
+        and layer.weight.shape == (256, 256, 3, 3)
+        and layer.padding == layer.dilation == (1, 1)
+        and layer.padding_mode == "zeros"
+    ):
+        return _PyramidConv.apply(layer, x, layer.weight, layer.bias)
+    return layer(x)
+
+
 class NativeOps(Contract):
     """Explicit MetaX bindings; legacy wrapper names do not select the binary."""
 
+    if _pap_rank is not None:
+        pap_rank = staticmethod(_pap_rank.pap_rank)
+
+    if _fpn is not None:
+        pyramid_conv = staticmethod(_pyramid_conv)
+
     nms = staticmethod(continuous_nms)
+
+    @cached_property
+    def grouped_nms(self):
+        # Older MACA extension builds can still use the original per-image path.
+        kernel = getattr(load_binary().naive_nms, "grouped_mask", None)
+        if kernel is None:
+            return None
+        self._grouped_mask = kernel
+        return self._grouped_nms
+
+    def _grouped_nms(self, boxes, ranks, threshold, limit):
+        """UP supplies descending ranks with one nonzero class per valid box."""
+        if ranks.shape[1] == 1:
+            labels = (ranks[:, 0] > 0).int()
+        else:
+            scores, classes = ranks.max(dim=1)
+            labels = torch.where(scores > 0, classes + 1, 0).int()
+            # The predictor applies a global limit after merging all classes.
+            limit = boxes.shape[1]
+        keep = self._grouped_mask(
+            boxes.contiguous(),
+            labels.contiguous(),
+            float(threshold),
+            ALIGNED_FLAG.offset,
+            limit,
+        )
+        batch, index = torch.nonzero(keep, as_tuple=True)
+        return torch.stack((batch, labels[batch, index].long() - 1, index), 1)
 
     def roi_align(
         self,
@@ -46,8 +161,6 @@ class NativeOps(Contract):
         aligned,
     ):
         """ROI sampling and feature backward; preserve UP's alignment setting."""
-        from up.utils.general.global_flag import ALIGNED_FLAG
-
         if aligned != ALIGNED_FLAG.aligned:
             raise ValueError("Alignment must match the selected UP configuration")
         from up.extensions.python.roi_align import RoIAlignFunction
@@ -120,8 +233,6 @@ class NativeOps(Contract):
 
     def naive_nms(self, dets, thresh, *, offset):
         """Sorted, offset-aware NMS; preserve the original mask/selection path."""
-        from up.utils.general.global_flag import ALIGNED_FLAG
-
         if offset != ALIGNED_FLAG.offset:
             raise ValueError("Alignment must match the selected UP configuration")
         from up.extensions.python.nms import _nvidia_naive_nms

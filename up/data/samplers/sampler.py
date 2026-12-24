@@ -28,6 +28,10 @@ class DistributedSampler(Sampler):
         rank (int): rank of the current process within num_replicas, optional.
     """
 
+    # Grouped batches have a fixed training length. Querying it before resume
+    # must not cache a shuffle for epoch zero.
+    static_size = True
+
     def __init__(self, dataset, num_replicas=None, rank=None, fix_seed=False):
         """
         Arguments:
