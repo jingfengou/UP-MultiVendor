@@ -1,5 +1,7 @@
 # 数据与权重准备
 
+`python -m up prepare` 默认检查数据和模型依赖，加 `--download` 可下载支持的公开数据。需要在多台机器上复用同一组起始参数时，使用 [`--init-weights`](#跨平台复用初始权重)。
+
 ## 新机器：DETR-R50
 
 在安装 UP 后的工作目录运行，选择能存放至少 50 GB 数据的可写位置。下例下载 [COCO 2017](https://cocodataset.org/#download) 及 [ResNet-50 初始权重](https://download.pytorch.org/models/resnet50-0676ba61.pth)，不下载训练好的检测器。
@@ -13,6 +15,8 @@ python -m up prepare --model detr-r50
 第一条命令准备训练与验证图像、实例标注和骨干权重。压缩包缓存在根目录下的 `.downloads/`，网络中断可重跑同一命令续传。最后一条命令不联网，核对标注列出的 118,287 张训练图像、5,000 张验证图像是否存在且非空，并检查骨干权重的 SHA-256，不逐张解码图像。
 
 数据准备成功后，`prepare` 将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可。若更换目录或容器挂载点，重新执行 `prepare --root /新路径`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
+
+PAP 的[作者参数训练和 PPO 试跑](../README.md#pap-训练与搜索)共用上述 COCO 2017 和 ResNet-50 骨干。运行 `train --model pap` 或 `train --model pap-search` 时，UP 会从数据根目录定位它们。可单独用 `COCO_ROOT` 和 `RESNET50_PRETRAINED` 指定已有文件的位置。
 
 ## 已有数据
 
@@ -32,7 +36,7 @@ $DATA_ROOT/
 │   │   └── meta/                      # train.txt、val.txt
 │   └── coco/
 │       ├── annotations/               # instances_train2017.json、instances_val2017.json
-│       ├── train2017/  val2017/       # DETR 使用的图像目录
+│       ├── train2017/  val2017/       # DETR 和 PAP 共用的图像目录
 │       ├── images/  labels/           # YOLO26s 使用的图像和标签
 │       ├── train2017.txt  val2017.txt # 仅 YOLO26s 必需
 │       └── coco.yaml                  # 仅 YOLO26s 必需
@@ -48,6 +52,7 @@ $DATA_ROOT/
 | [ResNet50](../../configs/cls/resnet/res50.yaml) | ImageNet-1K，清单每行写 `相对路径 类别编号` | 随机初始化 |
 | [YOLO26s](../../configs/det/yolo26/yolo26s.yaml) | COCO 2017，`coco.yaml` 的 `train` 和 `val` 指向对应清单 | Objects365 权重、与 YAML 中摘要匹配的 Ultralytics 源码、Arial 字体 |
 | [DETR R50](../../configs/det/detr/detr_r50.yaml) | COCO 2017，训练使用原始标注 | ImageNet 预训练的 ResNet50 骨干 |
+| [Faster R-CNN + PAP](../../configs/det/pap/pap_ppo.yaml) | COCO 2017，PPO 试跑从 train2017 划分子集 | 与 DETR R50 共用 ResNet50 骨干 |
 
 **ImageNet-1K**：通过 [ImageNet](https://www.image-net.org/download.php) 申请数据访问，按授权获取训练集和验证集。清单路径分别相对 `train/` 和 `val/`，类别编号使用同一套 0 到 999 的映射，例如 `n01440764/example.JPEG 0`。验证集不要按文件名顺序猜测类别。
 

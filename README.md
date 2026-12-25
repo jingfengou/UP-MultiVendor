@@ -121,13 +121,13 @@ python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth \
 
 ### 下载数据与初始权重
 
-第一次运行选择数据盘。下例在当前目录下建立 `up-data/`，也可以把 `--root` 改为其他可写路径。COCO 压缩包、解压后的图像和预训练骨干建议预留 **50 GB**，训练输出另计。
+第一次运行选择数据盘。下例在当前目录下建立 `up-data/`，也可以把 `--root` 改为其他可写路径。
 
 ```bash
 python -m up prepare --model detr-r50 --root "$PWD/up-data" --download
 ```
 
-命令会下载 COCO 2017 训练集、验证集、实例标注和 ResNet-50 骨干。检查成功后，UP 将绝对路径写入当前目录的 `.up-data-root`。在这里运行 `--model` 命令，无需手填 `DATA_ROOT` 或修改 YAML。已有完整数据时去掉 `--download`；显式设置的环境变量优先。目录结构和其他模型见[数据准备](docs/platform/DATA.md)。
+命令会下载 COCO 2017 训练集、验证集、实例标注和 ResNet-50 骨干。已有完整数据时去掉 `--download`。目录结构和其他模型见[数据准备](docs/platform/DATA.md)。
 
 ### 选择模型
 
@@ -142,8 +142,6 @@ MODEL=detr-r50
 ```
 
 ### 训练
-
-默认按配置初始化。跨平台对比可用 [`python -m up prepare` 生成共享初始权重](docs/platform/DATA.md#跨平台复用初始权重)，再用 `saver.pretrain_model` 加载。
 
 ```bash
 python -m up train --model "$MODEL" --ng 1 --opts trainer.run_epochs 1
@@ -170,43 +168,21 @@ python -m up inference --model detr-r50 \
 
 ### PAP 训练与搜索
 
-PAP 使用 [Faster R-CNN R50-FPN](docs/FASTER_RCNN.md) 和内置的 [PAP 配置](configs/det/pap/pap_ppo.yaml)。先完成上面的 `prepare --model detr-r50`，在同一个 Bash 终端准备独立目录。下例适用于沐曦 C500 和寒武纪 MLU590，保留平台指南中的 `PLATFORM`。
+[PAP](docs/FASTER_RCNN.md#用同一个训练入口搜索-pap-策略) 使用 Faster R-CNN R50-FPN。完成上面的[数据准备](#下载数据与初始权重)后，沐曦 C500 和寒武纪 MLU590 使用相同的命令。UP 根据 `runtime.platform` 自动选择[训练参数](configs/quickstart/models.yaml)和对应的算子。
+
+**按作者参数训练**时，4 张卡每卡处理 16 张图，学习率为 0.024。共训练 100 轮，每轮验证一次。
 
 ```bash
-PAP_CFG=$(python -c 'from up.commands.quickstart import CONFIG_ROOT; print(CONFIG_ROOT / "det/pap/pap_ppo.yaml")')
-ROOT=${DATA_ROOT:-$(cat .up-data-root)}
-COCO=${COCO_ROOT:-${DATA_DIR:-$ROOT/datasets}/coco}
-export RESNET50_PRETRAINED="${TORCH_HOME:-$ROOT/pretrained/torch}/hub/checkpoints/resnet50-0676ba61.pth"
-PAP_RUN=$(mktemp -d "$PWD/pap-XXXXXXXX")
-mkdir -p "$PAP_RUN/coco/annotations"
-ln -s "$COCO"/{train2017,val2017} "$PAP_RUN/coco/"
-ln -s "$COCO"/annotations/instances_{train,val}2017.json "$PAP_RUN/coco/annotations/"
-cd "$PAP_RUN"
+python -m up train --model pap --ng 4
 ```
 
-**用作者参数直接训练。** 四卡每卡 16 张，全局 batch 64，学习率 0.024，训练 100 轮，每轮验证。训练配置保存在 `runs/author/final_policy.yaml`，权重保存在 `runs/author/final_policy_retrain/checkpoints/`。
+**试跑 PPO 搜索**时，UP 从 train2017 自动抽取 64 张训练图和 32 张验证图。两张卡各训练一个候选，搜索一轮后导出策略和配置，跳过复训。
 
 ```bash
-PAP_OPTS=(runtime.platform "$PLATFORM" dataset.train.batch_sampler.kwargs.batch_size 16
-  dataset.test.dataset.kwargs.include_unannotated True dataset.dataloader.kwargs.num_workers 3
-  runtime.dnn.allow_tf32 False runtime.dnn.conv_allow_tf32 False)
-if [[ $PLATFORM == cambricon_mlu ]]; then
-  PAP_OPTS+=(runtime.channels_last True runtime.ddp.bucket_cap_mb 16
-    runtime.ddp.gradient_as_bucket_view True dataset.dataloader.kwargs.prefetch_factor 6
-    dataset.dataloader.kwargs.freeze_worker_gc True
-    hooks.pap_overlap-type pap_overlap hooks.pap_overlap-kwargs.freeze_gc True)
-fi
-python -m up train --config "$PAP_CFG" --ng 4 --opts "${PAP_OPTS[@]}" \
-  search.kwargs.policy author search.kwargs.work_dir runs/author
+python -m up train --model pap-search --ng 2
 ```
 
-**用 PPO 搜索策略。** 也可以跳过作者参数训练，先从 train2017 [划分搜索子集](docs/FASTER_RCNN.md#划分搜索子集)。下例只运行一轮、两个候选，导出 `runs/search/final_policy.json` 和 `final_policy.yaml` 后退出。完整搜索、断点恢复和复训见 [PAP 指南](docs/FASTER_RCNN.md#用同一个训练入口搜索-pap-策略)。
-
-```bash
-python -m up train --config "$PAP_CFG" --ng 2 --opts runtime.platform "$PLATFORM" \
-  search.kwargs.work_dir runs/search search.kwargs.rounds 1 \
-  search.kwargs.samples 2 search.kwargs.retrain False
-```
+两条命令可独立运行。输出目录见终端的 `Run directory`。完整搜索、断点恢复和复训见 [PAP 指南](docs/FASTER_RCNN.md#用同一个训练入口搜索-pap-策略)。
 
 ## 新平台适配
 

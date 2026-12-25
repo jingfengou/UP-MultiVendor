@@ -62,72 +62,48 @@ python -c 'import torch, torch_mlu; from up.platform.cambricon_mlu import _batch
 
 PAP 采用连续坐标，宽度为 `x2 - x1`。普通模型的宽度为 `x2 - x1 + 1`。分组 NMS 和寒武纪的批量 RPN 按坐标约定切换。寒武纪专用锚框 IoU 只支持包含右下端点的坐标，因此 PAP 保留 UP 的通用锚框匹配。训练时，沐曦和寒武纪分别提供 [CUDA](../up/platform/metax_cuda/pap_rank.cu) 和 [BANG C](../up/platform/cambricon_mlu/pap_rank.mlu) 排名曲线算子。
 
-## 划分搜索子集
-
-使用 [Quickstart](../README.md#pap-训练与搜索) 中的独立目录。已有划分时，将两份标注放在当前目录的 `coco/annotations/` 下，文件名见下方代码。作者参数训练无需这一步。
-
-下面的示例仅用于检查搜索流程。它从有标注的 train2017 图像中固定抽取 64 张训练、32 张验证，两个集合互斥。正式搜索请换用实验约定的划分，保留 val2017 用于正式复训的验证。
-
-```bash
-python - <<'PY'
-import json
-import random
-from pathlib import Path
-
-root = Path("coco/annotations")
-data = json.loads((root / "instances_train2017.json").read_bytes())
-ids = sorted({a["image_id"] for a in data["annotations"] if not a.get("iscrowd")})
-sample = random.Random(0).sample(ids, 96)
-for name, subset in [("train", sample[:64]), ("val", sample[64:])]:
-    keep = set(subset)
-    part = dict(data)
-    part["images"] = [i for i in data["images"] if i["id"] in keep]
-    part["annotations"] = [a for a in data["annotations"] if a["image_id"] in keep]
-    with (root / f"search_{name}2017.json").open("x", encoding="utf-8") as f:
-        json.dump(part, f)
-PY
-```
-
-回到 [Quickstart](../README.md#pap-训练与搜索) 运行两候选示例。每次独立实验请使用新目录。
-
 ## 用同一个训练入口搜索 PAP 策略
 
-[PAP 配置](../configs/det/pap/pap_ppo.yaml) 通过 `!include` 复用 Faster R-CNN。沿用上面的 `RESNET50_PRETRAINED`。搜索前从 COCO train2017 划分互不重叠的训练集和验证集。默认标注是 `coco/annotations/search_train2017.json` 和 `coco/annotations/search_val2017.json`，两者读取 `coco/train2017`。正式复训使用完整训练集和 val2017。
-
-```bash
-PAP_CFG=$(python -c 'from up.commands.quickstart import CONFIG_ROOT; print(CONFIG_ROOT / "det/pap/pap_ppo.yaml")')
-python -m up train --config "$PAP_CFG" --ng 8
-```
-
-一个主进程在初始化分布式训练前调度搜索。默认 40 轮，每轮 8 个候选，每个候选训练 1 个 epoch，验证 bbox AP 作为 PPO 奖励。搜索完成后导出 `runs/pap/final_policy.yaml`，自动用 8 卡复训 100 个 epoch。候选和复训都使用 `BaseRunner`。每卡 8 张图，学习率按各阶段实际总批量计算。
-
-在单机上执行一次命令。`--ng` 表示可用总卡数，`workers` 限制同时运行的候选数，`gpus_per_candidate` 指定每个候选占用的卡数。按平台的可见卡顺序分配互不重叠的组，卡数不足时分批运行。用 `--opts runtime.platform cambricon_mlu` 等常规覆盖项设置基础模型，搜索选项使用 `search.kwargs.*`。
-
-```bash
-# 两卡小规模搜索，仅导出配置
-python -m up train --config "$PAP_CFG" --ng 2 --opts \
-  search.kwargs.work_dir runs/pap_small search.kwargs.rounds 1 \
-  search.kwargs.samples 2 search.kwargs.retrain False
-
-# 在相同的两卡规模下单独启动复训
-python -m up train --config runs/pap_small/final_policy.yaml --ng 2
-
-# 跳过搜索，用作者策略直接训练。也可以把 author 换成策略 JSON 路径
-python -m up train --config "$PAP_CFG" --ng 1 --opts \
-  search.kwargs.policy author search.kwargs.work_dir runs/pap_author
-```
+完成[环境安装和数据准备](../README.md#下载数据与初始权重)后，在同一工作目录运行。两个快捷命令共用 [PAP 配置](../configs/det/pap/pap_ppo.yaml)和 `BaseRunner`。UP 读取 COCO 路径和 ResNet-50 骨干路径，每次运行新建独立目录。设置 `UP_ROOT` 可指定输出根目录。
 
 ### 四卡复训作者策略
 
-沐曦和寒武纪的完整四卡命令及各平台性能选项见 [Quickstart](../README.md#pap-训练与搜索)。下面的命令直接加载[作者参数](../configs/det/pap/author_parameters.json)，可使用正式训练集和验证集，无需准备搜索子集。每卡 16 张，总批量 64，初始目标学习率 0.024，训练 100 轮。沐曦环境将平台名换为 `metax_cuda`，使用独立的输出目录。
+```bash
+python -m up train --model pap --ng 4
+```
+
+直接加载[作者参数](../configs/det/pap/author_parameters.json)，跳过搜索。每卡 16 张，全局 batch 64，学习率 0.024，训练 100 轮，每轮在完整 val2017 上验证。最终配置在运行目录的 `final_policy.yaml`，权重在 `final_policy_retrain/checkpoints/`。
+
+[快捷配置](../configs/quickstart/models.yaml)的 `pap.train_options.default` 统一设置批量、数据加载进程数和 TF32。训练入口根据生效的 `runtime.platform` 追加对应平台的配置。例如，寒武纪启用 channels-last 内存布局、16 MiB 的 DDP 梯度桶、数据预取和 `pap_overlap`。底层算子由各平台已注册的实现提供。
+
+使用 `--model` 时，平台按 `--opts runtime.platform`、环境变量 `PLATFORM`、模型 YAML 中 `runtime.platform` 的顺序取值。平台指南已设置 `PLATFORM` 时，沐曦和寒武纪的启动命令相同。其他显式 `--opts` 也可覆盖快捷配置。
+
+### 划分搜索子集
 
 ```bash
-python -m up train --config "$PAP_CFG" --ng 4 --opts \
-  runtime.platform cambricon_mlu search.kwargs.policy author \
-  dataset.train.batch_sampler.kwargs.batch_size 16 \
-  search.kwargs.work_dir runs/pap_author_4gpu \
-  dataset.test.dataset.kwargs.include_unannotated True
+python -m up train --model pap-search --ng 2
 ```
+
+这个示例只运行一轮 PPO。UP 按[快捷配置](../configs/quickstart/models.yaml)中的种子 0，从有非 crowd 标注的 train2017 图片中抽取互不重叠的 64 张训练图和 32 张验证图。标注写到本次运行目录的 `search_train2017.json` 和 `search_val2017.json`，共享数据目录可以只读。
+
+每卡独立训练一个候选，每批 8 张。搜索结束后，运行目录中会生成策略 `final_policy.json` 和复训配置 `final_policy.yaml`。如需复训，将下例中的路径换成实际输出，保持相同卡数。
+
+```bash
+python -m up train --config runs/pap-search/train-xxxx/final_policy.yaml --ng 2
+```
+
+### 完整搜索与复训
+
+直接传入 `--config` 时，UP 使用指定的 YAML 和命令行覆盖项。按[基础模型](#运行基础模型)设置 `RESNET50_PRETRAINED` 并准备 `coco/`。使用实验约定的 train2017 划分，分别将候选训练、验证标注保存为 `coco/annotations/search_train2017.json` 和 `coco/annotations/search_val2017.json`。将 val2017 留给正式复训验证。
+
+```bash
+PAP_CFG=$(python -c 'from up.commands.quickstart import CONFIG_ROOT; print(CONFIG_ROOT / "det/pap/pap_ppo.yaml")')
+python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM"
+```
+
+默认 40 轮，每轮 8 个候选，每个候选训练 1 轮，用验证 bbox AP 作为奖励。结束后导出 `runs/pap/final_policy.yaml`，自动用 8 卡复训 100 轮。每卡 8 张图，学习率按各阶段实际总批量计算。
+
+在单机上执行一次命令。`--ng` 表示可用总卡数，`workers` 限制同时运行的候选数，`gpus_per_candidate` 指定每个候选占用的卡数。按平台的可见卡顺序分配互不重叠的组，卡数不足时分批运行。
 
 ### 搜索配置与输出
 
@@ -150,7 +126,7 @@ UP 先展开 `!include`，再应用 `override@` 和命令行 `--opts`。候选�
 候选的 `auto_save_metric` 钩子和 PPO 从同一项配置取得指标文件路径。下面的命令将第一个候选的验证结果写入 `runs/pap/round-000/candidate-00/eval/ap.json`，并将搜索状态写入 `runs/pap/state/ppo.pt`。
 
 ```bash
-python -m up train --config configs/det/pap/pap_ppo.yaml --ng 8 --opts \
+python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM" \
   search.kwargs.candidate.hooks.auto_save_metric-kwargs.metric_json eval/ap.json \
   search.kwargs.outputs.checkpoint state/ppo.pt
 ```
