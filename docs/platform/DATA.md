@@ -12,7 +12,7 @@ python -m up prepare --model detr-r50
 
 第一条命令准备训练与验证图像、实例标注和骨干权重。压缩包缓存在根目录下的 `.downloads/`，网络中断可重跑同一命令续传。最后一条命令不联网，核对标注列出的 118,287 张训练图像、5,000 张验证图像是否存在且非空，并检查骨干权重的 SHA-256，不逐张解码图像。
 
-`prepare` 成功后将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可；若更换目录或容器挂载点，重新执行 `prepare --root /新路径`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
+数据准备成功后，`prepare` 将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可。若更换目录或容器挂载点，重新执行 `prepare --root /新路径`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
 
 ## 已有数据
 
@@ -68,3 +68,22 @@ export DATA_DIR=/path/to/datasets
 两个数据集分开存放时，可分别设置 `UP_IMAGENET_ROOT` 和 `COCO_ROOT`。这些变量以及 `DATA_DIR`、`TORCH_HOME` 等单项设置高于根目录推导值，不写入 `.up-data-root`，准备和训练时请保持一致。容器内需要能访问软链接指向的原始目录。`UP_ROOT` 单独控制训练和推理输出，默认使用当前工作目录。
 
 </details>
+
+## 跨平台复用初始权重
+
+要让各平台从相同参数开始训练，在一台机器的 CPU 上生成一次权重，再把权重及其 JSON 记录复制到各平台。以 ResNet50 为例，生成时无需 ImageNet 数据。
+
+```bash
+python -m up prepare --model resnet50 --init-weights shared/resnet50.pth
+```
+
+在各平台准备好训练数据后，从新的训练目录加载同一份权重。省略 `saver.pretrain_model` 时仍按原配置初始化。
+
+```bash
+python -m up train --model resnet50 --ng 1 \
+  --opts saver.pretrain_model "$PWD/shared/resnet50.pth" trainer.run_epochs 1
+```
+
+- `--init-weights` 只构建模型，不读取训练集，也不修改 `.up-data-root`。DETR-R50 需要已缓存的 ResNet50 骨干，YOLO26s 需要上表中的源码和 Objects365 权重。使用 `--model` 时可通过 `--root` 指定已有资源目录。
+- 自定义配方使用 `python -m up prepare --config path/to/train.yaml --output shared/init.pth`。`--output` 是 `--init-weights` 的别名。请先设置 YAML 引用的环境变量，并使用顶层含 `net` 的训练配置。
+- 生成的 `.pth` 只含初始模型参数和缓冲区，`.pth.json` 记录种子、模型配置、PyTorch 版本及权重 SHA-256。任一文件已存在时命令会停止。恢复训练请使用完整检查点。

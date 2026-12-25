@@ -1,5 +1,6 @@
-"""Prepare a portable quickstart data directory before starting any workers."""
+"""Prepare quickstart data or shared CPU weights before starting workers."""
 
+import copy
 import hashlib
 import json
 import os
@@ -14,13 +15,29 @@ from tqdm import tqdm
 
 from up.utils.general.registry_factory import SUBCOMMAND_REGISTRY
 
-from .quickstart import CONFIG_ROOT, MODELS, ROOT_FILE, data_paths, data_root
+from .quickstart import (
+    CONFIG_ROOT,
+    MODELS,
+    PACKAGE,
+    ROOT_FILE,
+    add_recipe_arguments,
+    data_paths,
+    data_root,
+)
 from .subcommand import Subcommand
 
 COCO = "https://s3.amazonaws.com/images.cocodataset.org"
 BACKBONE = "resnet50-0676ba61.pth"
 BACKBONE_SHA256 = "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a"
 SPLITS = {"train2017": 118287, "val2017": 5000}
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def fetch(url, path, sha256=None):
@@ -60,13 +77,8 @@ def fetch(url, path, sha256=None):
             if total and partial.stat().st_size != total:
                 raise ValueError(f"Incomplete download: {partial}; rerun to resume")
     source = path if path.exists() else partial
-    if sha256:
-        digest = hashlib.sha256()
-        with source.open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(chunk)
-        if digest.hexdigest() != sha256:
-            raise ValueError(f"Incorrect SHA-256: {source}; inspect before retrying")
+    if sha256 and file_sha256(source) != sha256:
+        raise ValueError(f"Incorrect SHA-256: {source}; inspect before retrying")
     if source == partial:
         partial.replace(path)
 
@@ -153,7 +165,66 @@ def check_yolo(coco, assets, source):
         raise ValueError(f"Incorrect Ultralytics source: {source}")
 
 
+def save_initial_weights(config, output):
+    """Save the model constructor's CPU state without starting a training run."""
+    receipt = output.with_suffix(output.suffix + ".json")
+    if output.exists() or receipt.exists():
+        raise FileExistsError(
+            "Use a new output path; existing initialization is preserved"
+        )
+
+    import torch
+
+    from up.models.model_helper import ModelHelper
+    from up.utils.env.gene_env import set_random_seed
+    from up.utils.general.global_flag import ALIGNED_FLAG
+    from up.utils.general.yaml_loader import load_yaml
+
+    cfg = load_yaml(config)
+    if "net" not in cfg:
+        raise ValueError("Expected a training YAML with a top-level net")
+    runtime = cfg.get("runtime", {})
+    seed = runtime.get("random_seed", 131)
+    rank_init = runtime.get("rank_init", False)
+    set_random_seed(seed, rank_init, seed_device=False)
+    ALIGNED_FLAG.aligned = runtime.get("aligned", False)
+    ALIGNED_FLAG.offset = 0 if ALIGNED_FLAG.aligned else 1
+    model = ModelHelper(copy.deepcopy(cfg["net"]))
+    state = model.state_dict()
+    if any(v.device.type != "cpu" for v in state.values() if torch.is_tensor(v)):
+        raise RuntimeError("Initialization must remain on CPU")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open("xb") as stream:
+        torch.save({"model": state}, stream)
+    result = {
+        "seed": seed,
+        "rank_init": rank_init,
+        "seed_function": "up.utils.env.gene_env.set_random_seed",
+        "torch_initial_seed": torch.initial_seed(),
+        "torch": str(torch.__version__),
+        "initialization": "model_constructor",
+        "model_config": cfg["net"],
+        "bytes": output.stat().st_size,
+        "sha256": file_sha256(output),
+    }
+    with receipt.open("x", encoding="utf-8") as stream:
+        json.dump(result, stream, indent=2, ensure_ascii=False)
+    print(json.dumps({"output": str(output), "sha256": result["sha256"], "seed": seed}))
+
+
+def prepare_backbone(paths, download):
+    backbone = paths["TORCH_HOME"] / "hub/checkpoints" / BACKBONE
+    if not download:
+        require(backbone)
+    fetch(f"https://download.pytorch.org/models/{BACKBONE}", backbone, BACKBONE_SHA256)
+
+
 def prepare(args):
+    if args.config:
+        if not args.init_weights or args.root:
+            raise ValueError("--config requires --init-weights and does not use --root")
+        return save_initial_weights(args.config, args.init_weights)
+
     root = args.root.expanduser().resolve() if args.root else data_root().resolve()
     if os.getenv("DATA_ROOT") and data_root().resolve() != root:
         raise ValueError(
@@ -161,6 +232,28 @@ def prepare(args):
         )
     paths = data_paths(root)
     assets = root / "pretrained"
+    if args.init_weights:
+        # Resolve the training YAML without creating a run or reading the dataset.
+        for key, path in paths.items():
+            os.environ[key] = str(path)
+        if args.model == "resnet50":
+            os.environ.setdefault("UP_FAIR_OUTPUT_ROOT", str(args.init_weights.parent))
+        elif args.model == "detr-r50":
+            os.environ.setdefault(
+                "DETR_SOURCE", str(PACKAGE / "tasks/det/plugins/detr/official")
+            )
+            prepare_backbone(paths, False)
+        elif args.model == "yolo26s":
+            os.environ.setdefault(
+                "COCO_YOLO_YAML", str(paths["COCO_ROOT"] / "coco.yaml")
+            )
+            os.environ.setdefault(
+                "OBJECTS365_WEIGHTS", str(assets / "yolo26s-objv1-150.pt")
+            )
+        return save_initial_weights(
+            CONFIG_ROOT / MODELS[args.model]["config"], args.init_weights
+        )
+
     if args.model == "resnet50":
         if args.download:
             raise ValueError(
@@ -186,14 +279,7 @@ def prepare(args):
             check_yolo(coco, assets, paths["YOLO26_DETECT_SOURCE"])
         else:
             prepare_coco(root, coco, args.download)
-            backbone = paths["TORCH_HOME"] / "hub/checkpoints" / BACKBONE
-            if not args.download:
-                require(backbone)
-            fetch(
-                f"https://download.pytorch.org/models/{BACKBONE}",
-                backbone,
-                BACKBONE_SHA256,
-            )
+            prepare_backbone(paths, args.download)
 
     with tempfile.NamedTemporaryFile(
         mode="w", dir=".", encoding="utf-8", delete=False
@@ -206,13 +292,21 @@ def prepare(args):
 @SUBCOMMAND_REGISTRY.register("prepare")
 class Prepare(Subcommand):
     def add_subparser(self, name, parser):
-        sub = parser.add_parser(name, help="prepare or verify quickstart data")
-        sub.add_argument("--model", required=True, choices=MODELS)
+        sub = parser.add_parser(name, help="prepare data or save initial CPU weights")
+        add_recipe_arguments(sub)
         sub.add_argument(
             "--root", type=Path, help="directory containing datasets/ and pretrained/"
         )
-        sub.add_argument(
+        mode = sub.add_mutually_exclusive_group()
+        mode.add_argument(
             "--download", action="store_true", help="fetch COCO 2017 and DETR backbone"
+        )
+        mode.add_argument(
+            "--init-weights",
+            "--output",
+            type=Path,
+            metavar="FILE",
+            help="save initial CPU weights and FILE.json instead of preparing data (required with --config)",
         )
         sub.set_defaults(run=_main)
         return sub
@@ -228,4 +322,5 @@ def _main(args):
         zipfile.BadZipFile,
         requests.RequestException,
     ) as e:
-        raise SystemExit(f"Data preparation failed: {e}") from e
+        task = "Weight" if args.init_weights or args.config else "Data"
+        raise SystemExit(f"{task} preparation failed: {e}") from e

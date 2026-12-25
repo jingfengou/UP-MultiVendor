@@ -32,7 +32,6 @@ jobs:
           python -m up inference --help
           python -m up eval --help
           python -m up to_onnx --help
-          python tools/prepare_training_init.py --help
           python tools/package_yolo26.py --help
           python tools/predict_image.py --help
       - name: Load public YAML configurations
@@ -82,12 +81,23 @@ jobs:
           assert YOLO26Optimizer.build_optimizer is BaseOptimizer.build_optimizer
           assert not torch.cuda.is_initialized()
           PY
+      - name: Check shared initial weights with a training YAML
+        env:
+          UP_IMAGENET_ROOT: /tmp/up-config/imagenet
+          UP_FAIR_OUTPUT_ROOT: /tmp/up-config/resnet50
+        run: |
+          python -m up prepare --config configs/cls/resnet/res50.yaml --init-weights /tmp/resnet-config.pth
       - name: Public wheel build without CUDA
         run: |
           python -m pip wheel --no-deps . -w /tmp/up-wheels
           python -m pip install --no-deps --target /tmp/up-wheel-install /tmp/up-wheels/up-*.whl
           cd /tmp
-          PYTHONPATH=/tmp/up-wheel-install python - <<'PY'
+          export PYTHONPATH=/tmp/up-wheel-install
+          python -m up prepare --model resnet50 --init-weights resnet-init.pth
+          test ! -e .up-data-root
+          python - <<'PY'
+          import hashlib
+          import json
           from pathlib import Path
 
           import torch
@@ -100,6 +110,14 @@ jobs:
           from up.commands.quickstart import CONFIG_ROOT, MODELS
           for model in MODELS.values():
               assert (CONFIG_ROOT / model["config"]).is_file()
+          from up.utils.general.saver_helper import Saver
+          receipt = json.loads(Path("resnet-init.pth.json").read_text())
+          assert receipt["sha256"] == hashlib.sha256(Path("resnet-init.pth").read_bytes()).hexdigest()
+          state = Saver.load_checkpoint("resnet-init.pth", convert=True)["model"]
+          reference = torch.load("resnet-config.pth", weights_only=True)["model"]
+          assert state and state.keys() == reference.keys()
+          for key, tensor in state.items():
+              assert tensor.device.type == "cpu" and torch.equal(tensor, reference[key]), key
           register_backend('wheel_cpu', device_type='cpu', dist_backend='gloo')
           register_native_ops('wheel_cpu', NativeOps)
           runtime = setup_runtime({'runtime': {'platform': 'wheel_cpu'}}, purpose='inference')

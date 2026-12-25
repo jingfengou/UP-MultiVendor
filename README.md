@@ -132,6 +132,8 @@ MODEL=detr-r50
 
 ### 训练
 
+默认按配置初始化。跨平台对比可用 [`python -m up prepare` 生成共享初始权重](docs/platform/DATA.md#跨平台复用初始权重)，再用 `saver.pretrain_model` 加载。
+
 ```bash
 python -m up train --model "$MODEL" --ng 1 --opts trainer.run_epochs 1
 ```
