@@ -1,10 +1,10 @@
 """The search parent schedules trials. Each trial runs the regular UP train command."""
 
 import json
-import multiprocessing as mp
 import os
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
-from copy import copy
 
 import yaml
 
@@ -41,13 +41,43 @@ def write_recipe(config, directory, world_size, path):
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
 
 
-def _train(args, devices, log_path):
-    # A new process keeps the visibility mask and UP runtime local to this trial.
-    os.environ.update(devices)
+def _train(args, config, devices, size, log_path, timeout):
+    # Torch can cache the device count at import time. Give each candidate its
+    # own mask before Python starts, without changing the scheduler's environment.
+    command = [
+        sys.executable,
+        "-m",
+        "up",
+        "train",
+        "--config",
+        str(config),
+        "--ng",
+        str(size),
+        "--fork-method",
+        args.fork_method,
+        "--display",
+        str(args.display),
+        "--port",
+        str(args.port),
+        "--cfg_type",
+        args.cfg_type,
+    ]
+    for flag in ("nocudnn", "no_running_config", "test_gpu"):
+        if getattr(args, flag):
+            command.append("--" + flag)
     with log_path.open("w", encoding="utf-8") as log:
-        os.dup2(log.fileno(), 1)
-        os.dup2(log.fileno(), 2)
-        args.run(args)
+        try:
+            result = subprocess.run(
+                command,
+                env={**os.environ, **devices},
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                timeout=timeout or None,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError(f"Candidate timed out. See {log_path}") from exc
+    if result.returncode:
+        raise RuntimeError(f"Candidate exited with {result.returncode}. See {log_path}")
 
 
 class Trials:
@@ -79,19 +109,8 @@ class Trials:
         metrics.unlink(missing_ok=True)
         path = output_path(directory, self.outputs["candidate_config"])
         write_recipe(config, directory, size, path)
-        args = copy(self.args)
-        args.config, args.model, args.opts = str(path), None, None
-        args.num_gpus_per_machine = size
         log = output_path(directory, self.outputs["log"])
-        proc = mp.get_context("spawn").Process(target=_train, args=(args, devices, log))
-        proc.start()
-        proc.join(self.search.timeout or None)
-        if proc.is_alive():
-            proc.terminate()
-            proc.join()
-            raise TimeoutError(f"Candidate timed out. See {log}")
-        if proc.exitcode:
-            raise RuntimeError(f"Candidate exited with {proc.exitcode}. See {log}")
+        _train(self.args, path, devices, size, log, self.search.timeout)
 
         records = json.loads(metrics.read_text(encoding="utf-8"))
         reward = float(records[-1]["metrics"][self.search.metric])
