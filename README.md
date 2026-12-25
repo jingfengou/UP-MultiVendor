@@ -57,7 +57,7 @@ echo "e632da11ec76ae67bac2f8579fbed3724e08dead7d200ca13e019b197784eadc  detr-r50
 python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth --img_path 000000039769.jpg
 ```
 
-`--img_path` 可以换成自己的图片或目录。结果写入本次运行目录下的 `predictions.jsonl` 和 `vis/`。运行目录默认为 `./runs/<模型名>/` 下的独立子目录，设置 `UP_ROOT` 可修改输出根目录。
+`--img_path` 可以换成自己的图片或目录。每张图的预测写入 `predictions.jsonl`。默认仅当图中有置信度不低于 0.5 的检测框时，才在 `vis/` 下保存可视化结果。运行目录默认为 `./runs/<模型名>/` 下的独立子目录，设置 `UP_ROOT` 可修改输出根目录。
 
 <details>
 <summary>已有 COCO 验证集时批量推理</summary>
