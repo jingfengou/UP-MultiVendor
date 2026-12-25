@@ -1,6 +1,6 @@
 # NVIDIA 环境
 
-NVIDIA GPU 统一设置 `PLATFORM=nvidia`。可在 Linux 服务器上新建 Python 环境，也可[复用 A100 预装镜像](#复用-a100-预装镜像)或[复用预装环境](#复用预装环境)。
+NVIDIA GPU 统一设置 `PLATFORM=nvidia`。可在 Linux 服务器上新建 Python 环境。已有 A100 共享环境或离线包时，直接[激活预装环境](#复用预装环境)。
 
 ## 准备服务器
 
@@ -44,44 +44,40 @@ PY
 
 确认卡型、数量与分配一致，再按 [README 安装 UP](../../README.md#安装)。重新登录后，执行[准备服务器](#准备服务器)中的环境和目录设置，再运行 `source .venv-nvidia/bin/activate`，无需重复安装。
 
-## 复用 A100 预装镜像
-
-在有 NVIDIA 驱动、Docker 和 NVIDIA Container Toolkit 的 A100 服务器上，进入项目交付目录。镜像包含 CUDA 12.6、PyTorch 2.8、UP 及四份 NVIDIA 训练权重。把 `device=0` 改成分配给你的物理卡号。
-
-```bash
-IMAGE=up-multivendor:a100-20261225.1
-ARCHIVE=up-multivendor-a100-20261225.1.tar.gz
-WORK="$HOME/up-work"
-mkdir -p "$WORK"
-if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
-  sha256sum -c "$ARCHIVE.sha256" && docker load -i "$ARCHIVE"
-fi
-docker run --rm --pull=never -it --gpus device=0 --shm-size=16g \
-  --mount "type=bind,src=$WORK,dst=/work" -w /work "$IMAGE" bash
-```
-
-进入容器后直接运行[镜像内置权重推理示例](../../README.md#推理)。结果保存在宿主机的 `$HOME/up-work/runs/` 下。
-
 ## 复用预装环境
 
-<details>
-<summary>可选：在已挂载项目共享目录的兼容实例中激活 NVIDIA 环境</summary>
+A100 预装环境自带 Python 3.12、PyTorch 2.8.0、TorchVision 0.23.0、CUDA 12.6 运行库、[UP 64ff04e](https://github.com/jingfengou/UP-MultiVendor/tree/64ff04e68d50ddb3c3c9aa6039196a21c6a2a514) 及其 CUDA 扩展、示例图片和四份 NVIDIA 训练权重。适用 Ubuntu 22.04 和 24.04 x86_64，需有兼容的 NVIDIA 驱动。使用 Bash，保留调度器分配的可见卡号。
 
-先按[准备服务器](#准备服务器)设置 CUDA 和工作目录。预装环境使用服务器上的 Python 3.12 和 PyTorch，需挂载项目共享目录并使用兼容的基础环境。
+**已挂载项目共享目录**时，直接激活环境。
 
 ```bash
-ENV=/mnt/data/oujingfeng/up/environments/nvidia-20261214
-source "$ENV/bin/activate"
-export LD_LIBRARY_PATH="$ENV/gl${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+source /mnt/data/oujingfeng/up/environments/nvidia-20261225/bin/activate
 ```
 
-环境已包含 UP 和 CUDA 扩展。若同时挂载了项目数据，在工作目录执行以下命令，完成后直接[选择模型](../../README.md#选择模型)。
+<details>
+<summary>使用离线包在其他 A100 实例上安装</summary>
+
+将 `nvidia-20261225.tar.gz` 和同名 `.sha256` 文件放在同一目录，进入该目录执行以下命令。首次解压请使用空目录，再次登录时只需执行最后一行。
 
 ```bash
-python -m up prepare --model detr-r50 --root /mnt/data/oujingfeng/up
+sha256sum -c nvidia-20261225.tar.gz.sha256 &&
+mkdir -p "$HOME/up-env" &&
+tar -xzf nvidia-20261225.tar.gz -C "$HOME/up-env" &&
+source "$HOME/up-env/nvidia-20261225/bin/activate"
 ```
 
 </details>
+
+以上两种方式都会设置 `PLATFORM=nvidia` 和 `UP_ASSETS`。进入可写目录，检查命令行入口和四份权重。
+
+```bash
+mkdir -p "$HOME/up-work"
+cd "$HOME/up-work"
+python -m up prepare --help
+(cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
+```
+
+已有分配的 A100 时，直接[使用内置权重推理](../../README.md#推理)。训练需另行[准备数据与初始权重](../../README.md#下载数据与初始权重)。退出环境执行 `deactivate`。
 
 ## 验证环境
 

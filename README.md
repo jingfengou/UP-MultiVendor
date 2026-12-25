@@ -144,14 +144,14 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 | 平台 | 新机器：准备运行环境 | 可选：复用项目环境 |
 | --- | --- | --- |
-| NVIDIA | [CUDA 与 PyTorch](docs/platform/NVIDIA.md) | [A100 镜像包](docs/platform/NVIDIA.md#复用-a100-预装镜像) · [预装 Python 环境](docs/platform/NVIDIA.md#复用预装环境) |
+| NVIDIA | [CUDA 与 PyTorch](docs/platform/NVIDIA.md) | [A100 预装 Python 环境](docs/platform/NVIDIA.md#复用预装环境) |
 | 沐曦 C500 | [沐曦开发者平台：登录与拉取](docs/platform/METAX_C500.md) | [UP 镜像包](docs/platform/METAX_C500.md#复用预装镜像) |
 | 寒武纪 MLU590 | [寒武纪开发者社区：获取与导入](docs/platform/CAMBRICON_MLU590.md) | [UP 镜像包](docs/platform/CAMBRICON_MLU590.md#复用预装镜像) |
 | 昇腾 910B | [CANN 与 torch-npu](docs/platform/ASCEND_910B.md) | [预装 Python 环境](docs/platform/ASCEND_910B.md#复用预装环境) |
 
 ### 安装
 
-已进入预装镜像或已安装当前版本的用户可直接[推理](#推理)。如需更新旧环境，请按下面的步骤安装当前源码。
+已激活预装环境、进入预装镜像或安装过当前版本的用户可直接[推理](#推理)。如需更新旧环境，请按下面的步骤安装当前源码。
 
 新环境只需安装一次。保留平台指南设置的 `PLATFORM`，在**同一可写工作目录**执行以下命令，不要进入源码目录。已解压源码包到 `./UP-MultiVendor/` 时跳过 `git clone`。
 
@@ -166,29 +166,31 @@ python -m up prepare --help
 
 ### 推理
 
-**使用镜像内置权重**时，进入 [C500 镜像](docs/platform/METAX_C500.md#复用预装镜像)或 [A100 镜像](docs/platform/NVIDIA.md#复用-a100-预装镜像)即可运行以下示例。每个镜像都包含本平台训练的四份权重和一张示例图。使用自己的图片时，只需修改 `--img_path`。
+**使用内置权重**时，激活 [A100 预装环境](docs/platform/NVIDIA.md#复用预装环境)或进入 [C500 镜像](docs/platform/METAX_C500.md#复用预装镜像)，即可用本平台的四份权重和示例图片推理。换用自己的图片时，只需修改 `--img_path`。
 
 ```bash
+DEMO="${UP_ASSETS:-/opt/up}"
 python -m up inference --model detr-r50 \
-  --img_path /opt/up/example.jpg \
-  --ckpt /opt/up/checkpoints/detr-r50.pth
+  --img_path "$DEMO/example.jpg" \
+  --ckpt "$DEMO/checkpoints/detr-r50.pth"
 ```
 
 <details>
-<summary>使用镜像内的 ResNet50、YOLO26s 或 Faster R-CNN + PAP 权重</summary>
+<summary>使用内置的 ResNet50、YOLO26s 或 Faster R-CNN + PAP 权重</summary>
 
 ```bash
+DEMO="${UP_ASSETS:-/opt/up}"
 python -m up inference --model resnet50 \
-  --img_path /opt/up/example.jpg \
-  --ckpt /opt/up/checkpoints/resnet50.pth
+  --img_path "$DEMO/example.jpg" \
+  --ckpt "$DEMO/checkpoints/resnet50.pth"
 
 python -m up inference --model yolo26s \
-  --img_path /opt/up/example.jpg \
-  --ckpt /opt/up/checkpoints/yolo26s.pth
+  --img_path "$DEMO/example.jpg" \
+  --ckpt "$DEMO/checkpoints/yolo26s.pth"
 
 python -m up inference --model pap \
-  --img_path /opt/up/example.jpg \
-  --ckpt /opt/up/checkpoints/pap.pth
+  --img_path "$DEMO/example.jpg" \
+  --ckpt "$DEMO/checkpoints/pap.pth"
 ```
 
 </details>
