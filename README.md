@@ -23,24 +23,94 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ### 训练与推理性能
 
-| 模型 | 指标 | NVIDIA 源码 | 沐曦 C500 | 寒武纪 MLU590 | 昇腾 910B2C |
-| --- | --- | ---: | ---: | ---: | ---: |
-| ResNet50（FAIR） | 训练效率 | 100%（A800） | 93.99% | — | — |
-|  | 相对训练 MFU | 100%（A100） | 93.03% | — | — |
-|  | 推理效率 | 100%（A100） | 101.08% | — | — |
-|  | 相对推理 MFU | 100%（A100） | 101.08% | — | — |
-| YOLO26s | 训练效率 | 100%（A800） | 92.29% | — | — |
-|  | 相对训练 MFU | 100%（A100） | 323.12% | — | — |
-|  | 推理效率 | 100%（A100） | 67.88% | — | — |
-|  | 相对推理 MFU | 100%（A100） | 110.20% | — | — |
-| DETR-R50 | 训练效率 | 100%（A800） | 95.53% | — | — |
-|  | 相对训练 MFU | 100%（A100） | 118.45% | — | — |
-|  | 推理效率 | 100%（A100） | 117.46% | — | — |
-|  | 相对推理 MFU | 100%（A100） | 136.29% | — | — |
-| Faster R-CNN R50-FPN + [PAP](#用-pap-训练-faster-r-cnn) | 训练效率 | 100%（A100） | 88.93% | 80.90% | — |
-|  | 相对训练 MFU | 100%（A100） | 93.39% | 90.78% | — |
-|  | 推理效率 | 100%（A100） | 295.29% | 170.17% | — |
-|  | 相对推理 MFU | 100%（A100） | 295.28% | 170.17% | — |
+<table>
+  <thead>
+    <tr>
+      <th>模型</th>
+      <th>指标</th>
+      <th align="right">NVIDIA 源码</th>
+      <th align="right">沐曦 C500</th>
+      <th align="right">寒武纪 MLU590</th>
+      <th align="right">昇腾 910B2C</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th scope="rowgroup" rowspan="4" align="center" valign="middle">ResNet50（FAIR）</th>
+      <td>训练效率</td>
+      <td align="right">100%（A800）</td><td align="right">93.99%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对训练 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">93.03%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>推理效率</td>
+      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对推理 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <th scope="rowgroup" rowspan="4" align="center" valign="middle">YOLO26s</th>
+      <td>训练效率</td>
+      <td align="right">100%（A800）</td><td align="right">92.29%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对训练 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">323.12%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>推理效率</td>
+      <td align="right">100%（A100）</td><td align="right">67.88%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对推理 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">110.20%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <th scope="rowgroup" rowspan="4" align="center" valign="middle">DETR-R50</th>
+      <td>训练效率</td>
+      <td align="right">100%（A800）</td><td align="right">95.53%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对训练 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">118.45%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>推理效率</td>
+      <td align="right">100%（A100）</td><td align="right">117.46%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对推理 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">136.29%</td><td align="right">—</td><td align="right">—</td>
+    </tr>
+  </tbody>
+  <tbody>
+    <tr>
+      <th scope="rowgroup" rowspan="4" align="center" valign="middle">Faster R-CNN <br>R50-FPN + <a href="#用-pap-训练-faster-r-cnn">PAP</a></th>
+      <td>训练效率</td>
+      <td align="right">100%（A100）</td><td align="right">88.93%</td><td align="right">80.90%</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对训练 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">93.39%</td><td align="right">90.78%</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>推理效率</td>
+      <td align="right">100%（A100）</td><td align="right">295.29%</td><td align="right">170.17%</td><td align="right">—</td>
+    </tr>
+    <tr>
+      <td>相对推理 MFU</td>
+      <td align="right">100%（A100）</td><td align="right">295.28%</td><td align="right">170.17%</td><td align="right">—</td>
+    </tr>
+  </tbody>
+</table>
 
 国产平台性能在 [`733eaf1`](https://github.com/jingfengou/UP-MultiVendor/commit/733eaf127de35023182b60edc09037befcdc8688) 上实测。每行以同模型的 NVIDIA 源码结果为 100%，数值越高越好。相对 MFU 为本平台模型算力利用率与 NVIDIA 基准之比，可超过 100%。
 
