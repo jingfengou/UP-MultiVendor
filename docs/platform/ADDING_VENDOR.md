@@ -108,6 +108,6 @@ python -m up inference --config "$CONFIG" --ng 1 --launch pytorch --ckpt "$CHECK
   --vis_dir predictions --opts runtime.platform "$PLATFORM"
 ```
 
-再用验证集目录测试批量推理和离线评分。[检测和分类示例](../../README.md#批量推理与评分)
+再用完整验证集测试[批量推理和离线评分](../FRAMEWORK.md#离线评分)，核对预测条数和指标。
 
 测训练效率时，在 `EpochKernelTimer` 接入厂商的设备同步、profiler 活动和内核事件解析。[计时方法与结果字段](https://github.com/jingfengou/up-model-verify/blob/main/results/main-experiments.md#训练效率)

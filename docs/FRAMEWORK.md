@@ -78,4 +78,12 @@ CLI 的 `--output` 每张图写一条 JSON 记录，`--vis_dir` 指定可视化�
 | `score_coco(predictions, annotations)` | `detections` 含原图像素 `bbox=[x,y,w,h]`、`score`、`class_id`。`class_id_space` 标明 COCO 类别 ID 或 UP 从 1 开始的前景索引。 | COCO instances JSON，返回 `bbox.AP` 等指标（0–1）。 |
 | `score_imagenet(predictions, annotations)` | `topk_idx` 是按分数降序排列的五个类别索引。 | `val.txt` 每行包含相对路径和类别索引，返回 `top1`、`top5`（百分比）。 |
 
-[评分实现](../up/apis/evaluation.py) · [命令示例](../README.md#批量推理与评分)
+例如，用 [DETR-R50 官方权重](../README.md#推理)对完整的 COCO 验证集推理，再在 CPU 上[计算指标](../up/apis/evaluation.py)。将 `COCO_ROOT` 指向包含 `val2017` 和 `annotations` 的目录。
+
+```bash
+export COCO_ROOT=/path/to/coco
+python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth \
+  --img_path "$COCO_ROOT/val2017" --batch-size 8 --output predictions-val.jsonl
+python -m up eval coco --predictions predictions-val.jsonl \
+  --annotations "$COCO_ROOT/annotations/instances_val2017.json"
+```
