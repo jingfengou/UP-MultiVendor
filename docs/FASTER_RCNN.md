@@ -62,23 +62,54 @@ python -c 'import torch, torch_mlu; from up.platform.cambricon_mlu import _batch
 
 PAP 采用连续坐标，宽度为 `x2 - x1`。普通模型的宽度为 `x2 - x1 + 1`。分组 NMS 和寒武纪的批量 RPN 按坐标约定切换。寒武纪专用锚框 IoU 只支持包含右下端点的坐标，因此 PAP 保留 UP 的通用锚框匹配。训练时，沐曦和寒武纪分别提供 [CUDA](../up/platform/metax_cuda/pap_rank.cu) 和 [BANG C](../up/platform/cambricon_mlu/pap_rank.mlu) 排名曲线算子。
 
-## 用同一个训练入口搜索 PAP 策略
+## 用 PAP 训练 Faster R-CNN
 
-完成[环境安装和数据准备](../README.md#下载数据与初始权重)后，在同一工作目录运行。两个快捷命令共用 [PAP 配置](../configs/det/pap/pap_ppo.yaml)和 `BaseRunner`。UP 读取 COCO 路径和 ResNet-50 骨干路径，每次运行新建独立目录。设置 `UP_ROOT` 可指定输出根目录。
+PAP 用参数化的损失函数训练 Faster R-CNN R50-FPN。完成[安装和数据准备](../README.md#下载数据与初始权重)后，在同一工作目录任选一种方式。两种方式都直接训练检测器，跳过 PPO 搜索。
 
-### 四卡复训作者策略
+### 使用作者参数
 
 ```bash
 python -m up train --model pap --ng 4
 ```
 
-直接加载[作者参数](../configs/det/pap/author_parameters.json)，跳过搜索。每卡 16 张，全局 batch 64，学习率 0.024，训练 100 轮，每轮在完整 val2017 上验证。最终配置在运行目录的 `final_policy.yaml`，权重在 `final_policy_retrain/checkpoints/`。
+默认加载[作者发布的参数](../configs/det/pap/author_parameters.json)。[验证精度表](../README.md#验证精度)中的 PAP 结果采用这组参数。
+
+### 使用自己搜索的参数
+
+将示例路径替换为 [PPO 搜索](#ppo-搜索-pap-参数)输出目录中的 `final_policy.json`。UP 读取其中的损失曲线和回归权重，使用当前平台的四卡训练配置。
+
+```bash
+python -m up train --model pap --ng 4 \
+  --opts search.kwargs.policy \
+    /path/to/final_policy.json
+```
+
+`final_policy.json` 保存最后一次 PPO 更新后的策略中心。要使用搜索时验证 AP 最高的候选，将文件名换为 `best_reward_sample.json`。这两个文件只保存策略及其记录。推理需要训练生成的检测器权重。
+
+### 训练配置与输出
+
+以上两条命令共用 [PAP 配置](../configs/det/pap/pap_ppo.yaml)和 `BaseRunner`。每卡 16 张图，全局批量 64，学习率 0.024，训练 100 轮，每轮在完整 val2017 上验证。每次启动都会打印独立的 `Run directory`，其中的 `final_policy.yaml` 是本次训练配置，`final_policy_retrain/checkpoints/` 保存检测器权重。设置 `UP_ROOT` 可指定输出根目录。
 
 [快捷配置](../configs/quickstart/models.yaml)的 `pap.train_options.default` 统一设置批量、数据加载进程数和 TF32。训练入口根据生效的 `runtime.platform` 追加对应平台的配置。例如，寒武纪启用 channels-last 内存布局、16 MiB 的 DDP 梯度桶、数据预取和 `pap_overlap`。底层算子由各平台已注册的实现提供。
 
 使用 `--model` 时，平台按 `--opts runtime.platform`、环境变量 `PLATFORM`、模型 YAML 中 `runtime.platform` 的顺序取值。平台指南已设置 `PLATFORM` 时，沐曦和寒武纪的启动命令相同。其他显式 `--opts` 也可覆盖快捷配置。
 
-### 划分搜索子集
+<details>
+<summary>沿用搜索时导出的整份训练配置</summary>
+
+如果要沿用搜索时生成的卡数、批量和数据路径，可直接加载搜索目录中的 `final_policy.yaml`。例如，下方双卡试跑导出的配置使用两张卡，每卡 8 张图。将目录替换为实际的搜索目录。要与作者参数做四卡对照，请使用上面的 JSON 命令。
+
+```bash
+python -m up train --config runs/pap-search/train-xxxx/final_policy.yaml --ng 2
+```
+
+</details>
+
+## 强化学习
+
+### PPO 搜索 PAP 参数
+
+PPO 根据候选检测器的验证集 bbox AP 更新参数分布。完成[数据准备](../README.md#下载数据与初始权重)后即可试跑，无需先用作者参数训练检测器。
 
 ```bash
 python -m up train --model pap-search --ng 2
@@ -86,11 +117,7 @@ python -m up train --model pap-search --ng 2
 
 这个示例只运行一轮 PPO。UP 按[快捷配置](../configs/quickstart/models.yaml)中的种子 0，从有非 crowd 标注的 train2017 图片中抽取互不重叠的 64 张训练图和 32 张验证图。标注写到本次运行目录的 `search_train2017.json` 和 `search_val2017.json`，共享数据目录可以只读。
 
-每卡独立训练一个候选，每批 8 张。搜索结束后，运行目录中会生成策略 `final_policy.json` 和复训配置 `final_policy.yaml`。如需复训，将下例中的路径换成实际输出，保持相同卡数。
-
-```bash
-python -m up train --config runs/pap-search/train-xxxx/final_policy.yaml --ng 2
-```
+每卡独立训练一个候选，每批 8 张。试跑结束后，UP 在终端打印的 `Run directory` 中保存策略和配置，跳过正式训练。需要训练检测器时，按[使用自己搜索的参数](#使用自己搜索的参数)加载导出的策略。
 
 ### 完整搜索与复训
 
@@ -131,7 +158,7 @@ python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM
   search.kwargs.outputs.checkpoint state/ppo.pt
 ```
 
-恢复搜索时保留原配置和覆盖项，给 `search.kwargs.resume` 传入实际的搜索状态路径，默认是 `runs/pap/search_state.pt`。中断轮次会复用已完成且设置匹配的候选。每次独立实验使用新的 `work_dir`。默认配置下，`final_policy.json` 保存最后一次 PPO 更新后的策略中心，`best_reward_sample.json` 保存验证 AP 最高的候选。推理请给 `--config` 传入复训时的 `final_policy.yaml`，并加载对应的检测器权重。
+恢复搜索时保留原配置和覆盖项，给 `search.kwargs.resume` 传入实际的搜索状态路径，默认是 `runs/pap/search_state.pt`。中断轮次会复用已完成且设置匹配的候选。每次独立实验使用新的 `work_dir`。推理请给 `--config` 传入复训时的 `final_policy.yaml`，并加载对应的检测器权重。
 
 ### PAP 和 PPO 分别改变什么
 

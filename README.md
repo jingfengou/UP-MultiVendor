@@ -15,7 +15,7 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 | ResNet50（FAIR） | ImageNet-1K Top-1 | [75.746%](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73)（A800） | [75.432%](https://github.com/jingfengou/UP-MultiVendor/tree/5326832f9f66b8b94bf1edbabf0d30eb9a6d5e01) | 75.382%† | 75.524%† |
 | YOLO26s | COCO AP | [47.308](https://github.com/ultralytics/ultralytics/tree/557e95b99c24c5b0d4eb5973d5d54a20a799566a)（A100） | [47.189](https://github.com/jingfengou/UP-MultiVendor/tree/275e6cb6c90e2b09cb6a4a97378ef90581716dc8) | 47.180† | 47.432† |
 | DETR-R50 | COCO AP | [39.819](https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0)（A800） | [39.628](https://github.com/jingfengou/UP-MultiVendor/tree/d29b41148bd84f356cb792563d35891332221569) | 39.188† | 39.511† |
-| Faster R-CNN R50-FPN + [PAP](#pap-训练与搜索) | COCO AP | [41.2](https://github.com/fundamentalvision/Parameterized-AP-Loss/tree/e0ab2ff12d1e15809b1f9334e8025cac2d0651a2)（A100） | [40.302](https://github.com/jingfengou/UP-MultiVendor/tree/a05befe1c6b9fe096f95543a7bccc4f0c9263b35) | [40.144](https://github.com/jingfengou/UP-MultiVendor/tree/d0744713e4e7ad9b5ed6ad0f7d545ec7179f16e7) | — |
+| Faster R-CNN R50-FPN + [PAP](#用-pap-训练-faster-r-cnn) | COCO AP | [41.2](https://github.com/fundamentalvision/Parameterized-AP-Loss/tree/e0ab2ff12d1e15809b1f9334e8025cac2d0651a2)（A100） | [40.302](https://github.com/jingfengou/UP-MultiVendor/tree/a05befe1c6b9fe096f95543a7bccc4f0c9263b35) | [40.144](https://github.com/jingfengou/UP-MultiVendor/tree/d0744713e4e7ad9b5ed6ad0f7d545ec7179f16e7) | — |
 
 COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用[作者固定参数](configs/det/pap/author_parameters.json)，取第 100 轮在全部 5,000 张图上的结果，未使用 PPO 搜索。
 
@@ -37,7 +37,7 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 |  | 相对训练 MFU | 100%（A100） | 118.45% | — | — |
 |  | 推理效率 | 100%（A100） | 117.46% | — | — |
 |  | 相对推理 MFU | 100%（A100） | 136.29% | — | — |
-| Faster R-CNN R50-FPN + [PAP](#pap-训练与搜索) | 训练效率 | 100%（A100） | 88.93% | 80.90% | — |
+| Faster R-CNN R50-FPN + [PAP](#用-pap-训练-faster-r-cnn) | 训练效率 | 100%（A100） | 88.93% | 80.90% | — |
 |  | 相对训练 MFU | 100%（A100） | 93.39% | 90.78% | — |
 |  | 推理效率 | 100%（A100） | 295.29% | 170.17% | — |
 |  | 相对推理 MFU | 100%（A100） | 295.28% | 170.17% | — |
@@ -66,7 +66,7 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ## Quickstart
 
-以下以 **DETR-R50** 为例。安装后可直接用官方权重[推理](#推理)，无需训练或下载完整数据集。要[训练](#训练) DETR-R50 或运行 [PAP 训练与搜索](#pap-训练与搜索)，请先[下载数据与初始权重](#下载数据与初始权重)。
+以下以 **DETR-R50** 为例。安装后可直接用官方权重[推理](#推理)，无需训练或下载完整数据集。[训练](#训练) DETR-R50、[用 PAP 训练 Faster R-CNN](#用-pap-训练-faster-r-cnn) 和 [PPO 搜索](#ppo-搜索-pap-参数)都需要先[下载数据与初始权重](#下载数据与初始权重)。
 
 ### 准备环境
 
@@ -136,12 +136,15 @@ python -m up prepare --model detr-r50 --root "$PWD/up-data" --download
 | `detr-r50` | COCO 2017，支持上面的自动下载 | ResNet-50 ImageNet 权重 |
 | `resnet50` | 自备获授权的 ImageNet-1K | 随机初始化 |
 | `yolo26s` | 自备 YOLO 格式 COCO 2017 | 指定版本的源码、Objects365 权重和字体 |
+| [`pap`](#用-pap-训练-faster-r-cnn) | 与 DETR-R50 共用 COCO 2017 | ResNet-50 ImageNet 权重 |
 
 ```bash
 MODEL=detr-r50
 ```
 
 ### 训练
+
+#### DETR-R50、ResNet50 和 YOLO26s
 
 ```bash
 python -m up train --model "$MODEL" --ng 1 --opts trainer.run_epochs 1
@@ -166,23 +169,35 @@ python -m up inference --model detr-r50 \
 
 </details>
 
-### PAP 训练与搜索
+#### 用 PAP 训练 Faster R-CNN
 
-[PAP](docs/FASTER_RCNN.md#用同一个训练入口搜索-pap-策略) 使用 Faster R-CNN R50-FPN。完成上面的[数据准备](#下载数据与初始权重)后，沐曦 C500 和寒武纪 MLU590 使用相同的命令。UP 根据 `runtime.platform` 自动选择[训练参数](configs/quickstart/models.yaml)和对应的算子。
+沐曦 C500 和寒武纪 MLU590 共用以下命令。两种参数来源任选其一，均按[四卡配置](docs/FASTER_RCNN.md#训练配置与输出)训练 100 轮，每卡 16 张图，学习率 0.024，每轮验证一次。
 
-**按作者参数训练**时，4 张卡每卡处理 16 张图，学习率为 0.024。共训练 100 轮，每轮验证一次。
+**使用作者参数**时，UP 直接加载[内置参数](configs/det/pap/author_parameters.json)，跳过搜索。
 
 ```bash
 python -m up train --model pap --ng 4
 ```
 
-**试跑 PPO 搜索**时，UP 从 train2017 自动抽取 64 张训练图和 32 张验证图。两张卡各训练一个候选，搜索一轮后导出策略和配置，跳过复训。
+**使用自己搜索的参数**时，将示例路径替换为 [PPO 搜索](#ppo-搜索-pap-参数)输出的 `final_policy.json`。
+
+```bash
+python -m up train --model pap --ng 4 \
+  --opts search.kwargs.policy \
+    /path/to/final_policy.json
+```
+
+### 强化学习
+
+#### PPO 搜索 PAP 参数
+
+PPO 用候选检测器的验证集 bbox AP 作为奖励，搜索 PAP 损失函数的参数。以下命令从 train2017 中抽取 64 张训练图和 32 张验证图，两张卡各训练一个候选，试跑一轮。
 
 ```bash
 python -m up train --model pap-search --ng 2
 ```
 
-两条命令可独立运行。输出目录见终端的 `Run directory`。完整搜索、断点恢复和复训见 [PAP 指南](docs/FASTER_RCNN.md#用同一个训练入口搜索-pap-策略)。
+试跑只导出策略和配置。可在终端打印的 `Run directory` 中找到 `final_policy.json`，再[用搜索结果训练](#用-pap-训练-faster-r-cnn)。完整搜索和断点恢复见 [PPO 指南](docs/FASTER_RCNN.md#完整搜索与复训)。
 
 ## 新平台适配
 

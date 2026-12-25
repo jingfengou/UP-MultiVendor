@@ -16,7 +16,7 @@ python -m up prepare --model detr-r50
 
 数据准备成功后，`prepare` 将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可。若更换目录或容器挂载点，重新执行 `prepare --root /新路径`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
 
-PAP 的[作者参数训练和 PPO 试跑](../README.md#pap-训练与搜索)共用上述 COCO 2017 和 ResNet-50 骨干。运行 `train --model pap` 或 `train --model pap-search` 时，UP 会从数据根目录定位它们。可单独用 `COCO_ROOT` 和 `RESNET50_PRETRAINED` 指定已有文件的位置。
+[用 PAP 训练 Faster R-CNN](../../README.md#用-pap-训练-faster-r-cnn) 和 [PPO 搜索 PAP 参数](../../README.md#ppo-搜索-pap-参数)共用上述 COCO 2017 和 ResNet-50 骨干。UP 会从数据根目录定位它们，也可分别用 `COCO_ROOT` 和 `RESNET50_PRETRAINED` 指定已有文件的位置。
 
 ## 已有数据
 
@@ -91,5 +91,5 @@ python -m up train --model resnet50 --ng 1 \
 
 - `--init-weights` 只构建模型，不读取训练集，也不修改 `.up-data-root`。DETR-R50 需要已缓存的 ResNet50 骨干，YOLO26s 需要上表中的源码和 Objects365 权重。使用 `--model` 时可通过 `--root` 指定已有资源目录。
 - 自定义配方使用 `python -m up prepare --config path/to/train.yaml --output shared/init.pth`。`--output` 是 `--init-weights` 的别名。请先设置 YAML 引用的环境变量，并使用顶层含 `net` 的训练配置。
-- 导出的是模型构造完成时的状态。训练器随后才会加载 `saver.pretrain_model`。按作者参数训练 [PAP](../../README.md#pap-训练与搜索) 时，请保留原配方中的 `RESNET50_PRETRAINED` 骨干权重设置。
+- 导出的是模型构造完成时的状态。训练器随后才会加载 `saver.pretrain_model`。[用 PAP 训练 Faster R-CNN](../../README.md#用-pap-训练-faster-r-cnn) 时，请保留原配方中的 `RESNET50_PRETRAINED` 骨干权重设置。
 - 生成的 `.pth` 只含初始模型参数和缓冲区，`.pth.json` 记录种子、模型配置、PyTorch 版本及权重 SHA-256。任一文件已存在时命令会停止。恢复训练请使用完整检查点。
