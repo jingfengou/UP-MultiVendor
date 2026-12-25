@@ -580,7 +580,7 @@ python -m pip install ./UP-MultiVendor --no-build-isolation
 </section>
 <section class="doc-page" id="get-started" data-title="快速上手/Get Started"><h1>快速上手/Get Started<a class="headerlink" href="#get-started" title="本页链接" aria-label="本页链接"></a></h1>
 <h2 id="quick-model">选择模型<a href="#quick-model" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
-<p>按<a class="reference internal" href="#installation">安装说明</a>进入环境，使用共享数据或<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/DATA.md">准备自己的数据和权重</a>。</p>
+<p>按<a class="reference internal" href="#installation">安装说明</a>进入环境。已有 DETR-R50 权重和图片时，可直接<a class="reference internal" href="#quick-predict">推理</a>。训练时可使用共享数据或<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/DATA.md">准备自己的数据和权重</a>。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre># 选择模型和训练卡数。
 MODEL=detr-r50  # detr-r50、resnet50 或 yolo26s
 NG=1            # 四卡用 4，先在平台指南中开放四张卡
@@ -604,8 +604,12 @@ python -m up train --model "$MODEL" --ng "$NG"
     /path/to/final_policy.json</pre></div></div>
 <p>运行目录中的 <code>final_policy.yaml</code> 记录生效的训练配置，检测器权重保存在 <code>final_policy_retrain/checkpoints/</code>。详见<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/FASTER_RCNN.md#用-pap-训练-faster-r-cnn">PAP 训练指南</a>。</p>
 <h2 id="quick-predict">推理<a href="#quick-predict" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
-<div class="highlight-bash notranslate"><div class="highlight"><pre># 用结果表对应的权重，推理验证集的前 8 张图。
-python -m up inference --model "$MODEL" \
+<p>将下面的路径换成已有的 DETR-R50 检测权重和图片或目录。支持 UP 训练的完整权重和官方 COCO 权重。使用 Docker 时请填写容器内的路径。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model detr-r50 \
+  --ckpt /path/to/detr-r50.pth \
+  --img_path /path/to/image.jpg</pre></div></div>
+<p>已配置验证集且权重保存在 <code>$DATA_ROOT/checkpoints/</code> 时，用上面选择的模型推理前 8 张图。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model "$MODEL" \
   --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth" \
   --split val --limit 8 --batch-size 8
 </pre></div></div>

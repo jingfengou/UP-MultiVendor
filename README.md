@@ -136,7 +136,7 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ## Quickstart
 
-以下以 **DETR-R50** 为例。安装后可直接用官方权重[推理](#推理)，无需训练或下载完整数据集。[训练](#训练) DETR-R50、[用 PAP 训练 Faster R-CNN](#用-pap-训练-faster-r-cnn) 和 [PPO 搜索](#ppo-搜索-pap-参数)都需要先[下载数据与初始权重](#下载数据与初始权重)。
+以下以 **DETR-R50** 为例。安装后可直接用已有权重或官方示例[推理](#推理)，无需训练或下载完整数据集。[训练](#训练) DETR-R50、[用 PAP 训练 Faster R-CNN](#用-pap-训练-faster-r-cnn) 和 [PPO 搜索](#ppo-搜索-pap-参数)都需要先[下载数据与初始权重](#下载数据与初始权重)。
 
 ### 准备环境
 
@@ -166,24 +166,40 @@ python -m up prepare --help
 
 ### 推理
 
-下载 [DETR 官方发布的 COCO 检测权重](https://github.com/facebookresearch/detr#model-zoo)（约 159 MiB）和一张示例图片。已有文件时可跳过对应的下载命令。
+**服务器已有权重和图片**时，替换下面的两个路径即可。`--ckpt` 支持 UP 训练的完整 DETR-R50 检测权重（如 `ckpt_best.pth`）和官方 COCO 权重。`--img_path` 可指定图片或目录。使用 Docker 时请填写容器内的路径。
+
+```bash
+python -m up inference --model detr-r50 \
+  --ckpt /path/to/detr-r50.pth \
+  --img_path /path/to/image.jpg
+```
+
+每张图的预测写入 `predictions.jsonl`。默认仅当图中有置信度不低于 0.5 的检测框时，才在 `vis/` 下保存可视化结果。运行目录默认为 `./runs/<模型名>/` 下的独立子目录，设置 `UP_ROOT` 可修改输出根目录。
+
+<details>
+<summary>下载官方权重和示例图片并推理</summary>
+
+[DETR 官方 COCO 权重](https://github.com/facebookresearch/detr#model-zoo)约 159 MiB。已有同名文件可跳过对应的下载命令。下面的 SHA-256 仅用于校验这份官方权重。
 
 ```bash
 curl -fL https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth -o detr-r50-e632da11.pth
 curl -fL https://s3.amazonaws.com/images.cocodataset.org/val2017/000000039769.jpg -o 000000039769.jpg
 echo "e632da11ec76ae67bac2f8579fbed3724e08dead7d200ca13e019b197784eadc  detr-r50-e632da11.pth" | sha256sum -c - &&
-python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth --img_path 000000039769.jpg
+python -m up inference --model detr-r50 \
+  --ckpt detr-r50-e632da11.pth \
+  --img_path 000000039769.jpg
 ```
 
-`--img_path` 可以换成自己的图片或目录。每张图的预测写入 `predictions.jsonl`。默认仅当图中有置信度不低于 0.5 的检测框时，才在 `vis/` 下保存可视化结果。运行目录默认为 `./runs/<模型名>/` 下的独立子目录，设置 `UP_ROOT` 可修改输出根目录。
+</details>
 
 <details>
 <summary>已有 COCO 验证集时批量推理</summary>
 
-按[数据准备](#下载数据与初始权重)配置路径后，使用同一份官方权重推理 8 张图。
+按[数据准备](#下载数据与初始权重)配置验证集路径后，用已有权重推理前 8 张图。
 
 ```bash
-python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth \
+python -m up inference --model detr-r50 \
+  --ckpt /path/to/detr-r50.pth \
   --split val --limit 8 --batch-size 8
 ```
 
