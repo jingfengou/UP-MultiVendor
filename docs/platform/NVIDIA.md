@@ -1,6 +1,6 @@
 # NVIDIA 环境
 
-在 Linux 服务器上直接使用 Python 环境。不同型号的 NVIDIA GPU 统一设置 `PLATFORM=nvidia`。已有项目共享环境时，直接看[复用预装环境](#复用预装环境)。
+NVIDIA GPU 统一设置 `PLATFORM=nvidia`。可在 Linux 服务器上新建 Python 环境，也可[复用 A100 预装镜像](#复用-a100-预装镜像)或[复用预装环境](#复用预装环境)。
 
 ## 准备服务器
 
@@ -43,6 +43,24 @@ PY
 ```
 
 确认卡型、数量与分配一致，再按 [README 安装 UP](../../README.md#安装)。重新登录后，执行[准备服务器](#准备服务器)中的环境和目录设置，再运行 `source .venv-nvidia/bin/activate`，无需重复安装。
+
+## 复用 A100 预装镜像
+
+在有 NVIDIA 驱动、Docker 和 NVIDIA Container Toolkit 的 A100 服务器上，进入项目交付目录。镜像包含 CUDA 12.6、PyTorch 2.8、UP 及四份 NVIDIA 训练权重。把 `device=0` 改成分配给你的物理卡号。
+
+```bash
+IMAGE=up-multivendor:a100-20261225.1
+ARCHIVE=up-multivendor-a100-20261225.1.tar.gz
+WORK="$HOME/up-work"
+mkdir -p "$WORK"
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  sha256sum -c "$ARCHIVE.sha256" && docker load -i "$ARCHIVE"
+fi
+docker run --rm --pull=never -it --gpus device=0 --shm-size=16g \
+  --mount "type=bind,src=$WORK,dst=/work" -w /work "$IMAGE" bash
+```
+
+进入容器后直接运行[镜像内置权重推理示例](../../README.md#推理)。结果保存在宿主机的 `$HOME/up-work/runs/` 下。
 
 ## 复用预装环境
 

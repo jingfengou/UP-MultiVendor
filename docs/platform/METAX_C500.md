@@ -34,19 +34,18 @@ IMAGE=cr.metax-tech.com/public-library/maca-pytorch:3.8.1.2-torch2.10-py312-ubun
 <details>
 <summary>可选：导入项目提供的 C500 镜像，替代上面的厂商拉取步骤</summary>
 
-先执行[设置路径](#设置路径)。从项目交付目录取得下列归档及同名 `.sha256` 文件。原共享目录为 `/mnt/afs/oujingfeng/up/images`，也可将 `BUNDLE` 改为本地交付目录。已导入镜像时不需要归档。
+先执行[设置路径](#设置路径)，再进入项目交付目录。镜像包含 UP、沐曦专用算子和四份 C500 训练权重。已导入镜像时可跳过校验和加载。
 
 ```bash
-BUNDLE=/mnt/afs/oujingfeng/up/images
-IMAGE=up-multivendor:c500-20261212.1
-ARCHIVE=up-multivendor-c500-20261212.1.tar.gz
+IMAGE=up-multivendor:c500-20261225.1
+ARCHIVE=up-multivendor-c500-20261225.1.tar.gz
 if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
-  (cd "$BUNDLE" && sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE")
+  sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE"
 fi
 "${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
 ```
 
-确认导入成功后，使用下方同一条启动命令。归档标记是项目镜像版本，不是厂商仓库的公开标签。
+确认导入成功后，[选卡并启动容器](#选卡并启动容器)，然后直接运行[镜像内置权重推理示例](../../README.md#推理)。结果保存在宿主机的 `$HOME/up-work/runs/` 下。
 
 </details>
 

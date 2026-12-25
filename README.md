@@ -140,18 +140,18 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ### 准备环境
 
-从已安装驱动的 Linux 服务器开始。NVIDIA 和昇腾直接使用 Python 虚拟环境，无需 Docker；沐曦和寒武纪使用厂商镜像。首次使用按第二列操作，已有项目环境或镜像包时可选第三列。
+从已安装驱动的 Linux 服务器开始。首次使用按第二列操作。已有项目环境或镜像包时，按第三列进入环境。
 
 | 平台 | 新机器：准备运行环境 | 可选：复用项目环境 |
 | --- | --- | --- |
-| NVIDIA | [CUDA 与 PyTorch](docs/platform/NVIDIA.md) | [预装 Python 环境](docs/platform/NVIDIA.md#复用预装环境) |
+| NVIDIA | [CUDA 与 PyTorch](docs/platform/NVIDIA.md) | [A100 镜像包](docs/platform/NVIDIA.md#复用-a100-预装镜像) · [预装 Python 环境](docs/platform/NVIDIA.md#复用预装环境) |
 | 沐曦 C500 | [沐曦开发者平台：登录与拉取](docs/platform/METAX_C500.md) | [UP 镜像包](docs/platform/METAX_C500.md#复用预装镜像) |
 | 寒武纪 MLU590 | [寒武纪开发者社区：获取与导入](docs/platform/CAMBRICON_MLU590.md) | [UP 镜像包](docs/platform/CAMBRICON_MLU590.md#复用预装镜像) |
 | 昇腾 910B | [CANN 与 torch-npu](docs/platform/ASCEND_910B.md) | [预装 Python 环境](docs/platform/ASCEND_910B.md#复用预装环境) |
 
 ### 安装
 
-已安装当前版本的环境可以直接[推理](#推理)。使用旧版环境或镜像时，请按下面的步骤安装当前源码，以支持直接加载官方 DETR 权重。
+已进入预装镜像或已安装当前版本的用户可直接[推理](#推理)。如需更新旧环境，请按下面的步骤安装当前源码。
 
 新环境只需安装一次。保留平台指南设置的 `PLATFORM`，在**同一可写工作目录**执行以下命令，不要进入源码目录。已解压源码包到 `./UP-MultiVendor/` 时跳过 `git clone`。
 
@@ -166,6 +166,33 @@ python -m up prepare --help
 
 ### 推理
 
+**使用镜像内置权重**时，进入 [C500 镜像](docs/platform/METAX_C500.md#复用预装镜像)或 [A100 镜像](docs/platform/NVIDIA.md#复用-a100-预装镜像)即可运行以下示例。每个镜像都包含本平台训练的四份权重和一张示例图。使用自己的图片时，只需修改 `--img_path`。
+
+```bash
+python -m up inference --model detr-r50 \
+  --img_path /opt/up/example.jpg \
+  --ckpt /opt/up/checkpoints/detr-r50.pth
+```
+
+<details>
+<summary>使用镜像内的 ResNet50、YOLO26s 或 Faster R-CNN + PAP 权重</summary>
+
+```bash
+python -m up inference --model resnet50 \
+  --img_path /opt/up/example.jpg \
+  --ckpt /opt/up/checkpoints/resnet50.pth
+
+python -m up inference --model yolo26s \
+  --img_path /opt/up/example.jpg \
+  --ckpt /opt/up/checkpoints/yolo26s.pth
+
+python -m up inference --model pap \
+  --img_path /opt/up/example.jpg \
+  --ckpt /opt/up/checkpoints/pap.pth
+```
+
+</details>
+
 **服务器已有权重和图片**时，替换下面的两个路径即可。`--ckpt` 支持 UP 训练的完整 DETR-R50 检测权重（如 `ckpt_best.pth`）和官方 COCO 权重。`--img_path` 可指定图片或目录。使用 Docker 时请填写容器内的路径。
 
 ```bash
@@ -174,7 +201,7 @@ python -m up inference --model detr-r50 \
   --img_path /path/to/image.jpg
 ```
 
-每张图的预测写入 `predictions.jsonl`。默认仅当图中有置信度不低于 0.5 的检测框时，才在 `vis/` 下保存可视化结果。运行目录默认为 `./runs/<模型名>/` 下的独立子目录，设置 `UP_ROOT` 可修改输出根目录。
+每张图的预测写入 `predictions.jsonl`。检测模型默认仅在置信度达到 0.5 时将标注图保存到 `vis/`。每次推理在 `./runs/<模型名>/` 下创建独立目录，可用 `UP_ROOT` 修改输出根目录。
 
 <details>
 <summary>下载官方权重和示例图片并推理</summary>

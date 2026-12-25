@@ -563,7 +563,7 @@ html{box-sizing:border-box}*,:after,:before{box-sizing:inherit}article,aside,det
 <h2 id="install-requirements">环境要求<a href="#install-requirements" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
 <p>使用 Python 3.10 及以上版本。按平台指南选卡并进入环境。预装环境可直接<a class="reference internal" href="#get-started">选择模型</a>。</p>
 <h3 id="install-nvidia">NVIDIA 环境<a href="#install-nvidia" title="本节链接" class="headerlink" aria-label="本节链接"></a></h3>
-<p><a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/NVIDIA.md">NVIDIA</a> · CUDA 12.9</p>
+<p><a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/NVIDIA.md">NVIDIA 虚拟环境</a> · CUDA 12.9 或 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/NVIDIA.md#复用-a100-预装镜像">A100 预装镜像</a> · CUDA 12.6</p>
 <h3 id="install-images">国产卡环境<a href="#install-images" title="本节链接" class="headerlink" aria-label="本节链接"></a></h3>
 <p><a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/METAX_C500.md">沐曦 C500</a> · <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/CAMBRICON_MLU590.md">寒武纪 MLU590</a> · <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/ASCEND_910B.md">昇腾 910B</a></p>
 <h2 id="install-up">安装 UP-MultiVendor<a href="#install-up" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
@@ -604,6 +604,10 @@ python -m up train --model "$MODEL" --ng "$NG"
     /path/to/final_policy.json</pre></div></div>
 <p>运行目录中的 <code>final_policy.yaml</code> 记录生效的训练配置，检测器权重保存在 <code>final_policy_retrain/checkpoints/</code>。详见<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/FASTER_RCNN.md#用-pap-训练-faster-r-cnn">PAP 训练指南</a>。</p>
 <h2 id="quick-predict">推理<a href="#quick-predict" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
+<p>进入 C500 或 A100 预装镜像后，可直接用内置权重和示例图片推理。换用其他模型时，将命令中的两处 <code>detr-r50</code> 同时改为 <code>resnet50</code>、<code>yolo26s</code> 或 <code>pap</code>。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model detr-r50 \
+  --img_path /opt/up/example.jpg \
+  --ckpt /opt/up/checkpoints/detr-r50.pth</pre></div></div>
 <p>将下面的路径换成已有的 DETR-R50 检测权重和图片或目录。支持 UP 训练的完整权重和官方 COCO 权重。使用 Docker 时请填写容器内的路径。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model detr-r50 \
   --ckpt /path/to/detr-r50.pth \
