@@ -140,7 +140,7 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ### 准备环境
 
-从已安装驱动的 Linux 服务器开始。首次使用按第二列操作。已有项目环境或镜像包时，按第三列进入环境。
+从已安装驱动的 Linux 服务器开始。首次使用按第二列操作。已有项目环境或镜像包时，按第三列进入环境。训练或验证集推理还需挂载数据。使用 Docker 时，在启动容器前按平台指南配置挂载。
 
 | 平台 | 新机器：准备运行环境 | 可选：复用项目环境 |
 | --- | --- | --- |
@@ -151,7 +151,7 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ### 安装
 
-已激活预装环境、进入预装镜像或安装过当前版本的用户可直接[推理](#推理)。如需更新旧环境，请按下面的步骤安装当前源码。
+A100 预装环境和 C500 项目镜像可直接[推理](#推理)。旧版 [MLU590 镜像](docs/platform/CAMBRICON_MLU590.md#更新预装的-up)和[昇腾预装环境](docs/platform/ASCEND_910B.md#复用预装环境)请先按平台指南更新 UP。
 
 新环境只需安装一次。保留平台指南设置的 `PLATFORM`，在**同一可写工作目录**执行以下命令，不要进入源码目录。已解压源码包到 `./UP-MultiVendor/` 时跳过 `git clone`。
 
@@ -236,13 +236,18 @@ python -m up inference --model detr-r50 \
 
 ### 下载数据与初始权重
 
-第一次运行选择数据盘。下例在当前目录下建立 `up-data/`，也可以把 `--root` 改为其他可写路径。
+**已有数据**时，按[平台路径表](docs/platform/DATA.md#已有数据)设置 `DATA_ROOT`，在运行 UP 的终端检查所选模型。以下以 DETR-R50 为例，ResNet50 和 YOLO26s 分别换成 `resnet50` 和 `yolo26s`。
 
 ```bash
-python -m up prepare --model detr-r50 --root "$PWD/up-data" --download
+python -m up prepare --model detr-r50 --root "$DATA_ROOT"
 ```
 
-命令会下载 COCO 2017 训练集、验证集、实例标注和 ResNet-50 骨干。已有完整数据时去掉 `--download`。目录结构和其他模型见[数据准备](docs/platform/DATA.md)。
+**首次下载 DETR-R50 或 PAP 的训练数据**时，选择可写目录。以下命令下载 COCO 2017 训练集、验证集、实例标注和 ResNet-50 骨干。
+
+```bash
+export DATA_ROOT="$PWD/up-data"
+python -m up prepare --model detr-r50 --root "$DATA_ROOT" --download
+```
 
 ### 选择模型
 

@@ -11,6 +11,7 @@ cnmon
 # 选择本机有足够空间的工作目录，容器内统一使用 /work。
 WORK="$HOME/up-work"
 mkdir -p "$WORK"
+DATA_ARGS=()
 DOCKER=(docker)
 if (( EUID != 0 )); then DOCKER=(sudo docker); fi
 ```
@@ -49,9 +50,28 @@ fi
 "${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
 ```
 
-确认导入成功后使用下方同一条启动命令。
+需要训练数据时先[挂载已有数据](#挂载已有数据)，再[选卡并启动容器](#选卡并启动容器)。此镜像的原版 UP 没有 `prepare` 命令，进入容器后请[更新预装的 UP](#更新预装的-up)。
 
 </details>
+
+## 挂载已有数据
+
+单图推理可跳过数据集挂载。如需读取共享盘上的图片、权重、[YOLO26s 源码](DATA.md#已有数据)或训练与验证数据，请在**启动容器前**选择下列一种挂载方式。已启动的容器需要重新创建，先保存容器内未放在 `/work` 下的文件。
+
+已有项目共享盘访问权限时，在宿主机运行以下命令。数据目录包含指向同一共享盘其他目录的软链接，因此把共享盘只读挂到容器的 `/data`。
+
+```bash
+DATA_ARGS=(--mount "type=bind,src=/mnt/afs,dst=/data,readonly"
+           -e DATA_ROOT=/data/oujingfeng/up)
+```
+
+使用[自备数据](DATA.md#已有数据)时，改用下面的命令。将 `HOST_DATA` 换成包含 `datasets/` 和 `pretrained/` 的目录，确保软链接目标也在容器内可读。
+
+```bash
+HOST_DATA=/path/to/up-data
+DATA_ARGS=(--mount "type=bind,src=$HOST_DATA,dst=/data/up,readonly"
+           -e DATA_ROOT=/data/up)
+```
 
 ## 选卡并启动容器
 
@@ -65,11 +85,11 @@ for logical in "${!CARDS[@]}"; do
 done
 "${DOCKER[@]}" run --rm --pull=never -it -w /work --shm-size=64g --ulimit nofile=65536:65536 \
   "${DEVICES[@]}" \
-  --mount "type=bind,src=$WORK,dst=/work" \
+  "${DATA_ARGS[@]}" --mount "type=bind,src=$WORK,dst=/work" \
   -e PLATFORM=cambricon_mlu --entrypoint /bin/bash "$IMAGE" --norc
 ```
 
-进入容器后执行以下命令。厂商基础镜像还需按 [README 安装 UP](../../README.md#安装)，预装镜像可直接[验证环境](#验证环境)。
+进入容器后执行以下命令。厂商基础镜像还需按 [README 安装 UP](../../README.md#安装)，预装镜像需先[更新预装的 UP](#更新预装的-up)。
 
 ```bash
 # 激活镜像内的 PyTorch 环境。
@@ -77,6 +97,22 @@ source /torch/venv3/pytorch/bin/activate
 export PLATFORM=cambricon_mlu MPLBACKEND=Agg
 python -c 'import torch, torch_mlu; print(torch.__version__, torch_mlu.__version__, torch.mlu.device_count())'
 ```
+
+## 更新预装的 UP
+
+在容器的 `/work` 中执行，重新创建容器时继续挂载相同的 `$WORK`。已有当前版本的 `./UP-MultiVendor/` 源码时跳过第一行。
+
+```bash
+git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
+python -m pip install ./UP-MultiVendor --no-build-isolation --no-deps \
+  --target "$PWD/up-site"
+export PYTHONPATH="$PWD/up-site${PYTHONPATH:+:$PYTHONPATH}"
+python -m up prepare --help
+```
+
+首次安装请使用空的 `up-site/` 目录。再次激活环境后，回到同一工作目录，重新执行上面的 `export PYTHONPATH`。
+
+已挂载数据时，按[已有数据](DATA.md#已有数据)检查所选模型。
 
 ## 验证环境
 

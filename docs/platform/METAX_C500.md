@@ -11,6 +11,7 @@ mx-smi
 # 选择本机有足够空间的工作目录，容器内统一使用 /work。
 WORK="$HOME/up-work"
 mkdir -p "$WORK"
+DATA_ARGS=()
 DOCKER=(docker)
 if (( EUID != 0 )); then DOCKER=(sudo docker); fi
 ```
@@ -45,9 +46,28 @@ fi
 "${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
 ```
 
-确认导入成功后，[选卡并启动容器](#选卡并启动容器)，然后直接运行[镜像内置权重推理示例](../../README.md#推理)。结果保存在宿主机的 `$HOME/up-work/runs/` 下。
+需要训练数据时先[挂载已有数据](#挂载已有数据)，然后[选卡并启动容器](#选卡并启动容器)。单图推理可直接启动容器，运行[内置权重示例](../../README.md#推理)。结果保存在宿主机的 `$HOME/up-work/runs/` 下。
 
 </details>
+
+## 挂载已有数据
+
+只用单张图片和现有权重推理时，可跳过这一步。要训练或使用验证集，在**启动容器前**选择下列一种挂载方式。已启动的容器需要重新创建，先保存容器内未放在 `/work` 下的文件。
+
+已有项目共享盘访问权限时，在宿主机运行以下命令。数据目录包含指向同一共享盘其他目录的软链接，因此把共享盘只读挂到容器的 `/data`。
+
+```bash
+DATA_ARGS=(--mount "type=bind,src=/mnt/afs,dst=/data,readonly"
+           -e DATA_ROOT=/data/oujingfeng/up)
+```
+
+使用[自备数据](DATA.md#已有数据)时，改用下面的命令。将 `HOST_DATA` 换成包含 `datasets/` 和 `pretrained/` 的目录，确保软链接目标也在容器内可读。
+
+```bash
+HOST_DATA=/path/to/up-data
+DATA_ARGS=(--mount "type=bind,src=$HOST_DATA,dst=/data/up,readonly"
+           -e DATA_ROOT=/data/up)
+```
 
 ## 选卡并启动容器
 
@@ -55,11 +75,11 @@ fi
 CARDS=0  # 四卡用 0,1,2,3
 "${DOCKER[@]}" run --rm --pull=never -it -w /work --shm-size=16g \
   --device=/dev/dri --device=/dev/mxcd --group-add video -e CUDA_VISIBLE_DEVICES="$CARDS" \
-  --mount "type=bind,src=$WORK,dst=/work" \
+  "${DATA_ARGS[@]}" --mount "type=bind,src=$WORK,dst=/work" \
   -e PLATFORM=metax_cuda --entrypoint /bin/bash "$IMAGE"
 ```
 
-厂商基础镜像：在容器里执行以下命令，再按 [README 安装 UP](../../README.md#安装)。预装镜像直接[验证环境](#验证环境)。
+厂商基础镜像：在容器里执行以下命令，再按 [README 安装 UP](../../README.md#安装)。预装镜像直接[验证环境](#验证环境)。已挂载数据时，在容器内按[已有数据](DATA.md#已有数据)检查所选模型。
 
 ```bash
 # 安装系统库并启用 MACA 编译工具。

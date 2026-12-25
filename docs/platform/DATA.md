@@ -7,26 +7,39 @@
 在安装 UP 后的工作目录运行，选择能存放至少 50 GB 数据的可写位置。下例下载 [COCO 2017](https://cocodataset.org/#download) 及 [ResNet-50 初始权重](https://download.pytorch.org/models/resnet50-0676ba61.pth)，不下载训练好的检测器。
 
 ```bash
-python -m up prepare --model detr-r50 --root "$PWD/up-data" --download
+export DATA_ROOT="$PWD/up-data"
+python -m up prepare --model detr-r50 --root "$DATA_ROOT" --download
 cat .up-data-root
 python -m up prepare --model detr-r50
 ```
 
-第一条命令准备训练与验证图像、实例标注和骨干权重。压缩包缓存在根目录下的 `.downloads/`，网络中断可重跑同一命令续传。最后一条命令不联网，核对标注列出的 118,287 张训练图像、5,000 张验证图像是否存在且非空，并检查骨干权重的 SHA-256，不逐张解码图像。
+带 `--download` 的命令准备训练与验证图像、实例标注和骨干权重。压缩包缓存在根目录下的 `.downloads/`，网络中断可重跑同一命令续传。最后一条命令不联网，核对标注列出的 118,287 张训练图像、5,000 张验证图像是否存在且非空，并检查骨干权重的 SHA-256，不逐张解码图像。
 
-数据准备成功后，`prepare` 将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可。若更换目录或容器挂载点，重新执行 `prepare --root /新路径`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
+数据准备成功后，`prepare` 将绝对路径写入**当前工作目录**的 `.up-data-root`，不会修改系统环境。`train --model` 和 `inference --model` 依次使用显式 `DATA_ROOT`、该文件、当前目录。新终端回到同一工作目录即可。若更换目录或容器挂载点，先更新 `DATA_ROOT`，再用同一路径执行 `prepare`。直接传 `--config` 的用户仍需设置 YAML 所用变量。
 
 [用 PAP 训练 Faster R-CNN](../../README.md#用-pap-训练-faster-r-cnn) 和 [PPO 搜索 PAP 参数](../../README.md#ppo-搜索-pap-参数)共用上述 COCO 2017 和 ResNet-50 骨干。UP 会从数据根目录定位它们，也可分别用 `COCO_ROOT` 和 `RESNET50_PRETRAINED` 指定已有文件的位置。
 
 ## 已有数据
 
-`--root` 指向包含 `datasets/` 和 `pretrained/` 的上层目录。只需准备所选模型的文件。以下命令任选一条，不加 `--download` 不会联网。
+在工作目录执行。按平台指南挂载数据并设置 `DATA_ROOT`。自备数据时执行 `export DATA_ROOT=/path/to/up-data`，将路径换成包含 `datasets/` 和 `pretrained/` 的目录。单图推理可跳过数据集检查。YOLO26s 还依赖指定版本的源码，A100 预装环境和 C500 项目镜像已内置。其他环境可将源码放在 `$DATA_ROOT/pretrained/yolo26-detect/`，或将 `YOLO26_DETECT_SOURCE` 设为包含 `ultralytics/` 的目录。
+
+| 项目环境 | 训练数据根目录 | 运行前检查 |
+| --- | --- | --- |
+| [A100](NVIDIA.md#复用预装环境) | `/mnt/data/oujingfeng/up` | 实例同时挂载 `/mnt/data` 和 `/mnt/aoss` |
+| [沐曦 C500](METAX_C500.md#挂载已有数据) | `/data/oujingfeng/up` | 宿主机 `/mnt/afs` 只读挂到容器 `/data` |
+| [寒武纪 MLU590](CAMBRICON_MLU590.md#挂载已有数据) | `/data/oujingfeng/up` | 同上，旧镜像需[更新 UP](CAMBRICON_MLU590.md#更新预装的-up) |
+| [昇腾 910B](ASCEND_910B.md#复用预装环境) | `/data/oujingfeng/up` | 实例已挂载项目共享盘 |
+
+按模型任选一行。检查过程不联网。DETR 和 PAP 共用 COCO 及骨干权重。ResNet50 会逐张检查 ImageNet 清单中的文件，网络盘可能耗时较长。
 
 ```bash
-python -m up prepare --model detr-r50 --root /data/up
-python -m up prepare --model resnet50 --root /data/up
-python -m up prepare --model yolo26s --root /data/up
+python -m up prepare --model detr-r50 --root "$DATA_ROOT"
+python -m up prepare --model resnet50 --root "$DATA_ROOT"
+python -m up prepare --model yolo26s --root "$DATA_ROOT"
+python -m up prepare --model pap --root "$DATA_ROOT"
 ```
+
+如提示缺少文件，在运行 UP 的同一终端检查 `ls -ld "$DATA_ROOT"/{datasets,pretrained}`。目录不存在时先核对挂载与路径。下面的结构按模型选用。
 
 ```text
 $DATA_ROOT/
@@ -60,7 +73,7 @@ $DATA_ROOT/
 
 共享 YOLO26s 标签缓存时，各容器内解析出的图片和标签绝对路径应与生成 `labels/*.cache` 时一致。例如，缓存使用 `/data/coco` 时，可用 `-v /mnt/afs/coco:/data/coco:ro -e COCO_ROOT=/data/coco`，并挂载软链接的目标目录。日志中的 `verified ... labels` 表示缓存通过了版本、图片顺序以及基于文件大小总和与路径的哈希校验。未命中时会走 Ultralytics 原有的检查流程，只读目录无法保存重建的缓存。
 
-`--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。标准 COCO 解压后没有 `val2017.txt`，此时 DETR 直接读取 `val2017/`，不必向已有数据盘写入文件。用 `--img_path` 指定图片或目录时可跳过数据集准备。YOLO26s 推理还需要 `pretrained/yolo26-detect/` 下的源码。
+`--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。标准 COCO 解压后没有 `val2017.txt`，此时 DETR 直接读取 `val2017/`，不必向已有数据盘写入文件。用 `--img_path` 指定图片或目录时可跳过数据集准备。
 
 <details>
 <summary>复用已有的数据目录</summary>

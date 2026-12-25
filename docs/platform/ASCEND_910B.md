@@ -60,10 +60,22 @@ source "$ENV/bin/activate"
 python -c 'import torch, torch_npu; print(torch.__version__, torch_npu.__version__, torch.npu.device_count())'
 ```
 
-环境已包含 UP。若同时挂载了项目数据，在工作目录执行以下命令，完成后直接[选择模型](../../README.md#选择模型)。
+预装的 UP 版本较早。在工作目录执行以下命令。已有当前版本的 `./UP-MultiVendor/` 源码时跳过第一行。
 
 ```bash
-python -m up prepare --model detr-r50 --root /data/oujingfeng/up
+git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
+python -m pip install ./UP-MultiVendor --no-build-isolation --no-deps \
+  --target "$PWD/up-site"
+export PYTHONPATH="$PWD/up-site${PYTHONPATH:+:$PYTHONPATH}"
+python -m up prepare --help
+```
+
+首次安装请使用空的 `up-site/` 目录。再次激活环境后，回到同一工作目录，重新执行上面的 `export PYTHONPATH`。
+
+已挂载项目共享盘时，设置训练数据目录，然后按[已有数据](DATA.md#已有数据)检查所选模型。单图推理可跳过数据集检查。YOLO26s 仍需指定源码路径。
+
+```bash
+export DATA_ROOT=/data/oujingfeng/up
 ```
 
 </details>

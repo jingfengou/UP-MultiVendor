@@ -77,7 +77,15 @@ python -m up prepare --help
 (cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
 ```
 
-已有分配的 A100 时，直接[使用内置权重推理](../../README.md#推理)。训练需另行[准备数据与初始权重](../../README.md#下载数据与初始权重)。退出环境执行 `deactivate`。
+已有分配的 A100 时，直接[使用内置权重推理](../../README.md#推理)。退出环境执行 `deactivate`。
+
+训练或验证集推理还需要数据。使用项目共享数据时，选择同时挂载了 `/mnt/data` 和 `/mnt/aoss` 的实例，在工作目录执行以下命令。图像和标注通过软链接读取，只有预装环境时请[自备数据](DATA.md)。
+
+```bash
+export DATA_ROOT=/mnt/data/oujingfeng/up
+```
+
+按[已有数据](DATA.md#已有数据)检查所选模型。对象存储上逐张检查图片可能较慢。若已有完整本地 COCO 副本，可在检查前设置 `export COCO_ROOT=/path/to/coco`，训练时保留该变量。
 
 ## 验证环境
 
