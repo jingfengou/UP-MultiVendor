@@ -62,6 +62,34 @@ python -c 'import torch, torch_mlu; from up.platform.cambricon_mlu import _batch
 
 PAP 采用连续坐标，宽度为 `x2 - x1`。普通模型的宽度为 `x2 - x1 + 1`。分组 NMS 和寒武纪的批量 RPN 按坐标约定切换。寒武纪专用锚框 IoU 只支持包含右下端点的坐标，因此 PAP 保留 UP 的通用锚框匹配。训练时，沐曦和寒武纪分别提供 [CUDA](../up/platform/metax_cuda/pap_rank.cu) 和 [BANG C](../up/platform/cambricon_mlu/pap_rank.mlu) 排名曲线算子。
 
+## 划分搜索子集
+
+使用 [Quickstart](../README.md#pap-训练与搜索) 中的独立目录。已有划分时，将两份标注放在当前目录的 `coco/annotations/` 下，文件名见下方代码。作者参数训练无需这一步。
+
+下面的示例仅用于检查搜索流程。它从有标注的 train2017 图像中固定抽取 64 张训练、32 张验证，两个集合互斥。正式搜索请换用实验约定的划分，保留 val2017 用于正式复训的验证。
+
+```bash
+python - <<'PY'
+import json
+import random
+from pathlib import Path
+
+root = Path("coco/annotations")
+data = json.loads((root / "instances_train2017.json").read_bytes())
+ids = sorted({a["image_id"] for a in data["annotations"] if not a.get("iscrowd")})
+sample = random.Random(0).sample(ids, 96)
+for name, subset in [("train", sample[:64]), ("val", sample[64:])]:
+    keep = set(subset)
+    part = dict(data)
+    part["images"] = [i for i in data["images"] if i["id"] in keep]
+    part["annotations"] = [a for a in data["annotations"] if a["image_id"] in keep]
+    with (root / f"search_{name}2017.json").open("x", encoding="utf-8") as f:
+        json.dump(part, f)
+PY
+```
+
+回到 [Quickstart](../README.md#pap-训练与搜索) 运行两候选示例。每次独立实验请使用新目录。
+
 ## 用同一个训练入口搜索 PAP 策略
 
 [PAP 配置](../configs/det/pap/pap_ppo.yaml) 通过 `!include` 复用 Faster R-CNN。沿用上面的 `RESNET50_PRETRAINED`。搜索前从 COCO train2017 划分互不重叠的训练集和验证集。默认标注是 `coco/annotations/search_train2017.json` 和 `coco/annotations/search_val2017.json`，两者读取 `coco/train2017`。正式复训使用完整训练集和 val2017。
@@ -91,7 +119,7 @@ python -m up train --config "$PAP_CFG" --ng 1 --opts \
 
 ### 四卡复训作者策略
 
-下面的命令直接加载[作者参数](../configs/det/pap/author_parameters.json)，可使用正式训练集和验证集，无需准备搜索子集。每卡 16 张，总批量 64，初始目标学习率 0.024，训练 100 轮。沐曦环境将平台名换为 `metax_cuda`，使用独立的输出目录。
+沐曦和寒武纪的完整四卡命令及各平台性能选项见 [Quickstart](../README.md#pap-训练与搜索)。下面的命令直接加载[作者参数](../configs/det/pap/author_parameters.json)，可使用正式训练集和验证集，无需准备搜索子集。每卡 16 张，总批量 64，初始目标学习率 0.024，训练 100 轮。沐曦环境将平台名换为 `metax_cuda`，使用独立的输出目录。
 
 ```bash
 python -m up train --config "$PAP_CFG" --ng 4 --opts \

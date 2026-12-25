@@ -83,9 +83,10 @@ python -c 'import torch, torch_mlu; print(torch.__version__, torch_mlu.__version
 ```bash
 python -c 'from up.runtime import setup_runtime; print(setup_runtime({}, purpose="inference").platform)'
 python -m up prepare --help
+python -c 'import torch, torch_mlu; from up.platform.cambricon_mlu import _sampling, _batch, _bn, _rpn, _pap_rank, _roi_align; print(_pap_rank.pap_rank)'
 ```
 
-应输出 `cambricon_mlu` 和 `prepare` 帮助。若旧镜像不含 `prepare`，按 [README 安装当前源码](../../README.md#安装)，再验证。通过后[准备数据](../../README.md#下载数据与初始权重)。
+应显示 `cambricon_mlu` 和 `prepare` 帮助，且全部扩展导入成功。寒武纪构建需要配套的 `torch_mlu` 和含 cncc、CNNL、CNRT、MLU-OPS 的开发环境。SDK 默认目录是 `/usr/local/neuware`，其他位置请设置 `NEUWARE_HOME`。使用旧镜像时，如缺少扩展，请按 [README 安装当前源码](../../README.md#安装)，再验证。通过后[准备数据](../../README.md#下载数据与初始权重)。
 
 <details>
 <summary>从源码重建镜像</summary>

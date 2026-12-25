@@ -75,9 +75,10 @@ export PLATFORM=metax_cuda CUDA_HOME=/opt/maca/tools/cu-bridge MAX_JOBS=4 MPLBAC
 ```bash
 python -c 'from up.runtime import setup_runtime; print(setup_runtime({}, purpose="inference").platform)'
 python -m up prepare --help
+python -c 'import torch; from up.platform.metax_cuda import _C, _fusion, _fpn, _pap_rank; print(_pap_rank.pap_rank)'
 ```
 
-应输出 `metax_cuda` 和 `prepare` 帮助。若旧镜像不含 `prepare`，在容器里设置 `export CUDA_HOME=/opt/maca/tools/cu-bridge MAX_JOBS=4`，按 [README 安装当前源码](../../README.md#安装)，再验证。通过后[准备数据](../../README.md#下载数据与初始权重)。
+应显示 `metax_cuda` 和 `prepare` 帮助，且全部扩展导入成功。沐曦构建需要 MACA cuBridge。先设置 `export CUDA_HOME=/opt/maca/tools/cu-bridge MAX_JOBS=4`。使用旧镜像时，如缺少扩展，请按 [README 安装当前源码](../../README.md#安装)，再验证。通过后[准备数据](../../README.md#下载数据与初始权重)。
 
 <details>
 <summary>从源码重建镜像</summary>
