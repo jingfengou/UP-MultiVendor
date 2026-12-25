@@ -47,7 +47,7 @@ def data_paths(root):
 def add_recipe_arguments(parser, *, training=False):
     recipe = parser.add_mutually_exclusive_group(required=True)
     recipe.add_argument("--config", help="path to a task YAML")
-    names = [k for k, v in MODELS.items() if training or "search_options" not in v]
+    names = [k for k, v in MODELS.items() if training or "val_root" in v]
     recipe.add_argument("--model", choices=names, help="use a packaged task YAML")
 
 
@@ -135,11 +135,12 @@ def prepare_run(args, inference):
             prepare_yolo_training(
                 Path(os.environ["COCO_ROOT"]), root / "pretrained", run
             )
-        elif "search_options" in MODELS[args.model]:
-            os.environ.setdefault(
-                "RESNET50_PRETRAINED",
-                str(Path(os.environ["TORCH_HOME"]) / "hub/checkpoints" / BACKBONE),
-            )
+    if "search_options" in MODELS[args.model]:
+        # The shared training YAML also contains a backbone path during inference.
+        os.environ.setdefault(
+            "RESNET50_PRETRAINED",
+            str(Path(os.environ["TORCH_HOME"]) / "hub/checkpoints" / BACKBONE),
+        )
     return run
 
 
@@ -148,7 +149,7 @@ def configure_inference(args, cfg, model, run):
         args.image_path = os.path.expandvars(model["val_root"])
         args.image_list = os.path.expandvars(model["val_list"])
         # Standard COCO archives contain a val2017 directory, not a YOLO list.
-        if args.model == "detr-r50" and not Path(args.image_list).is_file():
+        if args.model in ("detr-r50", "pap") and not Path(args.image_list).is_file():
             args.image_path = str(Path(args.image_path) / "val2017")
             args.image_list = None
     if not args.output and not args.vis_dir:
@@ -187,6 +188,10 @@ def load_recipe(args, *, inference=False):
     args.config = str(CONFIG_ROOT / model["config"])
     run = prepare_run(args, inference)
     cfg = load_yaml(args.config, args.cfg_type, for_inference=inference)
+    if inference and "search" in cfg:
+        # Use the fully resolved detector without constructing a search or a trainer.
+        cfg = cfg["base"]
+        cfg["saver"].pop("pretrain_model", None)
     opts = args.opts or []
     base = cfg.get("base", cfg)
     platform = os.getenv("PLATFORM")

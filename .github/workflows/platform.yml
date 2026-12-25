@@ -123,6 +123,52 @@ jobs:
           assert runtime.native_ops.platform == 'wheel_cpu'
           assert not torch.cuda.is_initialized()
           PY
+      - name: Check packaged PAP inference without COCO or pretrained backbones
+        run: |
+          cd /tmp
+          export PYTHONPATH=/tmp/up-wheel-install
+          python - <<'PY'
+          import argparse
+          import sys
+          from types import SimpleNamespace
+
+          import cv2
+          import numpy as np
+
+          from up.commands.inference import Inference
+          from up.commands.quickstart import load_recipe
+          from up.utils.general.registry_factory import INFERENCER_REGISTRY
+
+          parser = argparse.ArgumentParser()
+          infer = Inference().add_subparser("inference", parser.add_subparsers())
+          args = parser.parse_args(["inference", "--model", "pap", "--ckpt", "pap.pth", "--img_path", "sample.jpg"])
+          cfg = load_recipe(args, inference=True)
+          assert "pap-search" not in infer.format_help()
+          assert "search" not in cfg and "pretrain_model" not in cfg["saver"]
+          assert cfg["runtime"]["inferencer"]["type"] == "pap" and "pap" in INFERENCER_REGISTRY
+          assert "up.tasks.det.plugins.pap.search" not in sys.modules
+
+          from up.tasks.det.plugins.pap.inference import _MMDetResize, detector_state
+
+          image = np.arange(3 * 4 * 3, dtype=np.uint8).reshape(3, 4, 3)
+          resize = _MMDetResize([5], 9, separate_wh=True)
+          actual = resize.resize_image(image, resize.get_scale_factor(3, 4))
+          assert actual.dtype == np.float32 and np.array_equal(actual, cv2.resize(image, (7, 5)))
+
+          post = SimpleNamespace(pap_loss=SimpleNamespace(ctrl_points=object()))
+          detector = SimpleNamespace(rpn_post_process=post, bbox_head_post_process=post)
+          original = {"rpn_head.rpn_conv.weight": object(), "roi_head.bbox_head.fc_cls.bias": object()}
+          state = detector_state(original, detector)
+          assert state["roi_head.conv3x3.weight"] is original["rpn_head.rpn_conv.weight"]
+          assert state["bbox_head.fc_rcnn_cls.bias"] is original["roi_head.bbox_head.fc_cls.bias"]
+          assert detector_state(state, detector) is state
+          try:
+              detector_state({**original, **state}, detector)
+          except ValueError as error:
+              assert "Duplicate PAP checkpoint key" in str(error)
+          else:
+              raise AssertionError("Mixed checkpoint keys must not silently overwrite each other")
+          PY
       - name: Check packaged PAP training presets without launching workers
         run: |
           cd /tmp

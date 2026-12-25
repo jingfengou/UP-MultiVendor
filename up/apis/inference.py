@@ -92,14 +92,17 @@ class BaseInference:
             x = [_.cpu().numpy() if torch.is_tensor(_) else _ for _ in x]
         return x
 
-    def resume(self):
+    def checkpoint_state(self):
         checkpoint = self.saver.load_checkpoint(self.ckpt)
         ema = checkpoint.get("ema") or {}
-        state_dict = (
+        return (
             ema["ema_state_dict"]
             if ema
             else checkpoint.get("model", checkpoint.get("state_dict", {}))
         )
+
+    def resume(self):
+        state_dict = self.checkpoint_state()
         # Checkpoints store separate convolution and BatchNorm parameters.
         if self._fused:
             self.build_model()

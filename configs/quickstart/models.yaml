@@ -21,6 +21,9 @@ detr-r50:
 # Both training commands use the same PAP recipe. Candidate settings stay separate.
 pap:
   config: &pap_config det/pap/pap_ppo.yaml
+  val_root: ${COCO_ROOT}
+  val_list: ${COCO_ROOT}/val2017.txt
+  inference_options: [runtime.inferencer.type, pap]
   search_options:
     policy: author
   train_options:
