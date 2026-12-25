@@ -203,7 +203,60 @@ python -m up inference --model detr-r50 \
   --img_path /path/to/image.jpg
 ```
 
-每张图的预测写入 `predictions.jsonl`。检测模型默认仅在置信度达到 0.5 时将标注图保存到 `vis/`。每次推理在 `./runs/<模型名>/` 下创建独立目录，可用 `UP_ROOT` 修改输出根目录。
+每次推理在 `./runs/<模型名>/` 下创建独立目录，可用 `UP_ROOT` 修改输出根目录。按终端打印的 `Run directory` 打开 `predictions.jsonl` 和 `vis/`。检测图默认只标注置信度达到 0.5 的框。
+
+<details>
+<summary>在终端查看检测框或分类 Top-5</summary>
+
+在推理时的工作目录执行，将 `MODEL` 设为刚运行的模型。示例读取该模型最近一个非空预测文件的第一张图。检测统计置信度达到 0.5 的框，并列出得分最高的 5 个。分类显示 Top-5 类别编号和名称。单图置信度与验证集精度含义不同。
+
+```bash
+MODEL=detr-r50
+python - "$MODEL" <<'PY'
+import json, os, sys
+from pathlib import Path
+from torchvision.models import ResNet50_Weights
+from torchvision.models.detection import FasterRCNN_ResNet50_FPN_Weights
+
+root = Path(os.getenv("UP_ROOT", ".")) / "runs" / sys.argv[1]
+files = [p for p in root.glob("infer-*/predictions.jsonl") if p.stat().st_size]
+if not files:
+    raise SystemExit(f"未找到预测文件，请检查模型和目录 {root}")
+path = max(files, key=lambda p: p.stat().st_mtime_ns)
+with path.open(encoding="utf-8") as f:
+    row = json.loads(next(f))
+print(path, row["file_name"])
+if "topk_idx" in row:
+    names = ResNet50_Weights.DEFAULT.meta["categories"]
+    for rank, i in enumerate(row["topk_idx"], 1):
+        print(f"Top-{rank}  {i}  {names[i]}")
+else:
+    names = FasterRCNN_ResNet50_FPN_Weights.DEFAULT.meta["categories"]
+    if row["class_id_space"] == "foreground_1based":
+        names = ["background"] + [n for n in names[1:] if n != "N/A"]
+    boxes = [b for b in row["detections"] if b["score"] >= 0.5]
+    print(f"{len(boxes)} 个框，坐标为 [x, y, 宽, 高]（像素）")
+    for b in sorted(boxes, key=lambda b: -b["score"])[:5]:
+        coords = [round(x, 1) for x in b["bbox"]]
+        print(names[b["class_id"]], f'{b["score"]:.2%}', coords)
+PY
+```
+
+</details>
+
+<details>
+<summary>使用共享目录中的权重和 COCO 图片</summary>
+
+已按平台指南设置 `DATA_ROOT`，且共享目录中有训练好的权重时，可用下面的示例。也可将模型换成 `resnet50` 或 `yolo26s`。
+
+```bash
+MODEL=detr-r50
+python -m up inference --model "$MODEL" \
+  --img_path "$DATA_ROOT/datasets/coco/val2017/000000039769.jpg" \
+  --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth"
+```
+
+</details>
 
 <details>
 <summary>下载官方权重和示例图片并推理</summary>

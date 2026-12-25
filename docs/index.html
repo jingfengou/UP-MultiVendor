@@ -622,6 +622,43 @@ python -m up inference --model detr-r50 \
   --split val --limit 8 --batch-size 8
 </pre></div></div>
 <p>每次运行在 <code>$UP_ROOT/runs/$MODEL/</code> 下创建独立目录。训练权重写入 <code>checkpoints/</code>，推理结果写入 <code>predictions.jsonl</code> 和 <code>vis/</code>。</p>
+<details><summary>在终端查看检测框或分类 Top-5</summary>
+<p>在推理时的工作目录执行，将 MODEL 设为刚运行的模型。示例读取该模型最近一个非空预测文件的第一张图。检测统计置信度达到 0.5 的框，并列出得分最高的 5 个。分类显示 Top-5 类别编号和名称。单图置信度与验证集精度含义不同。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>MODEL=detr-r50
+python - "$MODEL" &lt;&lt;'PY'
+import json, os, sys
+from pathlib import Path
+from torchvision.models import ResNet50_Weights
+from torchvision.models.detection import FasterRCNN_ResNet50_FPN_Weights
+
+root = Path(os.getenv("UP_ROOT", ".")) / "runs" / sys.argv[1]
+files = [p for p in root.glob("infer-*/predictions.jsonl") if p.stat().st_size]
+if not files:
+    raise SystemExit(f"未找到预测文件，请检查模型和目录 {root}")
+path = max(files, key=lambda p: p.stat().st_mtime_ns)
+with path.open(encoding="utf-8") as f:
+    row = json.loads(next(f))
+print(path, row["file_name"])
+if "topk_idx" in row:
+    names = ResNet50_Weights.DEFAULT.meta["categories"]
+    for rank, i in enumerate(row["topk_idx"], 1):
+        print(f"Top-{rank}  {i}  {names[i]}")
+else:
+    names = FasterRCNN_ResNet50_FPN_Weights.DEFAULT.meta["categories"]
+    if row["class_id_space"] == "foreground_1based":
+        names = ["background"] + [n for n in names[1:] if n != "N/A"]
+    boxes = [b for b in row["detections"] if b["score"] &gt;= 0.5]
+    print(f"{len(boxes)} 个框，坐标为 [x, y, 宽, 高]（像素）")
+    for b in sorted(boxes, key=lambda b: -b["score"])[:5]:
+        coords = [round(x, 1) for x in b["bbox"]]
+        print(names[b["class_id"]], f'{b["score"]:.2%}', coords)
+PY</pre></div></div></details>
+<details><summary>使用共享目录中的权重和 COCO 图片</summary>
+<p>已按平台指南设置 DATA_ROOT，且共享目录中有训练好的权重时，可用下面的示例。也可将模型换成 resnet50 或 yolo26s。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>MODEL=detr-r50
+python -m up inference --model "$MODEL" \
+  --img_path "$DATA_ROOT/datasets/coco/val2017/000000039769.jpg" \
+  --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth"</pre></div></div></details>
 <h2 id="quick-rl">强化学习<a href="#quick-rl" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
 <h3 id="quick-ppo">PPO 搜索 PAP 参数<a href="#quick-ppo" title="本节链接" class="headerlink" aria-label="本节链接"></a></h3>
 <p>PPO 用候选检测器的验证集 bbox AP 作为奖励，搜索 PAP 损失函数的参数。完成<a class="reference internal" href="#quick-prepare">数据准备</a>后即可试跑。UP 从 train2017 中抽取 64 张训练图和 32 张验证图，两张卡各训练一个候选。</p>
