@@ -18,9 +18,14 @@ class DetrInference(BaseInference):
     def resume(self):
         checkpoint = self.saver.load_checkpoint(self.ckpt)
         ema = checkpoint.get("ema") or {}
-        self.detector.load_state_dict(
-            ema.get("ema_state_dict", checkpoint["model"]), strict=True
+        state = ema.get("ema_state_dict", checkpoint["model"])
+        # The original COCO checkpoint contains the detector without UP's wrapper.
+        model = (
+            self.detector.official.detector
+            if "class_embed.weight" in state
+            else self.detector
         )
+        model.load_state_dict(state, strict=True)
 
     def build_data(self):
         self.transform = make_coco_transforms("val")
