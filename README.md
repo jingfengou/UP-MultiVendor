@@ -275,15 +275,21 @@ python -m up inference --model detr-r50 \
 </details>
 
 <details>
-<summary>已有 COCO 验证集时批量推理</summary>
+<summary>用验证集批量推理（四个模型通用）</summary>
 
-按[数据准备](#下载数据与初始权重)配置验证集路径后，用已有权重推理前 8 张图。
+先按[数据准备](#下载数据与初始权重)配置验证集。`resnet50` 使用 ImageNet-1K，`yolo26s`、`detr-r50` 和 `pap` 使用 COCO 2017。
+
+以下示例使用 A100 预装环境或 C500 镜像的内置权重，一次推理验证集的前 8 张图。切换模型只需修改 `MODEL`。
 
 ```bash
-python -m up inference --model detr-r50 \
-  --ckpt /path/to/detr-r50.pth \
+MODEL=yolo26s
+DEMO="${UP_ASSETS:-/opt/up}"
+python -m up inference --model "$MODEL" \
+  --ckpt "$DEMO/checkpoints/$MODEL.pth" \
   --split val --limit 8 --batch-size 8
 ```
+
+使用服务器上的其他权重时，将 `--ckpt` 后的路径改为实际文件路径，例如 `"$DATA_ROOT/checkpoints/$MODEL.pth"`。在容器中运行时，填写容器内路径。
 
 </details>
 

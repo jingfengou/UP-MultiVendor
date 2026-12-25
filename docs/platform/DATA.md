@@ -26,7 +26,7 @@ python -m up prepare --model detr-r50
 | 项目环境 | 训练数据根目录 | 运行前检查 |
 | --- | --- | --- |
 | [A100](NVIDIA.md#复用预装环境) | `/mnt/data/oujingfeng/up` | 实例同时挂载 `/mnt/data` 和 `/mnt/aoss` |
-| [沐曦 C500](METAX_C500.md#挂载已有数据) | `/data/oujingfeng/up` | 宿主机 `/mnt/afs` 只读挂到容器 `/data` |
+| [沐曦 C500](METAX_C500.md#挂载已有数据) | `/data/oujingfeng/up` | 将服务器上的 `/mnt/afs` 只读挂载到容器的 `/data` |
 | [寒武纪 MLU590](CAMBRICON_MLU590.md#挂载已有数据) | `/data/oujingfeng/up` | 同上，旧镜像需[更新 UP](CAMBRICON_MLU590.md#更新预装的-up) |
 | [昇腾 910B](ASCEND_910B.md#复用预装环境) | `/data/oujingfeng/up` | 实例已挂载项目共享盘 |
 
@@ -73,7 +73,7 @@ $DATA_ROOT/
 
 共享 YOLO26s 标签缓存时，各容器内解析出的图片和标签绝对路径应与生成 `labels/*.cache` 时一致。例如，缓存使用 `/data/coco` 时，可用 `-v /mnt/afs/coco:/data/coco:ro -e COCO_ROOT=/data/coco`，并挂载软链接的目标目录。日志中的 `verified ... labels` 表示缓存通过了版本、图片顺序以及基于文件大小总和与路径的哈希校验。未命中时会走 Ultralytics 原有的检查流程，只读目录无法保存重建的缓存。
 
-`--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。标准 COCO 解压后没有 `val2017.txt`，此时 DETR 直接读取 `val2017/`，不必向已有数据盘写入文件。用 `--img_path` 指定图片或目录时可跳过数据集准备。
+`--split val` 按[模型索引](../../configs/quickstart/models.yaml)读取验证清单。标准 COCO 解压后没有 `val2017.txt`，此时 DETR 和 PAP 直接读取 `val2017/`，不必向已有数据盘写入文件。用 `--img_path` 指定图片或目录时可跳过数据集准备。
 
 <details>
 <summary>复用已有的数据目录</summary>

@@ -616,11 +616,15 @@ python -m up inference --model detr-r50 \
 <div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model detr-r50 \
   --ckpt /path/to/detr-r50.pth \
   --img_path /path/to/image.jpg</pre></div></div>
-<p>已配置验证集且权重保存在 <code>$DATA_ROOT/checkpoints/</code> 时，用上面选择的模型推理前 8 张图。</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model "$MODEL" \
-  --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth" \
-  --split val --limit 8 --batch-size 8
-</pre></div></div>
+<p><strong>用验证集批量推理（四个模型通用）</strong></p>
+<p>先按<a href="#quick-prepare">数据准备</a>配置验证集。<code>resnet50</code> 使用 ImageNet-1K，<code>yolo26s</code>、<code>detr-r50</code> 和 <code>pap</code> 使用 COCO 2017。</p>
+<p>以下示例使用 A100 预装环境或 C500 镜像的内置权重，一次推理验证集的前 8 张图。切换模型只需修改 <code>MODEL</code>。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>MODEL=yolo26s
+DEMO="${UP_ASSETS:-/opt/up}"
+python -m up inference --model "$MODEL" \
+  --ckpt "$DEMO/checkpoints/$MODEL.pth" \
+  --split val --limit 8 --batch-size 8</pre></div></div>
+<p>使用服务器上的其他权重时，将 <code>--ckpt</code> 后的路径改为实际文件路径，例如 <code>"$DATA_ROOT/checkpoints/$MODEL.pth"</code>。在容器中运行时，填写容器内路径。</p>
 <p>每次运行在 <code>$UP_ROOT/runs/$MODEL/</code> 下创建独立目录。训练权重写入 <code>checkpoints/</code>，推理结果写入 <code>predictions.jsonl</code> 和 <code>vis/</code>。</p>
 <details><summary>在终端查看检测框或分类 Top-5</summary>
 <p>在推理时的工作目录执行，将 MODEL 设为刚运行的模型。示例读取该模型最近一个非空预测文件的第一张图。检测统计置信度达到 0.5 的框，并列出得分最高的 5 个。分类显示 Top-5 类别编号和名称。单图置信度与验证集精度含义不同。</p>
