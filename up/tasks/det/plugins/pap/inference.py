@@ -54,6 +54,16 @@ class _MMDetResize(KeepAspectRatioResize):
 
 
 class PAPInference(BaseInference):
+    def vis(self, outputs):
+        # Native PAP reads RGB pixels as float32 in [0, 255] for the detector.
+        # Matplotlib expects float images in [0, 1] or uint8 images in [0, 255].
+        super().vis(
+            [
+                {**out, "image": out["image"].astype(np.uint8, copy=False)}
+                for out in outputs
+            ]
+        )
+
     def checkpoint_state(self):
         state = super().checkpoint_state()
         mapped = detector_state(state, self.detector)

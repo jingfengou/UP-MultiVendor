@@ -168,6 +168,19 @@ jobs:
               assert "Duplicate PAP checkpoint key" in str(error)
           else:
               raise AssertionError("Mixed checkpoint keys must not silently overwrite each other")
+
+          from unittest.mock import patch
+          from up.apis.inference import BaseInference
+          from up.tasks.det.plugins.pap.inference import PAPInference
+
+          rgb = image.astype(np.float32)
+          outputs = [{"image": rgb, "dt_bboxes": object()}]
+          with patch.object(BaseInference, "vis") as render:
+              PAPInference.__new__(PAPInference).vis(outputs)
+              drawn = render.call_args.args[0][0]
+              assert drawn["image"].dtype == np.uint8 and np.array_equal(drawn["image"], image)
+              assert drawn["dt_bboxes"] is outputs[0]["dt_bboxes"]
+              assert outputs[0]["image"] is rgb and rgb.dtype == np.float32
           PY
       - name: Check packaged PAP training presets without launching workers
         run: |
