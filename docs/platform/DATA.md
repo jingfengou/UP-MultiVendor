@@ -25,7 +25,7 @@ python -m up prepare --model detr-r50
 
 | 项目环境 | 训练数据根目录 | 运行前检查 |
 | --- | --- | --- |
-| [A100](NVIDIA.md#复用预装环境) | `/mnt/data/oujingfeng/up` | 实例同时挂载 `/mnt/data` 和 `/mnt/aoss` |
+| [A100](NVIDIA.md#复用预装环境) | `/mnt/data/oujingfeng/up` | [检查共享数据](NVIDIA.md#检查共享数据)，确认已挂载 `/mnt/data` 和 `/mnt/aoss` |
 | [沐曦 C500](METAX_C500.md#挂载已有数据) | `/data/oujingfeng/up` | 将服务器上的 `/mnt/afs` 只读挂载到容器的 `/data` |
 | [寒武纪 MLU590](CAMBRICON_MLU590.md#挂载已有数据) | `/data/oujingfeng/up` | 同上，旧镜像需[更新 UP](CAMBRICON_MLU590.md#更新预装的-up) |
 | [昇腾 910B](ASCEND_910B.md#复用预装环境) | `/data/oujingfeng/up` | 实例已挂载项目共享盘 |

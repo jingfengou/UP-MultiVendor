@@ -79,13 +79,35 @@ python -m up prepare --help
 
 已有分配的 A100 时，直接[使用内置权重推理](../../README.md#推理)。退出环境执行 `deactivate`。
 
-训练或验证集推理还需要数据。使用项目共享数据时，选择同时挂载了 `/mnt/data` 和 `/mnt/aoss` 的实例，在工作目录执行以下命令。图像和标注通过软链接读取，只有预装环境时请[自备数据](DATA.md)。
+### 检查共享数据
+
+使用项目共享数据训练或批量推理时，服务器需要同时挂载 `/mnt/data` 和 `/mnt/aoss`。前者提供预装环境，后者存放图片和标注。使用内置权重和示例图片推理时可跳过这一步。
+
+设置数据根目录，检查共享盘和所选模型的路径。
 
 ```bash
 export DATA_ROOT=/mnt/data/oujingfeng/up
+ls -d /mnt/aoss/models_and_datasets
+# DETR-R50、PAP
+ls -L "$DATA_ROOT"/datasets/coco/annotations/instances_{train,val}2017.json
+# YOLO26s
+ls -Ld "$DATA_ROOT"/datasets/coco/{images,labels}/{train2017,val2017}
+# ResNet50
+ls -Ld "$DATA_ROOT"/datasets/imagenet/{train,val}
 ```
 
-按[已有数据](DATA.md#已有数据)检查所选模型。对象存储上逐张检查图片可能较慢。若已有完整本地 COCO 副本，可在检查前设置 `export COCO_ROOT=/path/to/coco`，训练时保留该变量。
+如果 `/mnt/aoss/models_and_datasets` 不存在，数据目录里的软链接就无法访问图片和标注。请切换到已挂载项目共享盘的服务器，或使用本地数据副本。
+
+使用本地副本时，保留 `DATA_ROOT`，按需设置以下变量。将示例路径换成实际目录，在数据检查、训练和推理时保持一致。
+
+```bash
+# DETR-R50、YOLO26s、PAP
+export COCO_ROOT=/path/to/coco
+# ResNet50，目录中需有 train/、val/ 和 meta/
+export UP_IMAGENET_ROOT=/path/to/imagenet
+```
+
+按[已有数据](DATA.md#已有数据)检查所选模型。对象存储上逐张检查图片可能较慢。
 
 ## 验证环境
 
