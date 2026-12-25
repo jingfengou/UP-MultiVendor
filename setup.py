@@ -13,7 +13,7 @@ build = os.getenv("UP_BUILD_PLATFORM", "auto" if os.getenv("PLATFORM") else "non
 platform = os.environ.get("PLATFORM") if build == "auto" else build
 
 # Pure Python installs must work without importing PyTorch build tools.
-if build == "cambricon_mlu":
+if platform == "cambricon_mlu":
     from torch.utils.cpp_extension import BuildExtension, CppExtension
 elif platform in ("nvidia", "metax_cuda"):
     from torch import _utils_internal
@@ -32,69 +32,59 @@ def extensions():
         )
     if platform == "none":
         return [], {}
-    # The prefix optimization depends on the CPU shuffle used in this MLU
-    # runtime. Keep the existing pure-Python wheel for automatic builds.
-    if build == "cambricon_mlu":
-        module = CppExtension(
-            "up.platform.cambricon_mlu._sampling",
-            ["up/platform/cambricon_mlu/sampling.cpp"],
-            extra_compile_args=["-O3"],
-        )
-        modules = [module]
+    if platform == "cambricon_mlu":
         mlu = find_spec("torch_mlu")
+        if mlu is None or not mlu.origin:
+            raise RuntimeError("Cambricon builds require the vendor torch_mlu package")
+        root = Path(mlu.origin).parent / "csrc"
         sdk = Path(os.environ.get("NEUWARE_HOME", "/usr/local/neuware"))
-        if mlu is not None and (sdk / "include/cnnl.h").is_file():
-            root = Path(mlu.origin).parent / "csrc"
+        required = (
+            "bin/cncc",
+            "include/cnnl.h",
+            "include/cnrt.h",
+            "include/mlu_op.h",
+            "lib64/libcnnl.so",
+            "lib64/libcnrt.so",
+            "lib64/libmluops.so",
+        )
+        missing = [str(sdk / name) for name in required if not (sdk / name).is_file()]
+        if missing:
+            raise RuntimeError(
+                "Incomplete Cambricon SDK. Check NEUWARE_HOME. Missing: "
+                + ", ".join(missing)
+            )
+        modules = [
+            CppExtension(
+                "up.platform.cambricon_mlu._sampling",
+                ["up/platform/cambricon_mlu/sampling.cpp"],
+                extra_compile_args=["-O3"],
+            )
+        ]
+        # Build every supported op or fail the installation. Only the two BANG C
+        # kernels require an additional object compiled with cncc.
+        for op, library in (
+            ("batch", "cnnl"),
+            ("bn", "cnnl"),
+            ("rpn", "mluops"),
+            ("pap_rank", "cnrt"),
+            ("roi_align", "cnrt"),
+        ):
+            source = f"up/platform/cambricon_mlu/{op}"
             modules.append(
                 CppExtension(
-                    "up.platform.cambricon_mlu._batch",
-                    ["up/platform/cambricon_mlu/batch.cpp"],
+                    f"up.platform.cambricon_mlu._{op}",
+                    [f"{source}.cpp"],
+                    depends=[f"{source}.mlu"] if library == "cnrt" else [],
                     include_dirs=[str(root / "include"), str(sdk / "include")],
                     library_dirs=[str(root / "lib"), str(sdk / "lib64")],
-                    libraries=["torch_mlu", "cnnl"],
+                    libraries=["torch_mlu", library],
                     extra_compile_args=["-O2", "-g0"],
                 )
             )
-            modules.append(
-                CppExtension(
-                    "up.platform.cambricon_mlu._bn",
-                    ["up/platform/cambricon_mlu/bn.cpp"],
-                    include_dirs=[str(root / "include"), str(sdk / "include")],
-                    library_dirs=[str(root / "lib"), str(sdk / "lib64")],
-                    libraries=["torch_mlu", "cnnl"],
-                    extra_compile_args=["-O2", "-g0"],
-                )
-            )
-            if (sdk / "include/mlu_op.h").is_file() and (
-                sdk / "lib64/libmluops.so"
-            ).exists():
-                modules.append(
-                    CppExtension(
-                        "up.platform.cambricon_mlu._rpn",
-                        ["up/platform/cambricon_mlu/rpn.cpp"],
-                        include_dirs=[str(root / "include"), str(sdk / "include")],
-                        library_dirs=[str(root / "lib"), str(sdk / "lib64")],
-                        libraries=["torch_mlu", "mluops"],
-                        extra_compile_args=["-O2", "-g0"],
-                    )
-                )
-            if (sdk / "bin/cncc").is_file() and (sdk / "include/cnrt.h").is_file():
-                for op in ("pap_rank", "roi_align"):
-                    modules.append(
-                        CppExtension(
-                            f"up.platform.cambricon_mlu._{op}",
-                            [f"up/platform/cambricon_mlu/{op}.cpp"],
-                            depends=[f"up/platform/cambricon_mlu/{op}.mlu"],
-                            include_dirs=[str(root / "include"), str(sdk / "include")],
-                            library_dirs=[str(root / "lib"), str(sdk / "lib64")],
-                            libraries=["torch_mlu", "cnrt"],
-                            extra_compile_args=["-O2", "-g0"],
-                        )
-                    )
 
         class CambriconBuildExtension(BuildExtension):
             def build_extension(self, extension):
-                if extension.name.endswith(("._pap_rank", "._roi_align")):
+                if extension.depends and extension.depends[0].endswith(".mlu"):
                     source = extension.depends[0]
                     obj = Path(self.build_temp) / (Path(source).stem + "_mlu.o")
                     obj.parent.mkdir(parents=True, exist_ok=True)
