@@ -32,6 +32,7 @@ UP 用 YAML 描述任务。`dataset` 选择数据集、变换和采样方式，`
 | 层级 | 接口 | 输入、输出与扩展位置 |
 | --- | --- | --- |
 | 配置 | `load_yaml(path, cfg_type="up")`、`merge_opts_into_cfg(opts, cfg)` | YAML 解析为配置字典。启动参数 `--opts` 覆盖指定配置项。数据目录、每卡 batch 和训练轮数属于任务配方。[配置加载](../up/utils/general/yaml_loader.py) |
+| 训练准备 | [`python -m up prepare`](../up/commands/prepare.py) | 默认检查或下载模型所需的数据。指定 `--init-weights` 时，在 CPU 上按训练配置构建模型，保存初始参数和缓冲区。[跨平台复用初始权重](platform/DATA.md#跨平台复用初始权重) |
 | 注册与构建 | `Registry.register(name)`、`Registry.build(cfg)` | 以 `type` 查找实现，以 `kwargs` 构造实例。新增网络、数据集或指标时，在对应注册表注册，由 YAML 选择。[注册表](../up/utils/general/registry.py) |
 | 数据 | `builder.build_dataloader()`、`loader.get_epoch_size()` | 返回可迭代的 loader，每次产生一个批次字典。普通 UP 图像模型读取 `image`，YOLO26 读取 `img`，DETR 读取 `samples` 和 `targets`。数据增强、采样和批次组装由配方选择。[DETR 数据适配](../up/tasks/det/plugins/detr/data/data_builder.py) |
 | 模型 | `ModelHelper.forward(batch)` | 按配置顺序调用子模块，把各模块输出合入批次字典。训练读取损失项，预测读取任务输出。例如 DETR 的 `official_predictions` 是按原图尺寸解码的框、分数与类别。[模型组合](../up/models/model_helper.py) |
@@ -43,18 +44,14 @@ UP 用 YAML 描述任务。`dataset` 选择数据集、变换和采样方式，`
 
 `python -m up inference` 调用 `load_yaml(..., for_inference=True)`。任务 YAML 可用 `inference` 段复用模型和验证预处理，推理时只展开这一段引用的环境变量。其他配方可继续使用原有的整份配置。
 
-| 输入 | 调用方式 | 返回 |
-| --- | --- | --- |
-| 任务 YAML、checkpoint、一张或一批图片 | `predict_image(path)`、`predict_batch(paths)` | 每批执行一次模型前向。检测返回逐图的 `dt_bboxes`（原图 xyxy、分数、类别），分类返回模型输出字典。CLI 的 `--output` 写预测，`--vis_dir` 写可视化。[推理接口](../up/apis/inference.py) |
-| 带 `up.json` 的 TorchScript 包、单张图片 | `Predictor(package, device).predict(path, confidence=...)` | 返回可序列化的字典。检测用 `detections`，分类用 `top5`。类别名称、预处理尺寸从模型包读取。置信度阈值只用于检测。[发布包接口](../tools/predict_image.py) |
-
-在仓库根目录运行，`PACKAGE` 指向发布包，`IMAGE` 指向输入图片。
+取得 [DETR-R50 权重和示例图片](../README.md#推理) 后，可直接运行单图推理。
 
 ```bash
-python tools/predict_image.py "$PACKAGE" "$IMAGE" --device cpu
+python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth \
+  --img_path 000000039769.jpg --output predictions.jsonl
 ```
 
-同一进程服务多张图片时，用 `python tools/predict_image.py "$PACKAGE" --device cpu --stdio`。每行传入一个 JSON 对象，例如 `{"id":"sample","image":"sample.jpg"}`。成功响应包含 `id` 和 `result`，输入错误返回 `id` 和 `error`。检测框使用原图像素坐标 `xyxy`。YOLO 检测包用从零开始的 COCO80 索引，DETR 用 COCO 原始类别 ID，并返回 `class_id_space="coco_category_id"`。
+CLI 的 `--output` 每张图写一条 JSON 记录，`--vis_dir` 指定可视化目录。[Python 推理接口](../up/apis/inference.py) 提供 `predict_image(path)` 和 `predict_batch(paths)`，每批执行一次模型前向。检测返回逐图的 `dt_bboxes`（原图 xyxy、分数、类别），分类返回模型输出字典。
 
 ## 训练内验证
 

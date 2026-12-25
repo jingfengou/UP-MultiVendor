@@ -265,7 +265,7 @@ version = re.search(
 setup(
     name="UP",
     version=version,
-    packages=find_packages() + ["up.configs"],
+    packages=find_packages(include=["up", "up.*"]) + ["up.configs"],
     package_dir={"up.configs": "configs"},
     install_requires=requirements("runtime.txt") + requirements("yolo26.txt"),
     python_requires=">=3.10",

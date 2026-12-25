@@ -48,9 +48,7 @@ dist/
 /docs/platform/TRAINING_PROPOSAL.*
 /docs/platform/validation/
 /docs/reports/
-/tools/build_handoff.py
-/tools/check_models.py
-/tools/templates/handoff.html
+/tools/
 /internal/
 /reports/
 /test-results/

@@ -25,15 +25,13 @@ jobs:
           mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
       - name: Check Python sources and CLI entry points
         run: |
-          python -m compileall -q up tools
+          python -m compileall -q up
           python -m up --help
           python -m up prepare --help
           python -m up train --help
           python -m up inference --help
           python -m up eval --help
           python -m up to_onnx --help
-          python tools/package_yolo26.py --help
-          python tools/predict_image.py --help
       - name: Load public YAML configurations
         env:
           UP_IMAGENET_ROOT: /tmp/up-config/imagenet
@@ -91,6 +89,7 @@ jobs:
         run: |
           python -m pip wheel --no-deps . -w /tmp/up-wheels
           python -m pip install --no-deps --target /tmp/up-wheel-install /tmp/up-wheels/up-*.whl
+          test ! -e /tmp/up-wheel-install/tools
           cd /tmp
           export PYTHONPATH=/tmp/up-wheel-install
           python -m up prepare --model resnet50 --init-weights resnet-init.pth
