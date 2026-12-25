@@ -8,13 +8,50 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ## 适配结果
 
-| 模型 | 验证指标 | NVIDIA 精度 | 沐曦 C500 精度 | 沐曦 C500 相对效率 | 昇腾 910B 精度 | 昇腾 910B 相对效率 | 寒武纪 MLU590 精度 | 寒武纪 MLU590 相对效率 |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ResNet50（FAIR） | ImageNet-1K Top-1 | 75.448%（A800） | 75.432%（−0.021%） | 84.38% | 75.524%（+0.101%） | 105.65% | 75.414%（−0.045%） | 66.48% |
-| YOLO26s | COCO AP | 47.310（A100） | 47.037（−0.576%） | 66.66% | 47.470（+0.338%） | 85.02% | 47.180（−0.275%） | |
-| DETR R50 | COCO AP | 39.514（A800） | 39.628（+0.288%） | 65.23% | | 99.00% | 39.188（−0.825%） | 69.38% |
+### 验证精度
 
-精度取自完整训练，括号内为相对 NVIDIA 的精度变化。C500 效率按四卡同窗口的设备步时和 FP32 矩阵峰值比 19.5/30 折算。910B 对照 A800 同窗口的前两轮，YOLO26s 关闭确定性算法并按 FP16 矩阵峰值比折算，ResNet50 和 DETR 按 A800 实测的算子耗时占比加权。[具体实验情况](https://github.com/jingfengou/up-model-verify/blob/main/results/main-experiments.md) · [910B 测量配置](https://github.com/jingfengou/UP-MultiVendor/pull/9)
+| 模型 | 验证指标 | NVIDIA 源码 | 沐曦 C500 | 寒武纪 MLU590 | 昇腾 910B2C |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ResNet50（FAIR） | ImageNet-1K Top-1 | [75.746%](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73)（A800） | [75.432%](https://github.com/jingfengou/UP-MultiVendor/tree/5326832f9f66b8b94bf1edbabf0d30eb9a6d5e01) | 75.382%† | 75.524%† |
+| YOLO26s | COCO AP | [47.308](https://github.com/ultralytics/ultralytics/tree/557e95b99c24c5b0d4eb5973d5d54a20a799566a)（A100） | [47.189](https://github.com/jingfengou/UP-MultiVendor/tree/275e6cb6c90e2b09cb6a4a97378ef90581716dc8) | 47.180† | 47.432† |
+| DETR-R50 | COCO AP | [39.819](https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0)（A800） | [39.628](https://github.com/jingfengou/UP-MultiVendor/tree/d29b41148bd84f356cb792563d35891332221569) | 39.188† | 39.511† |
+| Faster R-CNN R50-FPN + [PAP](#pap-训练与搜索) | COCO AP | [41.2](https://github.com/fundamentalvision/Parameterized-AP-Loss/tree/e0ab2ff12d1e15809b1f9334e8025cac2d0651a2)（A100） | [40.302](https://github.com/jingfengou/UP-MultiVendor/tree/a05befe1c6b9fe096f95543a7bccc4f0c9263b35) | [40.144](https://github.com/jingfengou/UP-MultiVendor/tree/d0744713e4e7ad9b5ed6ad0f7d545ec7179f16e7) | — |
+
+COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用[作者固定参数](configs/det/pap/author_parameters.json)，取第 100 轮在全部 5,000 张图上的结果，未使用 PPO 搜索。
+
+带链接的精度值可跳转到对应的整仓源码。† 表示历史验证结果，未纳入本次性能复测。— 表示暂无结果。
+
+### 训练与推理性能
+
+| 模型 | 平台 | 训练效率 | 相对训练 MFU | 推理效率 | 相对推理 MFU |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ResNet50（FAIR） | 沐曦 C500 | 93.99% | 93.03% | 101.08% | 101.08% |
+| YOLO26s | 沐曦 C500 | 92.29% | 323.12% | 67.88% | 110.20% |
+| DETR-R50 | 沐曦 C500 | 95.53% | 118.45% | 117.46% | 136.29% |
+| Faster R-CNN R50-FPN + PAP | 沐曦 C500 | 88.93% | 93.39% | 295.29% | 295.28% |
+| Faster R-CNN R50-FPN + PAP | 寒武纪 MLU590 | 80.90% | 90.78% | 170.17% | 170.17% |
+
+五组国产平台性能均在 [`733eaf1`](https://github.com/jingfengou/UP-MultiVendor/commit/733eaf127de35023182b60edc09037befcdc8688) 上实测。各列以同模型 NVIDIA 源码为 100%，数值越高越好。相对 MFU 为本平台模型算力利用率与 NVIDIA 基准之比，可超过 100%。
+
+<details>
+<summary>测量方法与代码版本</summary>
+
+**训练**使用 4 卡，从第一步开始测完整两轮。**推理**使用单卡，每批 8 张，预热 10 批后从头测完整验证集。
+
+| 模型 | 训练每卡批量 | 两轮每卡步数 | 推理批数 | 推理设置 |
+| --- | ---: | ---: | ---: | --- |
+| ResNet50（FAIR） | 64 | 10,010 | 6,250 | 同一份第 90 轮权重，224 中心裁剪，关闭 TF32 |
+| YOLO26s | 32 | 1,850 | 625 | 仅 `one2one` 分支，启用 TF32，计入设备端归一化 |
+| DETR-R50 | 8 | 7,392 | 625 | 计入检测框后处理 |
+| Faster R-CNN R50-FPN + PAP | 16 | 3,666 | 625 | FP32，计入提议框、RoI、解码与 NMS |
+
+- **训练效率**按卡合并重叠的计算内核时间，排除通信、独立拷贝和内核间空档。
+- **训练 MFU** 在相同配置下单独测量，从输入上卡后、前向开始前计至优化器更新及已启用的 EMA 完成，保留区间内的通信、拷贝和等待。
+- **推理效率与 MFU** 均从输入上卡后、前向开始前计至模型返回，包含模型内后处理，排除取数、上卡和结果导出。
+- **效率**为 NVIDIA 实测用时除以本平台按各计算精度峰值折算的等效用时。训练效率中，前三个模型对照 A800，PAP 对照 A100。推理效率和两项相对 MFU 均对照 A100。**MFU** 为模型算量按各精度峰值换算的理论时间除以实测时间，训练算量只计前向和反向。
+- **精度版本**可在 [`v0.1.0`](https://github.com/jingfengou/UP-MultiVendor/releases/tag/v0.1.0) 的标签说明中查看各模型提交。沐曦与寒武纪的 PAP 均从 [`7e5ee21`](https://github.com/jingfengou/UP-MultiVendor/tree/7e5ee21263a6f45f2623bc0ffc766f6b09e96405) 起训，精度链接指向各自的续训版本。A100 复现采用作者的 MMDetection 实现，适配了训练入口、NMS 和 RoIAlign。
+
+</details>
 
 ## Quickstart
 
