@@ -8,10 +8,41 @@ yolo26s:
   val_root: ${COCO_ROOT}
   val_list: ${COCO_ROOT}/val2017.txt
   train_options:
-    ascend_npu: [runtime.deterministic, "false", dataset.recipe.deterministic, "false"]
+    ascend_npu:
+      runtime.deterministic: false
+      dataset.recipe.deterministic: false
   inference_options: [dataset.recipe.conf, "0.001"]
 
 detr-r50:
   config: det/detr/detr_r50.yaml
   val_root: ${COCO_ROOT}
   val_list: ${COCO_ROOT}/val2017.txt
+
+# Both training commands use the same PAP recipe. Candidate settings stay separate.
+pap:
+  config: &pap_config det/pap/pap_ppo.yaml
+  search_options:
+    policy: author
+  train_options:
+    default:
+      dataset.train.batch_sampler.kwargs.batch_size: 16
+      dataset.test.dataset.kwargs.include_unannotated: true
+      dataset.dataloader.kwargs.num_workers: 3
+      runtime.dnn.allow_tf32: false
+      runtime.dnn.conv_allow_tf32: false
+    cambricon_mlu:
+      runtime.channels_last: true
+      runtime.ddp.bucket_cap_mb: 16
+      runtime.ddp.gradient_as_bucket_view: true
+      dataset.dataloader.kwargs.prefetch_factor: 6
+      dataset.dataloader.kwargs.freeze_worker_gc: true
+      hooks.pap_overlap-type: pap_overlap
+      hooks.pap_overlap-kwargs.freeze_gc: true
+
+pap-search:
+  config: *pap_config
+  search_options:
+    rounds: 1
+    samples: 2
+    retrain: false
+  subset: {train: 64, val: 32, seed: 0}

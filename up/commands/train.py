@@ -60,7 +60,7 @@ class Train(Subcommand):
             action="store_true",
             help="Whether to use cudnn backend or not. Please disable cudnn when running on V100",
         )
-        add_recipe_arguments(sub_parser)
+        add_recipe_arguments(sub_parser, training=True)
         sub_parser.add_argument(
             "--display", dest="display", type=int, default=20, help="display intervel"
         )
@@ -146,6 +146,7 @@ def _main(args):
         if final_config is None:
             return
         # The exported recipe already includes the overrides used for search.
+        args.model = None
         args.config = str(final_config)
         args.opts = None
         cfg = load_recipe(args)

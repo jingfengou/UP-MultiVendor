@@ -16,6 +16,7 @@ from tqdm import tqdm
 from up.utils.general.registry_factory import SUBCOMMAND_REGISTRY
 
 from .quickstart import (
+    BACKBONE,
     CONFIG_ROOT,
     MODELS,
     PACKAGE,
@@ -27,7 +28,6 @@ from .quickstart import (
 from .subcommand import Subcommand
 
 COCO = "https://s3.amazonaws.com/images.cocodataset.org"
-BACKBONE = "resnet50-0676ba61.pth"
 BACKBONE_SHA256 = "0676ba61b6795bbe1773cffd859882e5e297624d384b6993f7c9e683e722fb8a"
 SPLITS = {"train2017": 118287, "val2017": 5000}
 

@@ -123,3 +123,25 @@ jobs:
           assert runtime.native_ops.platform == 'wheel_cpu'
           assert not torch.cuda.is_initialized()
           PY
+      - name: Check packaged PAP training presets without launching workers
+        run: |
+          cd /tmp
+          export PYTHONPATH=/tmp/up-wheel-install
+          for platform in metax_cuda cambricon_mlu; do
+            PLATFORM="$platform" UP_ROOT="/tmp/$platform" python -m up train --model pap --ng 4 \
+              --opts search.kwargs.retrain False
+          done
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          for platform in ("metax_cuda", "cambricon_mlu"):
+              path, = Path(platform, "runs/pap").glob("*/final_policy.yaml")
+              cfg = yaml.safe_load(path.read_text())
+              assert cfg["runtime"]["platform"] == platform
+              assert cfg["runtime"]["expected_world_size"] == 4
+              assert cfg["dataset"]["train"]["batch_sampler"]["kwargs"]["batch_size"] == 16
+              assert cfg["trainer"]["optimizer"]["kwargs"]["lr"] == 0.024
+              assert cfg["trainer"]["max_epoch"] == 100
+              assert any(h["type"] == "pap_overlap" for h in cfg["hooks"]) == (platform == "cambricon_mlu")
+          PY

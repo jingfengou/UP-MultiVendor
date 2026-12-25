@@ -1,8 +1,11 @@
 """Resolve the packaged training recipes used by train and inference."""
 
+import json
 import os
+import random
 import shutil
 import tempfile
+from itertools import chain
 from pathlib import Path
 
 import yaml
@@ -16,6 +19,7 @@ if not CONFIG_ROOT.is_dir():
     CONFIG_ROOT = PACKAGE.parent / "configs"
 MODELS = yaml.safe_load((CONFIG_ROOT / "quickstart/models.yaml").read_text("utf-8"))
 ROOT_FILE = Path(".up-data-root")
+BACKBONE = "resnet50-0676ba61.pth"
 
 
 def data_root():
@@ -40,10 +44,11 @@ def data_paths(root):
     }
 
 
-def add_recipe_arguments(parser):
+def add_recipe_arguments(parser, *, training=False):
     recipe = parser.add_mutually_exclusive_group(required=True)
     recipe.add_argument("--config", help="path to a task YAML")
-    recipe.add_argument("--model", choices=MODELS, help="use a packaged task YAML")
+    names = [k for k, v in MODELS.items() if training or "search_options" not in v]
+    recipe.add_argument("--model", choices=names, help="use a packaged task YAML")
 
 
 def prepare_yolo_training(coco, pretrained, run):
@@ -65,6 +70,52 @@ def prepare_yolo_training(coco, pretrained, run):
     os.environ["COCO_YOLO_YAML"] = str(target)
 
 
+def prepare_pap_subset(annotations, run, subset):
+    """Sample disjoint candidate sets without writing to the shared COCO tree."""
+    data = json.loads(annotations.read_bytes())
+    ids = sorted({a["image_id"] for a in data["annotations"] if not a.get("iscrowd")})
+    n = subset["train"]
+    if n + subset["val"] > len(ids):
+        raise ValueError(
+            f"Not enough annotated images for the PAP subset: {annotations}"
+        )
+    sample = random.Random(subset["seed"]).sample(ids, n + subset["val"])
+    for split, selected in (("train", sample[:n]), ("val", sample[n:])):
+        keep = set(selected)
+        part = dict(data)
+        part["images"] = [i for i in data["images"] if i["id"] in keep]
+        part["annotations"] = [a for a in data["annotations"] if a["image_id"] in keep]
+        (run / f"search_{split}2017.json").write_text(
+            json.dumps(part), encoding="utf-8"
+        )
+
+
+def configure_pap(cfg, model, run):
+    """Bind the packaged search and retraining recipes to the prepared COCO data."""
+    coco = Path(os.environ["COCO_ROOT"])
+    dataset = cfg["base"]["dataset"]
+    # The standalone recipe uses paths relative to a local coco/ directory.
+    for key in ("train", "test"):
+        params = dataset[key]["dataset"]["kwargs"]
+        reader = params["image_reader"]["kwargs"]
+        params["meta_file"] = str(coco / Path(params["meta_file"]).relative_to("coco"))
+        reader["image_dir"] = str(coco / Path(reader["image_dir"]).relative_to("coco"))
+        if "evaluator" in params:
+            params["evaluator"]["kwargs"]["gt_file"] = params["meta_file"]
+
+    search = cfg["search"]["kwargs"]
+    search.update(model["search_options"], work_dir=str(run))
+    if "subset" in model:
+        annotations = Path(dataset["train"]["dataset"]["kwargs"]["meta_file"])
+        prepare_pap_subset(annotations, run, model["subset"])
+        candidate = search["candidate"]
+        for key, path in candidate.items():
+            if key.endswith((".meta_file", ".gt_file")):
+                candidate[key] = str(run / Path(path).name)
+            elif key.endswith(".image_dir"):
+                candidate[key] = str(coco / Path(path).relative_to("coco"))
+
+
 def prepare_run(args, inference):
     root = data_root()
     print(f"DATA_ROOT: {root}", flush=True)
@@ -83,6 +134,11 @@ def prepare_run(args, inference):
         if args.model == "yolo26s":
             prepare_yolo_training(
                 Path(os.environ["COCO_ROOT"]), root / "pretrained", run
+            )
+        elif "search_options" in MODELS[args.model]:
+            os.environ.setdefault(
+                "RESNET50_PRETRAINED",
+                str(Path(os.environ["TORCH_HOME"]) / "hub/checkpoints" / BACKBONE),
             )
     return run
 
@@ -104,15 +160,21 @@ def configure_inference(args, cfg, model, run):
 
 
 def configure_training(args, cfg, model, run):
-    runtime = cfg["runtime"]
     world_size = args.num_gpus_per_machine * args.num_machines
-    configure_train_run(cfg, run, world_size)
+    if "search" in cfg:
+        # Each trial and the final retrain get separate saver paths in write_recipe.
+        configure_pap(cfg, model, run)
+    else:
+        configure_train_run(cfg, run, world_size)
     if args.model == "yolo26s":
         batch = cfg["dataset"]["train"]["batch_size"] * world_size
         cfg["dataset"]["recipe"]["batch"] = batch
         cfg["net"][0]["kwargs"]["recipe"]["batch"] = batch
         cfg["trainer"]["lr_scheduler"]["kwargs"]["batch"] = batch
-    return model.get("train_options", {}).get(runtime["platform"], [])
+    platform = cfg.get("base", cfg)["runtime"]["platform"]
+    options = model.get("train_options", {})
+    defaults = {**options.get("default", {}), **options.get(platform, {})}
+    return list(chain.from_iterable(defaults.items()))
 
 
 def load_recipe(args, *, inference=False):
@@ -126,10 +188,16 @@ def load_recipe(args, *, inference=False):
     run = prepare_run(args, inference)
     cfg = load_yaml(args.config, args.cfg_type, for_inference=inference)
     opts = args.opts or []
-    overrides = dict(zip(opts[::2], opts[1::2], strict=True))
-    platform = overrides.get("runtime.platform") or os.getenv("PLATFORM")
+    base = cfg.get("base", cfg)
+    platform = os.getenv("PLATFORM")
+    for key, value in zip(opts[::2], opts[1::2], strict=True):
+        if key in ("runtime.platform", "base.runtime.platform"):
+            platform = value
     if platform:
-        cfg["runtime"]["platform"] = platform
+        base["runtime"]["platform"] = platform
     configure = configure_inference if inference else configure_training
     defaults = configure(args, cfg, model, run)
+    if "search" in cfg:
+        cfg["base"] = merge_opts_into_cfg(defaults, base)
+        return cfg
     return merge_opts_into_cfg(defaults, cfg) if defaults else cfg
