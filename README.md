@@ -18,7 +18,7 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ## Quickstart
 
-以下以 **DETR-R50** 为例，在 Linux 上从空目录开始准备 COCO 2017、训练并推理。训练 Faster R-CNN 时，准备好同一份数据和骨干权重后，可直接进入 [PAP 训练与搜索](#pap-训练与搜索)。
+以下以 **DETR-R50** 为例。安装后可直接用官方权重[推理](#推理)，无需训练或下载完整数据集。要[训练](#训练) DETR-R50 或运行 [PAP 训练与搜索](#pap-训练与搜索)，请先[下载数据与初始权重](#下载数据与初始权重)。
 
 ### 准备环境
 
@@ -33,7 +33,7 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ### 安装
 
-使用 NVIDIA 或昇腾的项目预装环境时，激活后可直接[准备数据](#下载数据与初始权重)。沐曦和寒武纪的项目镜像请先按平台指南检查原生扩展。旧镜像缺少扩展或要运行当前源码时，按下面的步骤安装。
+已安装当前版本的环境可以直接[推理](#推理)。使用旧版环境或镜像时，请按下面的步骤安装当前源码，以支持直接加载官方 DETR 权重。
 
 新环境只需安装一次。保留平台指南设置的 `PLATFORM`，在**同一可写工作目录**执行以下命令，不要进入源码目录。已解压源码包到 `./UP-MultiVendor/` 时跳过 `git clone`。
 
@@ -45,6 +45,31 @@ python -m up prepare --help
 ```
 
 安装时按 `PLATFORM` 编译本平台扩展。沐曦 C500 和寒武纪 MLU590 的验证命令见[沐曦](docs/platform/METAX_C500.md#验证环境)和[寒武纪](docs/platform/CAMBRICON_MLU590.md#验证环境)指南。
+
+### 推理
+
+下载 [DETR 官方发布的 COCO 检测权重](https://github.com/facebookresearch/detr#model-zoo)（约 159 MiB）和一张示例图片。已有文件时可跳过对应的下载命令。
+
+```bash
+curl -fL https://dl.fbaipublicfiles.com/detr/detr-r50-e632da11.pth -o detr-r50-e632da11.pth
+curl -fL https://s3.amazonaws.com/images.cocodataset.org/val2017/000000039769.jpg -o 000000039769.jpg
+echo "e632da11ec76ae67bac2f8579fbed3724e08dead7d200ca13e019b197784eadc  detr-r50-e632da11.pth" | sha256sum -c - &&
+python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth --img_path 000000039769.jpg
+```
+
+`--img_path` 可以换成自己的图片或目录。结果写入本次运行目录下的 `predictions.jsonl` 和 `vis/`。运行目录默认为 `./runs/<模型名>/` 下的独立子目录，设置 `UP_ROOT` 可修改输出根目录。
+
+<details>
+<summary>已有 COCO 验证集时批量推理</summary>
+
+按[数据准备](#下载数据与初始权重)配置路径后，使用同一份官方权重推理 8 张图。
+
+```bash
+python -m up inference --model detr-r50 --ckpt detr-r50-e632da11.pth \
+  --split val --limit 8 --batch-size 8
+```
+
+</details>
 
 ### 下载数据与初始权重
 
@@ -74,35 +99,24 @@ MODEL=detr-r50
 python -m up train --model "$MODEL" --ng 1 --opts trainer.run_epochs 1
 ```
 
-单轮训练完成后可直接[推理](#推理)。要从头正式训练 DETR-R50，下面的命令会新建运行目录，训练 150 个 epoch。示例使用 **4 张可见卡，每卡 8 张图，全局 batch 32**。只有一张卡时改为 `--ng 1`，全局 batch 变为 8。
+要从头正式训练 DETR-R50，下面的命令会新建运行目录，训练 150 个 epoch。示例使用 **4 张可见卡，每卡 8 张图，全局 batch 32**。只有一张卡时改为 `--ng 1`，全局 batch 变为 8。
 
 ```bash
 python -m up train --model "$MODEL" --ng 4
 ```
 
-### 推理
+<details>
+<summary>用自己训练的 DETR-R50 权重推理</summary>
 
-训练启动时会打印 `Run directory:`。将下方 `RUN` 设为对应路径，使用该次训练产生的检测器权重，而非下载的骨干权重。
+将 `RUN` 设为训练启动时打印的 `Run directory`。完成首次验证并生成 `ckpt_best.pth` 后执行。
 
 ```bash
 RUN=/path/to/runs/detr-r50/train-xxxx
-ls "$RUN/checkpoints"
-python -m up inference --model "$MODEL" \
-  --ckpt "$RUN/checkpoints/ckpt_best.pth" \
-  --split val --limit 8 --batch-size 8
-```
-
-<details>
-<summary>使用自己的图片或目录</summary>
-
-```bash
-python -m up inference --model "$MODEL" \
-  --ckpt /path/to/checkpoint.pth --img_path /path/to/images
+python -m up inference --model detr-r50 \
+  --ckpt "$RUN/checkpoints/ckpt_best.pth" --split val --limit 8 --batch-size 8
 ```
 
 </details>
-
-运行目录默认为 `./runs/$MODEL/` 下的独立子目录。设置 `UP_ROOT` 可修改输出根目录。推理结果写入本次推理目录中的 `predictions.jsonl` 和 `vis/`。
 
 ### PAP 训练与搜索
 
