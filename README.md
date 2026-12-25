@@ -171,8 +171,6 @@ python -m up inference --model detr-r50 \
 
 #### 用 PAP 训练 Faster R-CNN
 
-沐曦 C500 和寒武纪 MLU590 共用以下命令。两种参数来源任选其一，均按[四卡配置](docs/FASTER_RCNN.md#训练配置与输出)训练 100 轮，每卡 16 张图，学习率 0.024，每轮验证一次。
-
 **使用作者参数**时，UP 直接加载[内置参数](configs/det/pap/author_parameters.json)，跳过搜索。
 
 ```bash
