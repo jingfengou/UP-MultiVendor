@@ -95,6 +95,18 @@ class Backend(RuntimeBackend):
 
             prepare_detection(model)
 
+    @property
+    def yolo_kernels(self):
+        if self.purpose == "training" and self.is_910b2c:
+            from . import yolo_train
+
+            return yolo_train
+        return None
+
+    def build_muon_transform(self, orthogonalize):
+        kernels = self.yolo_kernels
+        return kernels.MuonGraph(orthogonalize) if kernels is not None else None
+
     def _sync_internal_format(self):
         # Keep CANN internal format enabled only for non-deterministic AMP training.
         allow = self._amp_enabled and not self._deterministic
