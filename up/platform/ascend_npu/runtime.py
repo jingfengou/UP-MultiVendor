@@ -105,6 +105,8 @@ class Backend(RuntimeBackend):
             return
         from up.tasks.det.plugins.detr.models.detr import OfficialDetr
 
+        from .attention import optimize_padding
+
         # Official DETR consumes only the attention output. Keeping per-head
         # weights avoids a redundant mean without switching the FP32 kernel.
         for task in model.modules():
@@ -114,6 +116,9 @@ class Backend(RuntimeBackend):
                         layer.forward = partial(
                             layer.forward, average_attn_weights=False
                         )
+
+                if not self._allow_internal_format:
+                    optimize_padding(task.detector.transformer.encoder)
 
         if self.use_fused_inference:
             from .inference import prepare_detection
