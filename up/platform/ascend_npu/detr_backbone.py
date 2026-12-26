@@ -15,6 +15,7 @@ from .compiler import active_stream, compile_kernel
 from .cube_conv import build_cube
 from .detr_projection import Projection, build_gradient
 from .packed_conv import build_conv, pack, unpack
+from .subsample import subsample_packed
 
 _SOURCE = r"""
 #include "kernel_operator.h"
@@ -163,7 +164,7 @@ class _Affine(torch.autograd.Function):
 
 def _point(x, conv):
     if conv.stride == (2, 2):
-        x = x[:, :, ::2, ::2].contiguous()
+        x = subsample_packed(x)
     return Projection.apply(x, conv.weight)
 
 

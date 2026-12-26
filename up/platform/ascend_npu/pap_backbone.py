@@ -14,6 +14,7 @@ from .compiler import active_stream, compile_kernel
 from .cube_conv import build_cube
 from .packed_conv import Packed, build_conv, build_stats, pack, unpack
 from .packed_resnet import build_residual
+from .subsample import subsample_packed
 
 # A tile contains 512 spatial positions from one eight-channel group.
 # At 16x16 two images share a tile. Larger maps use contiguous pieces.
@@ -197,7 +198,7 @@ class _FixedStats(torch.autograd.Function):
 def _pair(x, conv, norm, skip=None, *, activate=True):
     stride = conv.stride[0]
     if stride == 2 and conv.kernel_size == (1, 1):
-        x = x[:, :, ::2, ::2, :].contiguous()
+        x = subsample_packed(x)
         stride = 1
     y = Packed.apply(x, conv.weight, stride, conv.padding[0])
     return _FixedStats.apply(
