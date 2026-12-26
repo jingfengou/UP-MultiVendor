@@ -151,7 +151,6 @@ def _attention(
         or mask.dtype != torch.bool
         or mask.device != query.device
         or mask.shape != (query.size(1), query.size(0))
-        or not need_weights
         or average_attn_weights
         or attn_mask is not None
         or is_causal
@@ -172,8 +171,8 @@ def _attention(
     length, batch, width = query.shape
     heads, dim = layer.num_heads, layer.head_dim
     # Match DETR's three distinct projections, pre-matmul scaling and RNG order.
-    q, k, v = [
-        F.linear(t, w, b).view(length, batch * heads, dim).transpose(0, 1)
+    projected = [
+        F.linear(t, w, b)
         for t, w, b in zip(
             (query, key, value),
             layer.in_proj_weight.chunk(3),
@@ -181,6 +180,30 @@ def _attention(
             strict=True,
         )
     ]
+    if (
+        not need_weights
+        and not torch.npu.matmul.allow_hf32
+        and layer.dropout in (0.0, 0.1)
+    ):
+        import torch_npu
+
+        q, k, v = projected
+        # FlashAttentionScore requires the entire query axis in the padding
+        # mask. One mask per batch item is shared by all eight heads.
+        padding = mask[:, None, None, :].expand(batch, 1, length, length).contiguous()
+        context = torch_npu.npu_fusion_attention(
+            q * math.sqrt(1.0 / dim),
+            k,
+            v,
+            heads,
+            "SBH",
+            atten_mask=padding,
+            scale=1.0,
+            keep_prob=1.0 - layer.dropout if layer.training else 1.0,
+        )[0]
+        return F.linear(context, layer.out_proj.weight, layer.out_proj.bias), None
+
+    q, k, v = (t.view(length, batch * heads, dim).transpose(0, 1) for t in projected)
     scores = torch.bmm(q * math.sqrt(1.0 / dim), k.transpose(1, 2)).view(
         batch, heads, length, length
     )
@@ -193,10 +216,48 @@ def _attention(
     output = F.linear(
         context.view(length * batch, width), layer.out_proj.weight, layer.out_proj.bias
     )
-    return output.view(length, batch, width), weights.view(batch, heads, length, length)
+    return output.view(length, batch, width), (
+        weights.view(batch, heads, length, length) if need_weights else None
+    )
+
+
+def _post(block, src, src_mask=None, src_key_padding_mask=None, pos=None):
+    """Post-norm DETR consumes only the attention output, never the score matrix."""
+    if (
+        src_mask is not None
+        or src_key_padding_mask is None
+        or src_key_padding_mask.dtype != torch.bool
+        or src_key_padding_mask.device != src.device
+        or src.ndim != 3
+        or src_key_padding_mask.shape != (src.size(1), src.size(0))
+        or pos is None
+        or src.device.type != "npu"
+        or src.dtype != torch.float32
+        or not 512 <= src.size(0) <= 2048
+        or not 0 < src.size(1) <= 8
+        or torch.is_autocast_enabled("npu")
+        or torch.jit.is_tracing()
+    ):
+        return type(block).forward_post(block, src, src_mask, src_key_padding_mask, pos)
+    query = block.with_pos_embed(src, pos)
+    branch = block.self_attn(
+        query,
+        query,
+        value=src,
+        attn_mask=src_mask,
+        key_padding_mask=src_key_padding_mask,
+        need_weights=False,
+    )[0]
+    src = block.norm1(src + block.dropout1(branch))
+    branch = block.linear2(block.dropout(block.activation(block.linear1(src))))
+    return block.norm2(src + block.dropout2(branch))
 
 
 def optimize_padding(encoder):
+    import torch_npu
+
+    from up.tasks.det.plugins.detr.official.transformer import TransformerEncoderLayer
+
     if _kernel() is None:
         return
     for block in encoder.layers:
@@ -213,3 +274,10 @@ def optimize_padding(encoder):
             and not layer.batch_first
         ):
             layer.forward = partial(_attention, layer)
+            if (
+                type(block) is TransformerEncoderLayer
+                and not block.normalize_before
+                and hasattr(torch_npu, "npu_fusion_attention")
+                and torch_npu.__version__.split("+")[0].startswith("2.7.1")
+            ):
+                block.forward_post = partial(_post, block)
