@@ -90,11 +90,17 @@ class Backend(RuntimeBackend):
             optimize_fused_inference(module)
 
     def optimize_model(self, model):
+        if not self.is_910b2c:
+            return
         if self.use_fused_inference:
             from .inference import prepare_detection
 
             prepare_detection(model)
-        if self.is_910b2c and any(
+        elif self.purpose == "training":
+            from .detr_train import optimize_detr_training
+
+            optimize_detr_training(model)
+        if any(
             type(m).__module__ == "up.tasks.det.plugins.pap.postprocess"
             for m in model.modules()
         ):
