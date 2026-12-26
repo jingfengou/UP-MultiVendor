@@ -128,12 +128,12 @@ class Backend(RuntimeBackend):
             from .detr_train import optimize_detr_training
             from .resnet_train import optimize_resnet_training
             from .yolo_assign import optimize_assignment
+            from .yolo_channels import optimize_channels
 
-            if self._allow_internal_format:
-                from .yolo_channels import optimize_channels
-
-                optimize_channels(model)
-            else:
+            # YOLO builds the model before its AMP check. Install its adapters
+            # now and test autocast and NC1HWC0 on the actual training tensors.
+            optimize_channels(model)
+            if not self._allow_internal_format:
                 optimize_resnet_training(model)
             optimize_detr_training(model)
             optimize_assignment(model)
