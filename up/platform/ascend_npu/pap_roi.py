@@ -45,8 +45,8 @@ __aicore__ inline int point(float& v,int hi) {
 // One block owns a region. Keep all 49 output vectors local and
 // accumulate overlapping feature gradients with device atomics.
 // Alternate pixel buffers so the next row can load during interpolation.
-template<bool Back>
-__global__ __aicore__ void pap_roi_pipe(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int batch,
+template<bool Back, bool Planar>
+__global__ __aicore__ void pap_roi_pipe(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy, GM_ADDR lut,int batch,
                                              int h,int w,float scale) {
     const int box=GetBlockIdx();
     GlobalTensor<float> input,table,result;
@@ -55,12 +55,24 @@ __global__ __aicore__ void pap_roi_pipe(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
     result.SetGlobalBuffer((__gm__ float*)yy+box*U*R);
     TPipe pipe;
     TBuf<TPosition::VECCALC> storage;
-    pipe.InitBuffer(storage,(U*R+8*R+8)*4);
+    pipe.InitBuffer(storage,((Planar?2:1)*U*R+8*R+8)*4);
     auto row=storage.Get<float>();
     auto both=row[U*R];
-    auto roi=both[8*R];
+    auto tmp=both[8*R];
+    auto roi=tmp[Planar?U*R:0];
+    GlobalTensor<uint32_t> map;
+    if constexpr(Planar)map.SetGlobalBuffer((__gm__ uint32_t*)lut);
+    auto offsets=both.ReinterpretCast<uint32_t>();
     DataCopy(roi,table,8);
-    if constexpr(Back)DataCopy(row,result,U*R);
+    // The double buffer is free before and after interpolation, so reuse
+    // it for the transpose offsets. A training RoI never needs a GM copy.
+    if constexpr(Back) {
+        DataCopy(tmp,result,U*R);
+        DataCopy(offsets,map,U*R);
+        fence<HardEvent::MTE2_V>();
+        Gather(row,tmp,offsets,0,U*R);
+        fence<HardEvent::V_MTE2>();
+    }
     else Duplicate(row,0.0f,U*R);
     fence<HardEvent::MTE2_S>();
     const int image=int(roi.GetValue(0));
@@ -149,16 +161,26 @@ __global__ __aicore__ void pap_roi_pipe(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
     }
     if constexpr(Back){
         SetAtomicNone();
+    } else if constexpr(Planar) {
+        fence<HardEvent::V_MTE2>();
+        DataCopy(offsets,map,U*R);
+        Muls(row,row,inv,U*R);
+        fence<HardEvent::MTE2_V>();
+        PipeBarrier<PIPE_V>();
+        Gather(tmp,row,offsets,0,U*R);
+        fence<HardEvent::V_MTE3>();
+        DataCopy(result,tmp,U*R);
     } else {
         Muls(row,row,inv,U*R);
         fence<HardEvent::V_MTE3>();
         DataCopy(result,row,U*R);
     }
 }
-extern "C" void roi_tile(void* st,unsigned char* x,unsigned char* boxes,unsigned char* out,
+extern "C" void roi_tile(void* st,unsigned char* x,unsigned char* boxes,unsigned char* out, unsigned char* lut,
                          int batch,int height,int width,int n,float scale,int backward) {
-    if(backward)pap_roi_pipe<true><<<n,nullptr,st>>>(x,boxes,out,batch,height,width,scale);
-    else pap_roi_pipe<false><<<n,nullptr,st>>>(x,boxes,out,batch,height,width,scale);
+    if(backward)pap_roi_pipe<true,true><<<n,nullptr,st>>>(x,boxes,out,lut,batch,height,width,scale);
+    else if(lut)pap_roi_pipe<false,true><<<n,nullptr,st>>>(x,boxes,out,lut,batch,height,width,scale);
+    else pap_roi_pipe<false,false><<<n,nullptr,st>>>(x,boxes,out,lut,batch,height,width,scale);
 }
 """
 
@@ -168,11 +190,18 @@ def build_roi():
     return compile_kernel(
         _SOURCE,
         "roi_tile",
-        [ctypes.c_void_p] * 4 + [ctypes.c_int] * 4 + [ctypes.c_float, ctypes.c_int],
+        [ctypes.c_void_p] * 5 + [ctypes.c_int] * 4 + [ctypes.c_float, ctypes.c_int],
     )
 
 
 def _run(x, boxes, y, scale, backward):
+    # Gather addresses are byte offsets into one 7 x 7 x 256 tile.
+    planar = y.size(1) == 256
+    offsets = None
+    if planar:
+        rows, cols = (256, 49) if backward else (49, 256)
+        positions = torch.arange(256 * 49, device=x.device, dtype=torch.int32)
+        offsets = positions.mul_(4).view(rows, cols).t().contiguous()
     batch, height, width, _ = x.shape
     with torch.npu.device(x.device):
         build_roi()(
@@ -180,6 +209,7 @@ def _run(x, boxes, y, scale, backward):
             x.data_ptr(),
             boxes.data_ptr(),
             y.data_ptr(),
+            offsets.data_ptr() if planar else None,
             batch,
             height,
             width,
@@ -198,6 +228,10 @@ class _Pool(torch.autograd.Function):
         ctx.save_for_backward(table)
         ctx.shape = x.shape
         ctx.scale = scale
+        if features.requires_grad:
+            y = x.new_empty((len(table), 256, 7, 7))
+            _run(x, table, y, scale, 0)
+            return y
         y = x.new_empty((len(table), 7, 7, 256))
         _run(x, table, y, scale, 0)
         return y.permute(0, 3, 1, 2).contiguous()
@@ -207,7 +241,7 @@ class _Pool(torch.autograd.Function):
     def backward(ctx, grad):
         (table,) = ctx.saved_tensors
         dx = grad.new_zeros(ctx.shape)
-        _run(dx, table, grad.permute(0, 2, 3, 1).contiguous(), ctx.scale, 1)
+        _run(dx, table, grad.contiguous(), ctx.scale, 1)
         return dx.permute(0, 3, 1, 2).contiguous(), None, None
 
 
