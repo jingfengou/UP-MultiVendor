@@ -60,14 +60,14 @@ def extensions():
                 extra_compile_args=["-O3"],
             )
         ]
-        # Build every supported op or fail the installation. Only the two BANG C
-        # kernels require an additional object compiled with cncc.
+        # BANG C kernels require an additional object compiled with cncc.
         for op, library in (
             ("batch", "cnnl"),
             ("bn", "cnnl"),
             ("rpn", "mluops"),
             ("pap_rank", "cnrt"),
             ("roi_align", "cnrt"),
+            ("detr", "cnrt"),
         ):
             source = f"up/platform/cambricon_mlu/{op}"
             modules.append(
@@ -94,6 +94,7 @@ def extensions():
                             "-O3",
                             "-fPIC",
                             "--bang-mlu-arch=mtp_592",
+                            "-std=c++17",
                             "-c",
                             source,
                             "-o",

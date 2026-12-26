@@ -32,6 +32,10 @@ class Backend(RuntimeBackend):
             return
         if self.purpose != "training":
             return
+        if find_spec(__package__ + "._detr") is not None:
+            from .detr_train import optimize_detr_training
+
+            optimize_detr_training(model)
         if find_spec(__package__ + "._bn") is not None:
             from .resnet_train import optimize_resnet_training
 
