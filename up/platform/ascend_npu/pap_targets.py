@@ -188,6 +188,11 @@ def _match(boxes, gt, valid, regions, matcher):
     return matches
 
 
+@lru_cache(maxsize=8)
+def _sampling_streams(device):
+    return tuple(torch.npu.Stream(device=device) for _ in range(8))
+
+
 def _sample(matches, sampler):
     # Issue randperm in UP's image/positive/negative order, using the same device RNG.
     pos, neg = matches >= 0, matches == -1
@@ -198,16 +203,27 @@ def _sample(matches, sampler):
     starts = []
     offset = 0
     runtime = get_runtime()
+    current = torch.npu.current_stream(matches.device)
+    streams = _sampling_streams(matches.device)
+    issued = 0
     for p, n in counts:
         sizes.append(min(max_pos, p))
         for total, keep in [(p, max_pos), (n, limit - sizes[-1])]:
             if total > keep:
-                q = runtime.randperm_prefix(total, keep, matches.device)
+                with torch.npu.stream(streams[issued % len(streams)]):
+                    q = runtime.randperm_prefix(total, keep, matches.device)
+                    q.record_stream(current)
+                issued += 1
             else:
                 q = torch.arange(total, device=matches.device)
-            starts.append(q + offset)
+            starts.append((q, offset))
             offset += total
+    # Compact the candidate table while independent permutations run. The
+    # consumer waits for all the streams before reading the selected indices.
     candidates = torch.cat((pos, neg), 1).nonzero()
+    for stream in streams[:issued]:
+        current.wait_stream(stream)
+    starts = [q + base for q, base in starts]
     return candidates.index_select(0, torch.cat(starts)), sizes
 
 
