@@ -75,6 +75,26 @@ class Backend(RuntimeBackend):
         ):
             nn.Conv2d._conv_forward = _ascend_conv_forward
 
+    @property
+    def is_910b2c(self):
+        return self.module.get_device_name(self.device.index) == "Ascend910B2C"
+
+    @property
+    def use_fused_inference(self):
+        return self.purpose == "inference" and self.is_910b2c
+
+    def optimize_fused_inference(self, module, *, options=None):
+        if self.use_fused_inference:
+            from .inference import optimize_fused_inference
+
+            optimize_fused_inference(module)
+
+    def optimize_model(self, model):
+        if self.use_fused_inference:
+            from .inference import prepare_detection
+
+            prepare_detection(model)
+
     def _sync_internal_format(self):
         # Keep CANN internal format enabled only for non-deterministic AMP training.
         allow = self._amp_enabled and not self._deterministic
