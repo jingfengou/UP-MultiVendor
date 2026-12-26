@@ -121,10 +121,17 @@ def optimize_fused_inference(module):
         def predictions(image):
             return forward({"img": image})["official_predictions"]
 
-        module._predict_graph = _Replay(module, predictions, head)
+        from .packed_yolo import prepare_yolo
+
+        run, graph_head = prepare_yolo(module, predictions)
+        module._predict_graph = _Replay(module, run, graph_head)
 
         def detect(batch):
-            if module.training or module.deploy:
+            if (
+                module.training
+                or module.deploy
+                or (graph_head is not head and not torch.npu.conv.allow_hf32)
+            ):
                 return forward(batch)
             return {"official_predictions": module._predict_graph(batch["img"])}
 
