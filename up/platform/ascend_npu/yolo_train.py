@@ -18,17 +18,42 @@ class MuonGraph:
     def _run(self, matrices):
         return [self.orthogonalize(matrix) for matrix in matrices]
 
+    def _transform(self):
+        from up.tasks.det.plugins.yolo26.utils.musgd import orthogonalize
+
+        if self.orthogonalize is not orthogonalize:
+            return self._run(self.inputs)
+        # Keep each GEMM independent. Stacked bmm can choose different BF16
+        # reduction trees. Only group the two elementwise polynomial updates.
+        values = []
+        transposed = []
+        for matrix in self.inputs:
+            x = matrix.bfloat16()
+            x /= x.norm() + 1e-7
+            flip = x.size(0) > x.size(1)
+            values.append(x.T if flip else x)
+            transposed.append(flip)
+        for _ in range(5):
+            gram = [x @ x.T for x in values]
+            left = torch._foreach_mul(gram, -4.7750)
+            right = torch._foreach_mul(gram, 2.0315)
+            products = [r @ g for r, g in zip(right, gram, strict=True)]
+            polynomial = torch._foreach_add(left, products)
+            projections = [p @ x for p, x in zip(polynomial, values, strict=True)]
+            values = torch._foreach_add(torch._foreach_mul(values, 3.4445), projections)
+        return [x.T if flip else x for x, flip in zip(values, transposed, strict=True)]
+
     def _capture(self, matrices):
         device = matrices[0].device
         self.inputs = [matrix.clone() for matrix in matrices]
         stream = torch.npu.Stream(device=device)
         stream.wait_stream(torch.npu.current_stream(device))
         with torch.npu.stream(stream):
-            self._run(self.inputs)
+            self._transform()
         torch.npu.current_stream(device).wait_stream(stream)
         graph = torch.npu.NPUGraph()
         with torch.npu.graph(graph, stream=stream):
-            self.outputs = self._run(self.inputs)
+            self.outputs = self._transform()
         self.graph = graph
 
     def __call__(self, matrices):
