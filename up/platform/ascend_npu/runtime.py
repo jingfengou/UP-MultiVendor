@@ -112,10 +112,12 @@ class Backend(RuntimeBackend):
         elif self.purpose == "training":
             from .detr_train import optimize_detr_training
             from .resnet_train import optimize_resnet_training
+            from .yolo_assign import optimize_assignment
 
             if not self._allow_internal_format:
                 optimize_resnet_training(model)
             optimize_detr_training(model)
+            optimize_assignment(model)
         if any(
             type(m).__module__ == "up.tasks.det.plugins.pap.postprocess"
             for m in model.modules()
