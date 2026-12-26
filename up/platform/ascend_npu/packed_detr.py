@@ -10,10 +10,8 @@ from torchvision.models.resnet import Bottleneck
 
 from up.utils.general.log_helper import default_logger as logger
 
-from .compiler import active_stream
 from .cube_conv import build_cube
-from .packed_conv import bake, pack, unpack
-from .packed_resnet import build_residual
+from .packed_conv import bake, pack, pack_weight, unpack
 
 
 def _layers(body):
@@ -32,7 +30,7 @@ def _layers(body):
             yield (
                 bake(block.conv1, hf32=True, relu=True),
                 bake(block.conv2, hf32=True, relu=True),
-                bake(block.conv3, hf32=True),
+                bake(block.conv3, hf32=True, relu=True),
                 projection,
             )
 
@@ -56,10 +54,12 @@ def pack_detector(body, incompatible_keys):
         blocks = tuple(_layers(body))
     except (ValueError, KeyError):
         return
-    add = build_residual()
-    if add is None or build_cube() is None:
+    if build_cube() is None:
         return
     device = body.conv1.weight.device
+    identity = pack_weight(
+        torch.eye(128, device=device, dtype=torch.float32).view(128, 128, 1, 1)
+    )
     disabled = False
 
     def features(x):
@@ -87,17 +87,7 @@ def pack_detector(body, incompatible_keys):
                 z = pack(body.maxpool(body.relu(body.bn1(body.conv1(x)))))
                 for a, b, c, projection in blocks:
                     skip = projection(z) if projection else z
-                    value = c(b(a(z)))
-                    if value.shape != skip.shape:
-                        raise ValueError("Unexpected residual shape")
-                    z = torch.empty_like(value)
-                    add(
-                        active_stream(),
-                        value.data_ptr(),
-                        skip.data_ptr(),
-                        z.data_ptr(),
-                        z.numel(),
-                    )
+                    z = c(b(a(z)), residual=(skip, identity))
                 return OrderedDict([("0", unpack(z))])
         except (RuntimeError, ValueError) as exc:
             disabled = True

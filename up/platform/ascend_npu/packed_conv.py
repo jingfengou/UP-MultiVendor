@@ -155,11 +155,23 @@ def pack_weight(weight):
     )
 
 
-def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False, relu=False):
+def _launch(
+    x,
+    weight,
+    bias,
+    y,
+    shape,
+    dx=None,
+    dw=None,
+    *,
+    hf32=False,
+    relu=False,
+    residual=None,
+):
     if dx is None and dw is None:
-        if convolve(x, weight, bias, y, shape, hf32=hf32, relu=relu):
+        if convolve(x, weight, bias, y, shape, hf32=hf32, relu=relu, residual=residual):
             return
-        if hf32:
+        if hf32 or residual is not None:
             # The fallback executor need not honor HF32 for blocked tensors.
             raise ValueError("No native HF32 tile for this filter")
     launch = build_conv()
@@ -178,7 +190,7 @@ def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False, relu=Fal
         y.relu_()
 
 
-def _conv(x, weight, bias, spec, *, hf32=False, relu=False):
+def _conv(x, weight, bias, spec, *, hf32=False, relu=False, residual=None):
     c, o, k, s, p = spec
     if k == 1 and s == 2:
         # Only even positions contribute to an unpadded 1x1 projection.
@@ -195,7 +207,16 @@ def _conv(x, weight, bias, spec, *, hf32=False, relu=False):
     ):
         raise ValueError("Incompatible CANN activation layout")
     y = x.new_empty((n, o // 8, (h + 2 * p - k) // s + 1, (w + 2 * p - k) // s + 1, 8))
-    _launch(x, weight, bias, y, (n, c, h, w, o, k, s, p), hf32=hf32, relu=relu)
+    _launch(
+        x,
+        weight,
+        bias,
+        y,
+        (n, c, h, w, o, k, s, p),
+        hf32=hf32,
+        relu=relu,
+        residual=residual,
+    )
     return y
 
 
