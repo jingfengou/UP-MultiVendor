@@ -150,6 +150,10 @@ class Backend(RuntimeBackend):
                 from .pap_loss import optimize_pap_loss
                 from .pap_targets import build_iou, roi_targets, rpn_targets
 
+                if not self._allow_internal_format:
+                    from .pap_backbone import optimize_pap_backbone
+
+                    optimize_pap_backbone(model)
                 optimize_pap_loss(model)
                 if build_iou() is not None:
                     self.native_ops.rpn_targets = rpn_targets

@@ -19,6 +19,7 @@ _SOURCE = r"""
 namespace up_packed {
 using namespace op;
 using Dims = std::initializer_list<int64_t>;
+OP_TYPE_REGISTER(BNInfer);
 OP_TYPE_REGISTER(Conv2D);
 OP_TYPE_REGISTER(Conv2DBackpropInput);
 OP_TYPE_REGISTER(Conv2DBackpropFilter);
@@ -116,13 +117,58 @@ extern "C" int64_t packed_conv(void* stream, void* x, void* weight, void* bias, 
         return -2;
     }
 }
+extern "C" int64_t fixed_stats(void* stream, void* x, void* y, void* gamma, void* beta,
+                                void* mean, void* var, void* scratch, uint64_t capacity,
+                                int n, int c, int h, int w, float eps) {
+    try {
+        const auto fmt = ACL_FORMAT_NC1HWC0;
+        const Dims im{n,c,h,w}, in{n,c/8,h,w,8}, channels{1,c,1,1}, stat{1,c/8,1,1,8};
+        Tensor X(x, im, in, fmt), Y(y, im, in, fmt);
+        Tensor G(gamma, channels, stat, fmt), B(beta, channels, stat, fmt);
+        Tensor M(mean, channels, stat, fmt), V(var, channels, stat, fmt);
+        auto execution = CREATE_EXECUTOR();
+        auto executor = execution.get();
+        if (!executor) return -1;
+        int rc = ADD_TO_LAUNCHER_LIST_AICORE(BNInfer,
+            OP_INPUT(X.view, G.view, B.view, M.view, V.view), OP_OUTPUT(Y.view), OP_ATTR(eps));
+        if (rc) return -rc;
+        const auto bytes = executor->GetWorkspaceSize();
+        if (bytes > capacity) return bytes;
+        aclOpExecutor* op = nullptr;
+        execution.ReleaseTo(&op);
+        return -static_cast<int64_t>(CommonOpExecutorRun(scratch, bytes, op, stream));
+    } catch (const std::exception&) {
+        return -2;
+    }
+}
 }
 """
 
 
 @lru_cache(maxsize=1)
+def _library():
+    return compile_host(_SOURCE, "packed_conv", opdev=True)
+
+
+@lru_cache(maxsize=1)
+def build_stats():
+    lib = _library()
+    if lib is None or not _get_stream():
+        return None
+    fn = lib.fixed_stats
+    fn.argtypes = (
+        [ctypes.c_void_p] * 8
+        + [ctypes.c_uint64]
+        + [ctypes.c_int] * 4
+        + [ctypes.c_float]
+    )
+    fn.restype = ctypes.c_int64
+    return fn
+
+
+@lru_cache(maxsize=1)
 def build_conv():
-    lib = compile_host(_SOURCE, "packed_conv", opdev=True)
+    lib = _library()
     if lib is None or not _get_stream():
         return None
     fn = lib.packed_conv
@@ -257,3 +303,43 @@ def bake(module, hf32=False, *, relu=False):
     return partial(
         _conv, weight=pack_weight(weight), bias=bias, spec=spec, hf32=hf32, relu=relu
     )
+
+
+class Packed(torch.autograd.Function):
+    """C8 activations, original OIHW parameters, and FP32 gradient accumulation."""
+
+    @staticmethod
+    def forward(ctx, x, weight, stride, padding):
+        o, c, k, _ = weight.shape
+        if (
+            weight.dtype != torch.float32
+            or weight.device != x.device
+            or not weight.is_contiguous()
+        ):
+            raise ValueError("Expected a planar FP32 convolution filter")
+        ctx.shape = (len(x), c, x.size(2), x.size(3), o, k, stride, padding)
+        blocked = pack_weight(weight)
+        ctx.save_for_backward(x, weight, blocked)
+        return _conv(x, blocked, None, (c, o, k, stride, padding))
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight, blocked = ctx.saved_tensors
+        _, c, _, _, o, k, _, _ = ctx.shape
+        g = grad.contiguous()
+        want_input, want_weight = ctx.needs_input_grad[:2]
+        dx = torch.empty_like(x) if want_input and k != 1 else None
+        dw = torch.empty_like(blocked) if want_weight else None
+        if dx is not None or dw is not None:
+            _launch(x, blocked, None, g, ctx.shape, dx, dw)
+        if want_input and k == 1:
+            # Strided projections are sampled before entering this function.
+            transposed = pack_weight(weight.transpose(0, 1).contiguous())
+            dx = _conv(g, transposed, None, (o, c, 1, 1, 0))
+        if dw is not None:
+            dw = (
+                dw.view(c // 8, k, k, o // 16, 16, 8)
+                .permute(3, 4, 0, 5, 1, 2)
+                .reshape_as(weight)
+            )
+        return dx, dw, None, None
