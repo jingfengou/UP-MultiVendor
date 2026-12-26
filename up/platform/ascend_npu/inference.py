@@ -171,3 +171,7 @@ def prepare_detection(model):
         else:
             continue
         body.register_load_state_dict_post_hook(_fold_frozen)
+        if isinstance(module, OfficialDetr):
+            from .packed_detr import pack_detector
+
+            body.register_load_state_dict_post_hook(pack_detector)

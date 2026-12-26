@@ -181,10 +181,15 @@ extern "C" void r50_stem(void* stream,unsigned char* x,unsigned char*y,unsigned 
 
 
 @lru_cache(maxsize=1)
-def _kernels():
-    add = compile_kernel(
+def build_residual():
+    return compile_kernel(
         _ADD_RELU, "add_relu", [ctypes.c_void_p] * 4 + [ctypes.c_uint32]
     )
+
+
+@lru_cache(maxsize=1)
+def _kernels():
+    add = build_residual()
     pool = compile_kernel(_STEM, "r50_stem", [ctypes.c_void_p] * 3 + [ctypes.c_uint32])
     return add, pool
 
