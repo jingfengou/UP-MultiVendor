@@ -1,5 +1,7 @@
 """Static Ascend execution of the original YOLO26 MuSGD transform."""
 
+from collections import defaultdict
+
 import torch
 
 from up.utils.general.log_helper import default_logger as logger
@@ -51,6 +53,51 @@ class MuonGraph:
         self.graph.replay()
         # MuSGD consumes every result before the next group reuses this workspace.
         return self.outputs
+
+    @staticmethod
+    def step_group(optimizer, group, transformed):
+        """Batch only the SGD arithmetic, preserving per-parameter LR and Muon order."""
+        params = group["params"]
+        if group["use_muon"] and (
+            transformed is None or len(params) != len(transformed)
+        ):
+            return False
+        key = "momentum_buffer_SGD" if group["use_muon"] else "momentum_buffer"
+        if not params or any(
+            p.grad is None
+            or p.device.type != "npu"
+            or p.dtype != torch.float32
+            or p.device != params[0].device
+            or p.grad.is_sparse
+            or key not in optimizer.state[p]
+            for p in params
+        ):
+            return False
+        batches = defaultdict(list)
+        for i, p in enumerate(params):
+            lr = optimizer._lr(group, i)
+            if group["use_muon"]:
+                grad = p.grad
+                update = transformed[i].mul_(
+                    max(1, grad.size(-2) / grad.size(-1)) ** 0.5
+                )
+                p.add_(update.reshape_as(p), alpha=-(lr * optimizer.muon))
+                lr *= optimizer.sgd
+            batches[lr].append((p, p.grad, optimizer.state[p][key]))
+        momentum = group["momentum"]
+        for lr, batch in batches.items():
+            weights, grads, buffers = map(list, zip(*batch, strict=True))
+            if group["weight_decay"]:
+                grads = torch._foreach_add(grads, weights, alpha=group["weight_decay"])
+            torch._foreach_mul_(buffers, momentum)
+            torch._foreach_add_(buffers, grads)
+            updates = (
+                torch._foreach_add(grads, buffers, alpha=momentum)
+                if group["nesterov"]
+                else buffers
+            )
+            torch._foreach_add_(weights, updates, alpha=-lr)
+        return True
 
 
 def try_ema(targets, sources, decay):
