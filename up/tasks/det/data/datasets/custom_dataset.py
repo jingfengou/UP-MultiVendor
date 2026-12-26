@@ -1,66 +1,58 @@
 from __future__ import division
 
-import copy
-
 # Standard Library
 import json
-import os
-import pickle as pk
 from collections import Counter, defaultdict
 
 # Import from third library
 import cv2
 import numpy as np
 import torch
+import copy
 from easydict import EasyDict
-from torch.nn.modules.utils import _pair
+import os
+import pickle as pk
 
-from up.data.data_utils import (
-    count_dataset_size,
-    fake_metas_func,
-    get_image_size,
-    get_rank_indices,
-    search_folder_and_save,
-    test_resume_init,
-)
-from up.data.datasets.base_dataset import BaseDataset
-from up.data.image_reader import get_cur_image_dir
-from up.utils.env.dist_helper import barrier, env
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.petrel_helper import PetrelHelper
 from up.utils.general.registry_factory import DATASET_REGISTRY
+from up.utils.env.dist_helper import env, barrier
+from up.data.image_reader import get_cur_image_dir
+from up.data.datasets.base_dataset import BaseDataset
+from up.data.data_utils import get_image_size
+from torch.nn.modules.utils import _pair
+from up.utils.general.petrel_helper import PetrelHelper
+from up.data.data_utils import count_dataset_size, get_rank_indices
+from up.data.data_utils import test_resume_init, search_folder_and_save, fake_metas_func
+
 
 # TODO: Check GPU usage after move this setting down from upper line
 cv2.ocl.setUseOpenCL(False)
 
 
-__all__ = ["CustomDataset", "RankCustomDataset"]
+__all__ = ['CustomDataset', 'RankCustomDataset']
 
 
-@DATASET_REGISTRY.register("custom")
+@DATASET_REGISTRY.register('custom')
 class CustomDataset(BaseDataset):
-    def __init__(
-        self,
-        meta_file,
-        image_reader,
-        transformer,
-        num_classes,
-        class_names=None,
-        evaluator=None,
-        label_mapping=None,
-        cache=None,
-        clip_box=True,
-        cross_cfg=None,
-        check_label=False,
-        inference_cfg=None,
-    ):
+    def __init__(self,
+                 meta_file,
+                 image_reader,
+                 transformer,
+                 num_classes,
+                 class_names=None,
+                 evaluator=None,
+                 label_mapping=None,
+                 cache=None,
+                 clip_box=True,
+                 cross_cfg=None,
+                 check_label=False,
+                 inference_cfg=None):
         super(CustomDataset, self).__init__(
             meta_file,
             image_reader,
             transformer,
             evaluator=evaluator,
-            class_names=class_names,
-        )
+            class_names=class_names)
 
         self._num_classes = num_classes
         if class_names is None:
@@ -83,9 +75,9 @@ class CustomDataset(BaseDataset):
             self.aspect_ratios = [1] * len(self.metas)
         self.cache = cache
         if self.cache is not None:
-            cache_dir = self.cache.get("cache_dir", "./")
+            cache_dir = self.cache.get('cache_dir', './')
             os.makedirs(cache_dir, exist_ok=True)
-            cache_name = self.cache.get("cache_name", "cache.pkl")
+            cache_name = self.cache.get('cache_name', 'cache.pkl')
             cache_file = os.path.join(cache_dir, cache_name)
             if not os.path.exists(cache_file):
                 self.cache_image = {}
@@ -99,7 +91,6 @@ class CustomDataset(BaseDataset):
 
     def cache_dataset(self):
         from multiprocessing.pool import ThreadPool
-
         NUM_THREADs = min(8, os.cpu_count())
         pool = ThreadPool(NUM_THREADs)
         pool.map(self.set_cache_images, self.metas)
@@ -110,9 +101,8 @@ class CustomDataset(BaseDataset):
         # assert self.server_cfg is None, 'server mode is not support for get_image_classes'
         data = self.metas[img_index]
         return [
-            ins["label"]
-            for ins in data["instances"]
-            if not ins.get("is_ignored", False)
+            ins['label']
+            for ins in data['instances'] if not ins.get('is_ignored', False)
         ]
 
     @property
@@ -124,17 +114,17 @@ class CustomDataset(BaseDataset):
         _images_per_list = defaultdict(list)
         self._num_images_per_list = Counter()
         for img_idx, img_anns in enumerate(self.metas):
-            image_source = img_anns.get("image_source", 0)
+            image_source = img_anns.get('image_source', 0)
             _images_per_list[image_source].append(img_idx)
             self._num_images_per_list += Counter([image_source])
         return _images_per_list
 
     @property
     def num_images_per_list(self):
-        if not hasattr(self, "_num_images_per_list"):
+        if not hasattr(self, '_num_images_per_list'):
             self._num_images_per_list = Counter()
             for _, img_anns in enumerate(self.metas):
-                image_source = img_anns.get("image_source", 0)
+                image_source = img_anns.get('image_source', 0)
                 self._num_images_per_list += Counter([image_source])
         return self._num_images_per_list
 
@@ -142,13 +132,10 @@ class CustomDataset(BaseDataset):
     def images_per_class(self):
         image_list_per_class = defaultdict(list)
         for img_idx, img_anns in enumerate(self.metas):
-            labels = set(
-                [
-                    ins["label"]
-                    for ins in img_anns["instances"]
-                    if not ins.get("is_ignored", False)
-                ]
-            )
+            labels = set([
+                ins['label']
+                for ins in img_anns['instances'] if not ins.get('is_ignored', False)
+            ])
             for label in labels:
                 image_list_per_class[label].append(img_idx)
         return image_list_per_class
@@ -157,93 +144,82 @@ class CustomDataset(BaseDataset):
         self._num_images_per_class = Counter()
         self._num_instances_per_class = Counter()
         for img_anns in self.metas:
-            instance_counter = Counter(
-                [
-                    ins["label"]
-                    for ins in img_anns["instances"]
-                    if not ins.get("is_ignored", False)
-                ]
-            )
+            instance_counter = Counter([
+                ins['label']
+                for ins in img_anns['instances'] if not ins.get('is_ignored', False)
+            ])
             self._num_instances_per_class += instance_counter
             self._num_images_per_class += Counter(instance_counter.keys())
 
     @property
     def num_instances_per_class(self):
-        if not hasattr(self, "_num_instances_per_class"):
+        if not hasattr(self, '_num_instances_per_class'):
             self.take_a_look()
         return self._num_instances_per_class
 
     @property
     def num_images_per_class(self):
-        if not hasattr(self, "_num_images_per_class"):
+        if not hasattr(self, '_num_images_per_class'):
             self.take_a_look()
         return self._num_images_per_class
 
     def set_cache_images(self, data):
-        filename = data["filename"]
-        image_dir = get_cur_image_dir(
-            self.image_reader.image_dir, data.get("image_source", 0)
-        )
+        filename = data['filename']
+        image_dir = get_cur_image_dir(self.image_reader.image_dir, data.get('image_source', 0))
         filename = os.path.join(image_dir, filename)
         with open(filename, "rb") as f:
             img = np.frombuffer(f.read(), np.uint8)
-            if "tar_size" in self.cache:
+            if 'tar_size' in self.cache:
                 img = cv2.imdecode(img, cv2.IMREAD_COLOR)
-                img = self.resize_img(img, self.cache["tar_size"])
-                img = cv2.imencode(".jpg")[1]
+                img = self.resize_img(img, self.cache['tar_size'])
+                img = cv2.imencode('.jpg')[1]
             self.cache_image[filename] = img
 
     def resize_img(self, img, tar_size):
         interp = cv2.INTER_LINEAR
         h0, w0 = img.shape[:2]  # orig hw
-        r = min(1.0 * tar_size[0] / h0, 1.0 * tar_size[1] / w0)
+        r = min(1. * tar_size[0] / h0, 1. * tar_size[1] / w0)
         if r != 1:
             img = cv2.resize(img, (int(w0 * r), int(h0 * r)), interpolation=interp)
         return img
 
     def _check_label(self):
         for meta in self.metas:
-            instances = meta.get("instances", [])
+            instances = meta.get('instances', [])
             for instance in instances:
                 if "label" in instance:
-                    assert instance["label"] < self.num_classes
+                    assert instance['label'] < self.num_classes
 
     def get_cache_image(self, data):
-        image_dir = get_cur_image_dir(
-            self.image_reader.image_dir, data.get("image_source", 0)
-        )
-        filename = os.path.join(image_dir, data["filename"])
+        image_dir = get_cur_image_dir(self.image_reader.image_dir, data.get('image_source', 0))
+        filename = os.path.join(image_dir, data['filename'])
         return self.cache_image[filename]
 
     def _inference_init(self):
-        test_resume = self.inference_cfg.get("test_resume", None)
+        test_resume = self.inference_cfg.get('test_resume', None)
         if test_resume is not None:
-            resume_dir = test_resume.get("resume_dir", "results_dir")
-            rank_set = test_resume.get("rank_set", False)
-            indicator = test_resume.get("indicator", "image_id")
+            resume_dir = test_resume.get('resume_dir', 'results_dir')
+            rank_set = test_resume.get('rank_set', False)
+            indicator = test_resume.get('indicator', 'image_id')
             self.test_resume = True
-            self.done_imgs = test_resume_init(
-                resume_dir, env.world_size, env.rank, rank_set, indicator
-            )
+            self.done_imgs = test_resume_init(resume_dir, env.world_size, env.rank, rank_set, indicator)
         else:
             self.test_resume = False
             self.done_imgs = set()
 
-        infer_from = self.inference_cfg.get("inference_from", None)
+        infer_from = self.inference_cfg.get('inference_from', None)
         if infer_from is not None:
-            logger.info("You inference results from a imagepaths file or images folder")
-            write_path = self.inference_cfg.get("fake_meta_save_path", "fake_path.json")
+            logger.info('You inference results from a imagepaths file or images folder')
+            write_path = self.inference_cfg.get('fake_meta_save_path', 'fake_path.json')
             if env.is_master():
                 if os.path.isdir(infer_from):
-                    inference_files = self.inference_cfg.get(
-                        "folder_images_save_path", "imagepaths.txt"
-                    )
+                    inference_files = self.inference_cfg.get('folder_images_save_path', 'imagepaths.txt')
                     search_folder_and_save(infer_from, inference_files)
                 elif os.path.isfile(infer_from):
                     inference_files = infer_from
                 else:
                     raise NotImplementedError
-                fake_metas_func(inference_files, "det", write_path=write_path)
+                fake_metas_func(inference_files, 'det', write_path=write_path)
             barrier()
             self.meta_file = write_path
 
@@ -252,42 +228,33 @@ class CustomDataset(BaseDataset):
             self.meta_file = [self.meta_file]
         # cross training cfg
         if self.cross_cfg is not None:
-            self.label_mapping = self.cross_cfg.get("label_mapping", [[]])
+            self.label_mapping = self.cross_cfg.get('label_mapping', [[]])
             neg_targets = self.cross_cfg.get("neg_targets")
         for idx, meta_file in enumerate(self.meta_file):
             with PetrelHelper.open(meta_file) as f:
                 for line in f:
                     data = json.loads(line)
-                    if data["filename"] in self.done_imgs:
+                    if data['filename'] in self.done_imgs:
                         continue
                     if self.label_mapping is not None:
                         if self.cross_cfg is not None:
-                            data = self.set_label_mapping(
-                                data, self.label_mapping[idx], neg_targets[idx]
-                            )
-                            data["image_source"] = self.cross_cfg.get(
-                                "image_sources", range(len(self.meta_file))
-                            )[idx]
+                            data = self.set_label_mapping(data, self.label_mapping[idx], neg_targets[idx])
+                            data['image_source'] = self.cross_cfg.get('image_sources', range(len(self.meta_file)))[idx]
                         else:
-                            data = self.set_label_mapping(
-                                data, self.label_mapping[idx], 0
-                            )
-                            data["image_source"] = idx
+                            data = self.set_label_mapping(data, self.label_mapping[idx], 0)
+                            data['image_source'] = idx
                     else:
-                        data["image_source"] = idx
+                        data['image_source'] = idx
                     self.metas.append(data)
-                    if "image_height" not in data or "image_width" not in data:
-                        logger.warning(
-                            "image size is not provided, set aspect grouping to 1."
-                        )
+                    if 'image_height' not in data or 'image_width' not in data:
+                        logger.warning('image size is not provided, '
+                                       'set aspect grouping to 1.')
                         self.aspect_ratios.append(1.0)
                     else:
-                        self.aspect_ratios.append(
-                            data["image_height"] / data["image_width"]
-                        )
+                        self.aspect_ratios.append(data['image_height'] / data['image_width'])
 
     def set_label_mapping(self, data, label_mapping, neg_target):
-        instances = data["instances"]
+        instances = data['instances']
         data["neg_target"] = neg_target
         for instance in instances:
             if instance.get("is_ignored", False):  # ingore region we don't need mapping
@@ -301,10 +268,10 @@ class CustomDataset(BaseDataset):
         return data
 
     def dump(self, output):
-        image_info = output["image_info"]
-        bboxes = self.tensor2numpy(output["dt_bboxes"])
-        image_ids = output["image_id"]
-        image_sources = output.get("image_sources", [0] * len(image_info))
+        image_info = output['image_info']
+        bboxes = self.tensor2numpy(output['dt_bboxes'])
+        image_ids = output['image_id']
+        image_sources = output.get('image_sources', [0] * len(image_info))
         out_res = []
         for b_ix in range(len(image_info)):
             info = image_info[b_ix]
@@ -333,13 +300,13 @@ class CustomDataset(BaseDataset):
                 bbox = img_bboxes[i].copy()
                 score = float(box_score)
                 res = {
-                    "height": height,
-                    "width": width,
-                    "image_id": img_id,
-                    "bbox": bbox[1 : 1 + 4].tolist(),
-                    "score": score,
-                    "label": int(cls),
-                    "image_source": int(image_sources[b_ix]),
+                    'height': height,
+                    'width': width,
+                    'image_id': img_id,
+                    'bbox': bbox[1: 1 + 4].tolist(),
+                    'score': score,
+                    'label': int(cls),
+                    'image_source': int(image_sources[b_ix])
                 }
                 out_res.append(res)
         return out_res
@@ -348,17 +315,18 @@ class CustomDataset(BaseDataset):
         return len(self.metas)
 
     def get_input(self, idx):
-        """parse annotation into input dict"""
+        """parse annotation into input dict
+        """
         data = self.metas[idx]
         data = copy.deepcopy(data)
-        img_id = filename = data["filename"]
+        img_id = filename = data['filename']
         gt_bboxes = []
         ig_bboxes = []
-        for instance in data.get("instances", []):
-            if instance["is_ignored"]:
-                ig_bboxes.append(instance["bbox"])
+        for instance in data.get('instances', []):
+            if instance['is_ignored']:
+                ig_bboxes.append(instance['bbox'])
             else:
-                gt_bboxes.append(instance["bbox"] + [instance["label"]])
+                gt_bboxes.append(instance['bbox'] + [instance['label']])
 
         if len(ig_bboxes) == 0:
             ig_bboxes = self._fake_zero_data(1, 4)
@@ -372,30 +340,26 @@ class CustomDataset(BaseDataset):
             if self.cache is not None:
                 img = self.get_cache_image(data)
                 img = cv2.imdecode(img, cv2.IMREAD_COLOR)
-                if self.image_reader.color_mode != "BGR":
-                    cvt_color = getattr(
-                        cv2, "COLOR_BGR2{}".format(self.image_reader.color_mode)
-                    )
+                if self.image_reader.color_mode != 'BGR':
+                    cvt_color = getattr(cv2, 'COLOR_BGR2{}'.format(self.image_reader.color_mode))
                     img = cv2.cvtColor(img, cvt_color)
                 cache = True
             else:
-                img = self.image_reader(filename, data.get("image_source", 0))
+                img = self.image_reader(filename, data.get('image_source', 0))
         except:  # noqa
-            img = self.image_reader(filename, data.get("image_source", 0))
-        input = EasyDict(
-            {
-                "image": img,
-                "gt_bboxes": gt_bboxes,
-                "gt_ignores": ig_bboxes,
-                "flipped": False,
-                "filename": filename,
-                "image_id": img_id,
-                "dataset_idx": idx,
-                "neg_target": data.get("neg_target", 0),
-                "cache": cache,
-                "image_source": data.get("image_source", 0),
-            }
-        )
+            img = self.image_reader(filename, data.get('image_source', 0))
+        input = EasyDict({
+            'image': img,
+            'gt_bboxes': gt_bboxes,
+            'gt_ignores': ig_bboxes,
+            'flipped': False,
+            'filename': filename,
+            'image_id': img_id,
+            'dataset_idx': idx,
+            'neg_target': data.get('neg_target', 0),
+            'cache': cache,
+            'image_source': data.get('image_source', 0)
+        })
         return input
 
     def __getitem__(self, idx):
@@ -426,51 +390,38 @@ class CustomDataset(BaseDataset):
         input = self.get_input(idx)
         image_h, image_w = get_image_size(input.image)
         input = self.transformer(input)
-        scale_factor = input.get("scale_factor", 1)
+        scale_factor = input.get('scale_factor', 1)
 
         new_image_h, new_image_w = get_image_size(input.image)
-        pad_w, pad_h = input.get("dw", 0), input.get("dh", 0)
-        input.image_info = [
-            new_image_h,
-            new_image_w,
-            scale_factor,
-            image_h,
-            image_w,
-            input.flipped,
-            pad_w,
-            pad_h,
-        ]
+        pad_w, pad_h = input.get('dw', 0), input.get('dh', 0)
+        input.image_info = [new_image_h, new_image_w, scale_factor, image_h, image_w, input.flipped, pad_w, pad_h]
         return input
 
 
-@DATASET_REGISTRY.register("rank_custom")
+@DATASET_REGISTRY.register('rank_custom')
 class RankCustomDataset(CustomDataset):
-    def __init__(
-        self,
-        meta_file,
-        image_reader,
-        transformer,
-        num_classes,
-        class_names=None,
-        evaluator=None,
-        label_mapping=None,
-        cross_cfg=None,
-        reload_cfg={},
-        random=True,
-        check_label=False,
-        inference_cfg=None,
-    ):
-        self.mini_epoch = reload_cfg.get("mini_epoch", 1)
-        self.seed = reload_cfg.get("seed", 0)
-        self.mini_epoch_idx = reload_cfg.get("mini_epoch_idx", 0)
-        self.group = reload_cfg.get("group", 1)
+    def __init__(self,
+                 meta_file,
+                 image_reader,
+                 transformer,
+                 num_classes,
+                 class_names=None,
+                 evaluator=None,
+                 label_mapping=None,
+                 cross_cfg=None,
+                 reload_cfg={},
+                 random=True,
+                 check_label=False,
+                 inference_cfg=None):
+        self.mini_epoch = reload_cfg.get('mini_epoch', 1)
+        self.seed = reload_cfg.get('seed', 0)
+        self.mini_epoch_idx = reload_cfg.get('mini_epoch_idx', 0)
+        self.group = reload_cfg.get('group', 1)
         self.world_size = env.world_size
         self.rank = env.rank
         self.random = random
-        if (inference_cfg is not None) and (
-            inference_cfg.get("test_resume", None) is not None
-        ):
-            inference_cfg["test_resume"].update({"rank_set": True})
+        if (inference_cfg is not None) and (inference_cfg.get('test_resume', None) is not None):
+            inference_cfg['test_resume'].update({'rank_set': True})
         super(RankCustomDataset, self).__init__(
             meta_file,
             image_reader,
@@ -481,26 +432,23 @@ class RankCustomDataset(CustomDataset):
             label_mapping=label_mapping,
             cross_cfg=cross_cfg,
             check_label=check_label,
-            inference_cfg=inference_cfg,
-        )
+            inference_cfg=inference_cfg)
 
     def _normal_init(self):
         if not isinstance(self.meta_file, list):
             self.meta_file = [self.meta_file]
         if self.cross_cfg is not None:
-            self.label_mapping = self.cross_cfg.get("label_mapping", [[]])
+            self.label_mapping = self.cross_cfg.get('label_mapping', [[]])
             neg_targets = self.cross_cfg.get("neg_targets")
         dataset_sizes = count_dataset_size(self.meta_file)
-        rank_indices, rank_num_samples = get_rank_indices(
-            dataset_sizes,
-            self.group,
-            self.world_size,
-            self.mini_epoch,
-            self.rank,
-            self.mini_epoch_idx,
-            self.seed,
-            self.random,
-        )
+        rank_indices, rank_num_samples = get_rank_indices(dataset_sizes,
+                                                          self.group,
+                                                          self.world_size,
+                                                          self.mini_epoch,
+                                                          self.rank,
+                                                          self.mini_epoch_idx,
+                                                          self.seed,
+                                                          self.random)
         rank_indices = set(rank_indices)
         _index = 0
         for idx, meta_file in enumerate(self.meta_file):
@@ -508,37 +456,27 @@ class RankCustomDataset(CustomDataset):
                 for line in f:
                     if _index in rank_indices:
                         data = json.loads(line)
-                        if data["filename"] in self.done_imgs:
+                        if data['filename'] in self.done_imgs:
                             _index += 1
                             continue
                         if self.label_mapping is not None:
                             if self.cross_cfg is not None:
-                                data = self.set_label_mapping(
-                                    data, self.label_mapping[idx], neg_targets[idx]
-                                )
-                                data["image_source"] = self.cross_cfg.get(
-                                    "image_sources", range(len(self.meta_file))
-                                )[idx]
+                                data = self.set_label_mapping(data, self.label_mapping[idx], neg_targets[idx])
+                                data['image_source'] = self.cross_cfg.get(
+                                    'image_sources', range(len(self.meta_file)))[idx]
                             else:
-                                data = self.set_label_mapping(
-                                    data, self.label_mapping[idx], 0
-                                )
-                                data["image_source"] = idx
+                                data = self.set_label_mapping(data, self.label_mapping[idx], 0)
+                                data['image_source'] = idx
                         else:
-                            data["image_source"] = idx
+                            data['image_source'] = idx
                         self.metas.append(data)
-                        if "image_height" not in data or "image_width" not in data:
-                            logger.warning(
-                                "image size is not provided, set aspect grouping to 1."
-                            )
+                        if 'image_height' not in data or 'image_width' not in data:
+                            logger.warning('image size is not provided, '
+                                           'set aspect grouping to 1.')
                             self.aspect_ratios.append(1.0)
                         else:
-                            self.aspect_ratios.append(
-                                data["image_height"] / data["image_width"]
-                            )
+                            self.aspect_ratios.append(data['image_height'] / data['image_width'])
                     _index += 1
         if len(rank_indices) != rank_num_samples:
-            self.metas += self.metas[: (rank_num_samples - len(rank_indices))]
-            self.aspect_ratios += self.aspect_ratios[
-                : (rank_num_samples - len(rank_indices))
-            ]
+            self.metas += self.metas[:(rank_num_samples - len(rank_indices))]
+            self.aspect_ratios += self.aspect_ratios[:(rank_num_samples - len(rank_indices))]

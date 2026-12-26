@@ -29,7 +29,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     dc_v1.def("forward_cpu",
               &deform_conv_forward,
               "deform_conv_forward_cpu (CPU)");
-
+    
     // pybind ROIAlignPooling
     pybind11::module ra = m.def_submodule("roi_align",
                                           "roi alignment pooling");
@@ -45,7 +45,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     pa.def("forward_cuda", &psroi_align_forward_cuda, "psroi_align forward (CUDA)");
     pa.def("backward_cuda", &psroi_align_backward_cuda, "psroi_align backward (CUDA)");
     // pa.def("forward_cpu", &psroi_align_forward, "psroi_align forward (CPU)");
-
+    
     // pybind PSROIPooling
     pybind11::module pp = m.def_submodule("psroi_pooling",
                                         "position sensetive roi pooling");
@@ -90,7 +90,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     pybind11::module iou = m.def_submodule("overlaps",
                                            "calculate iou between bboxes & gts");
     iou.def("iou", &gpu_iou_overlaps, "bbox iou overlaps with gt (CUDA)");
-
+ 
     // pybind softer_nms (variance voting)
     pybind11::module softer_nms =
         m.def_submodule("softer_nms", "softer nms, variance voting");

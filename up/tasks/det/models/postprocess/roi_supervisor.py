@@ -1,32 +1,34 @@
 import torch
-
 from up.runtime import get_runtime
+from up.tasks.det.models.utils.box_sampler import build_roi_sampler
+from up.tasks.det.models.utils.matcher import build_matcher
+from up.utils.general.fp16_helper import to_float32
+from up.utils.general.registry_factory import ROI_SUPERVISOR_REGISTRY
 from up.tasks.det.models.utils.bbox_helper import (
     bbox2offset,
     bbox_iou_overlaps,
     filter_by_size,
-    offset2bbox,
+    offset2bbox
 )
-from up.tasks.det.models.utils.box_sampler import build_roi_sampler
-from up.tasks.det.models.utils.matcher import build_matcher
-from up.utils.general.fp16_helper import to_float32
 from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.registry_factory import ROI_SUPERVISOR_REGISTRY
 
-__all__ = ["RetinaSupervisor", "RpnSupervisor", "ATSSSupervisor", "RetinaOTASupervisor"]
+__all__ = [
+    'RetinaSupervisor',
+    'RpnSupervisor',
+    'ATSSSupervisor',
+    'RetinaOTASupervisor'
+]
 
 
-@ROI_SUPERVISOR_REGISTRY.register("retina")
+@ROI_SUPERVISOR_REGISTRY.register('retina')
 class RetinaSupervisor(object):
-    def __init__(
-        self,
-        allowed_border,
-        matcher,
-        sampler,
-        bbox_encode=True,
-        return_pos_inds=False,
-        filter_outside_before_match=True,
-    ):
+    def __init__(self,
+                 allowed_border,
+                 matcher,
+                 sampler,
+                 bbox_encode=True,
+                 return_pos_inds=False,
+                 filter_outside_before_match=True):
         self.filter_outside_before_match = filter_outside_before_match
         self.border = allowed_border
         self.bbox_encode = bbox_encode
@@ -54,13 +56,13 @@ class RetinaSupervisor(object):
             sample_loc_mask (ByteTensor): [B, K], binary mask, 1 for choosed positive samples, otherwise 0
         """
 
-        gt_bboxes = input["gt_bboxes"]
-        ignore_regions = input.get("gt_ignores", None)
-        image_info = input["image_info"]
+        gt_bboxes = input['gt_bboxes']
+        ignore_regions = input.get('gt_ignores', None)
+        image_info = input['image_info']
         all_anchors = torch.cat(mlvl_anchors, dim=0)
         B = len(gt_bboxes)
         K = all_anchors.shape[0]
-        neg_targets = input.get("neg_targets", None)
+        neg_targets = input.get('neg_targets', None)
         if ignore_regions is None:
             ignore_regions = [None] * B
         if neg_targets is None:
@@ -81,38 +83,29 @@ class RetinaSupervisor(object):
             img_h, img_w = image_info[b_ix][:2]
             border = self.border
             if border >= 0:
-                inside_mask = (
-                    (all_anchors[:, 0] > -border)
-                    & (all_anchors[:, 1] > -border)
-                    & (all_anchors[:, 2] < img_w + border)
-                    & (all_anchors[:, 3] < img_h + border)
-                )
+                inside_mask = ((all_anchors[:, 0] > -border)
+                               & (all_anchors[:, 1] > -border)
+                               & (all_anchors[:, 2] < img_w + border)
+                               & (all_anchors[:, 3] < img_h + border))
                 # Just for aligning performance to maskrcnn-bencharm with caffe-style ResNet,
                 # set to False will lead to ~0.2 mAP gain in coco dataset
                 if self.filter_outside_before_match:
                     inside_anchors = all_anchors[inside_mask]
                     inside_inds = torch.nonzero(inside_mask).reshape(-1)
                 else:
-                    inside_inds = torch.arange(
-                        K, dtype=torch.int64, device=all_anchors.device
-                    )
+                    inside_inds = torch.arange(K, dtype=torch.int64, device=all_anchors.device)
                     inside_anchors = all_anchors
             else:
-                inside_inds = torch.arange(
-                    K, dtype=torch.int64, device=all_anchors.device
-                )
+                inside_inds = torch.arange(K, dtype=torch.int64, device=all_anchors.device)
                 inside_anchors = all_anchors
 
             anchor_target_gt, overlaps = self.matcher.match(
-                inside_anchors, gt, ignore_regions[b_ix], return_max_overlaps=True
-            )
+                inside_anchors, gt, ignore_regions[b_ix], return_max_overlaps=True)
 
             if not self.filter_outside_before_match:
                 anchor_target_gt[~inside_mask] = self.matcher.IGNORE_TARGET
 
-            pos_inds, neg_inds = self.sampler.sample(
-                anchor_target_gt, overlaps=overlaps
-            )
+            pos_inds, neg_inds = self.sampler.sample(anchor_target_gt, overlaps=overlaps)
 
             # acquire target cls and loc for sampled anchors
             pos_anchors = inside_anchors[pos_inds]
@@ -138,46 +131,31 @@ class RetinaSupervisor(object):
             gt_inds_list.append(anchor_target_gt[pos_inds])
 
         if self.return_pos_inds:
-            return (
-                cls_target,
-                loc_target,
-                sample_cls_mask,
-                sample_loc_mask,
-                pos_inds_list,
-                gt_inds_list,
-            )
+            return cls_target, loc_target, sample_cls_mask, sample_loc_mask, pos_inds_list, gt_inds_list
         else:
             return cls_target, loc_target, sample_cls_mask, sample_loc_mask
 
 
-@ROI_SUPERVISOR_REGISTRY.register("rpn")
+@ROI_SUPERVISOR_REGISTRY.register('rpn')
 class RpnSupervisor(RetinaSupervisor):
-    """Compute targets for Region Proposal Network"""
+    """Compute targets for Region Proposal Network
+    """
 
     @torch.no_grad()
     def get_targets(self, mlvl_anchors, input, mlvl_preds=None):
-        targets = super(RpnSupervisor, self).get_targets(
-            mlvl_anchors, input, mlvl_preds
-        )
+        targets = super(RpnSupervisor, self).get_targets(mlvl_anchors, input, mlvl_preds)
         # for naive rpn, only foreground and background classes
         cls_target = torch.clamp(targets[0], max=1)
         return (cls_target, *targets[1:])
 
 
-@ROI_SUPERVISOR_REGISTRY.register("atss")
+@ROI_SUPERVISOR_REGISTRY.register('atss')
 class ATSSSupervisor(object):
-    """
+    '''
     Compuate targets for Adaptive Training Sample Selection
-    """
+    '''
 
-    def __init__(
-        self,
-        top_n=9,
-        use_centerness=False,
-        use_iou=False,
-        gt_encode=True,
-        return_gts=False,
-    ):
+    def __init__(self, top_n=9, use_centerness=False, use_iou=False, gt_encode=True, return_gts=False):
         self.top_n = top_n
         self.use_centerness = use_centerness
         self.use_iou = use_iou
@@ -194,10 +172,8 @@ class ATSSSupervisor(object):
         b = gts[:, 3] - anchors_cy
         left_right = torch.stack([_l, r], dim=1)
         top_bottom = torch.stack([t, b], dim=1)
-        centerness_target = torch.sqrt(
-            (left_right.min(dim=-1)[0] / left_right.max(dim=-1)[0])
-            * (top_bottom.min(dim=-1)[0] / top_bottom.max(dim=-1)[0])
-        )  # noqa E501
+        centerness_target = torch.sqrt((left_right.min(dim=-1)[0] / left_right.max(dim=-1)[0]) * (
+                top_bottom.min(dim=-1)[0] / top_bottom.max(dim=-1)[0]))  # noqa E501
         assert not torch.isnan(centerness_target).any()
         return centerness_target
 
@@ -228,14 +204,14 @@ class ATSSSupervisor(object):
             sample_loc_mask (ByteTensor): [B, K], binary mask, 1 for choosed positive samples, otherwise 0
         """
         INF = 100000000
-        gt_bboxes = input["gt_bboxes"]
-        ignore_regions = input.get("gt_ignores", None)
-        image_info = input.get("image_info")
+        gt_bboxes = input['gt_bboxes']
+        ignore_regions = input.get('gt_ignores', None)
+        image_info = input.get('image_info')
         num_anchors_per_level = [len(anchor) for anchor in mlvl_anchors]
         all_anchors = torch.cat(mlvl_anchors, dim=0)
         B = len(gt_bboxes)
         K = all_anchors.shape[0]
-        neg_targets = input.get("neg_targets", None)
+        neg_targets = input.get('neg_targets', None)
         if ignore_regions is None:
             ignore_regions = [None] * B
         if neg_targets is None:
@@ -267,12 +243,7 @@ class ATSSSupervisor(object):
                 gt_cx = torch.clamp(gt_cx, min=0, max=image_info[b_ix][1])
                 gt_cy = torch.clamp(gt_cy, min=0, max=image_info[b_ix][0])
                 gt_points = torch.stack((gt_cx, gt_cy), dim=1)
-                distances = (
-                    (anchor_points[:, None, :] - gt_points[None, :, :])
-                    .pow(2)
-                    .sum(-1)
-                    .sqrt()
-                )
+                distances = (anchor_points[:, None, :] - gt_points[None, :, :]).pow(2).sum(-1).sqrt()
                 # Selecting candidates based on the center distance between anchor box and object
                 candidate_idxs = []
                 star_idx = 0
@@ -280,9 +251,7 @@ class ATSSSupervisor(object):
                     end_idx = star_idx + num
                     distances_per_level = distances[star_idx:end_idx]
                     topk = min(self.top_n, num)
-                    _, topk_idxs_per_level = distances_per_level.topk(
-                        topk, dim=0, largest=False
-                    )
+                    _, topk_idxs_per_level = distances_per_level.topk(topk, dim=0, largest=False)
                     candidate_idxs.append(topk_idxs_per_level + star_idx)
                     star_idx = end_idx
                 candidate_idxs = torch.cat(candidate_idxs, dim=0)
@@ -297,18 +266,8 @@ class ATSSSupervisor(object):
                 # Limiting the final positive samples’ center to object
                 for ng in range(num_gt):
                     candidate_idxs[:, ng] += ng * anchor_num
-                e_anchors_cx = (
-                    anchors_cx.view(1, -1)
-                    .expand(num_gt, anchor_num)
-                    .contiguous()
-                    .view(-1)
-                )
-                e_anchors_cy = (
-                    anchors_cy.view(1, -1)
-                    .expand(num_gt, anchor_num)
-                    .contiguous()
-                    .view(-1)
-                )
+                e_anchors_cx = anchors_cx.view(1, -1).expand(num_gt, anchor_num).contiguous().view(-1)
+                e_anchors_cy = anchors_cy.view(1, -1).expand(num_gt, anchor_num).contiguous().view(-1)
                 candidate_idxs = candidate_idxs.view(-1)
                 _l = e_anchors_cx[candidate_idxs].view(-1, num_gt) - bbox[:, 0]
                 t = e_anchors_cy[candidate_idxs].view(-1, num_gt) - bbox[:, 1]
@@ -352,54 +311,38 @@ class ATSSSupervisor(object):
                     sample_cls_mask[b_ix][ig_inside_bbox_mask] = False
                     sample_loc_mask[b_ix][ig_inside_bbox_mask] = False
         if self.use_centerness or self.use_iou:
-            batch_anchor = all_anchors.view(1, -1, 4).expand(
-                (sample_loc_mask.shape[0], sample_loc_mask.shape[1], 4)
-            )
+            batch_anchor = all_anchors.view(1, -1, 4).expand((sample_loc_mask.shape[0], sample_loc_mask.shape[1], 4))
             sample_anchor = batch_anchor[sample_loc_mask].contiguous().view(-1, 4)
             sample_loc_target = loc_target[sample_loc_mask].contiguous().view(-1, 4)
             if sample_loc_target.numel():
                 if self.use_iou:
-                    centerness_target = self.compuate_iou_targets(
-                        sample_loc_target,
-                        sample_anchor,
-                        loc_pred[sample_loc_mask].view(-1, 4),
-                    )  # noqa
+                    centerness_target = self.compuate_iou_targets(sample_loc_target, sample_anchor, loc_pred[sample_loc_mask].view(-1, 4))  # noqa
                 else:
                     centerness_target = self.compuate_centerness_targets(
-                        sample_loc_target, sample_anchor
-                    )
+                        sample_loc_target, sample_anchor)
             else:
-                centerness_target = sample_loc_target.new_zeros(
-                    sample_loc_target.shape[0]
-                )
-            return (
-                cls_target,
-                loc_target,
-                centerness_target,
-                sample_cls_mask,
-                sample_loc_mask,
-            )
+                centerness_target = sample_loc_target.new_zeros(sample_loc_target.shape[0])
+            return cls_target, loc_target, centerness_target, sample_cls_mask, sample_loc_mask
 
         if self.return_gts:
             return cls_target, loc_target, sample_cls_mask, sample_loc_mask, gt_bboxes
         return cls_target, loc_target, sample_cls_mask, sample_loc_mask
 
 
-@ROI_SUPERVISOR_REGISTRY.register("retina_ota")
+@ROI_SUPERVISOR_REGISTRY.register('retina_ota')
 class RetinaOTASupervisor(object):
-    """
-    Compuate targets for Adaptive Training Sample Selection
-    """
 
-    def __init__(
-        self,
-        num_classes,
-        matcher,
-        use_centerness_score=False,
-        norm_on_bbox=False,
-        gt_encode=True,
-        return_gts=False,
-    ):
+    '''
+    Compuate targets for Adaptive Training Sample Selection
+    '''
+
+    def __init__(self,
+                 num_classes,
+                 matcher,
+                 use_centerness_score=False,
+                 norm_on_bbox=False,
+                 gt_encode=True,
+                 return_gts=False):
         self.matcher = build_matcher(matcher)
         self.norm_on_bbox = norm_on_bbox
         self.return_gts = return_gts
@@ -424,10 +367,8 @@ class RetinaOTASupervisor(object):
         b = gts[:, 3] - anchors_cy
         left_right = torch.stack([_l, r], dim=1)
         top_bottom = torch.stack([t, b], dim=1)
-        centerness_target = torch.sqrt(
-            (left_right.min(dim=-1)[0] / left_right.max(dim=-1)[0])
-            * (top_bottom.min(dim=-1)[0] / top_bottom.max(dim=-1)[0])
-        )  # noqa E501
+        centerness_target = torch.sqrt((left_right.min(dim=-1)[0] / left_right.max(dim=-1)[0]) * (
+                top_bottom.min(dim=-1)[0] / top_bottom.max(dim=-1)[0]))  # noqa E501
         centerness_target[torch.isnan(centerness_target)] = 0
         return centerness_target
 
@@ -451,12 +392,12 @@ class RetinaOTASupervisor(object):
             sample_cls_mask (ByteTensor): [B, K], binary mask, 1 for choosed samples, otherwise 0
             sample_loc_mask (ByteTensor): [B, K], binary mask, 1 for choosed positive samples, otherwise 0
         """
-        gt_bboxes = input["gt_bboxes"]
-        ignore_regions = input.get("gt_ignores", None)
+        gt_bboxes = input['gt_bboxes']
+        ignore_regions = input.get('gt_ignores', None)
         all_anchors = torch.cat(mlvl_anchors, dim=0)
         B = len(gt_bboxes)
         K = all_anchors.shape[0]
-        neg_targets = input.get("neg_targets", None)
+        neg_targets = input.get('neg_targets', None)
         if ignore_regions is None:
             ignore_regions = [None] * B
         if neg_targets is None:
@@ -470,8 +411,8 @@ class RetinaOTASupervisor(object):
         mlvl_preds = [torch.cat(preds, dim=-1) for preds in mlvl_preds]
         mlvl_preds = torch.cat(mlvl_preds, dim=1)
 
-        gt_bboxes = input["gt_bboxes"]
-        strides = input["strides"]
+        gt_bboxes = input['gt_bboxes']
+        strides = input['strides']
         # image_info = input.get('image_info')
 
         num_anchors_per_level = [len(anchor) for anchor in mlvl_anchors]
@@ -484,7 +425,7 @@ class RetinaOTASupervisor(object):
         B = len(gt_bboxes)
 
         K = all_anchors.shape[0]
-        neg_targets = input.get("neg_targets", None)
+        neg_targets = input.get('neg_targets', None)
         num_fgs = 0.0
         for b_ix in range(B):
             gts, _ = filter_by_size(gt_bboxes[b_ix], min_size=1)
@@ -494,22 +435,14 @@ class RetinaOTASupervisor(object):
                 continue
             else:
                 try:
-                    img_size = input["image_info"][b_ix][:2]
-                    num_fg, gt_matched_classes, matched_gt_inds, fg_mask = (
-                        self.matcher.match(
-                            gts,
-                            preds,
-                            anchor_points,
-                            all_anchors,
-                            num_anchors_per_level,
-                            strides,
-                            img_size=img_size,
-                            use_centerness_score=self.use_centerness,
-                        )
-                    )
+                    img_size = input['image_info'][b_ix][:2]
+                    num_fg, gt_matched_classes, matched_gt_inds, fg_mask = \
+                        self.matcher.match(gts, preds, anchor_points, all_anchors,
+                                           num_anchors_per_level, strides, img_size=img_size,
+                                           use_centerness_score=self.use_centerness)
                 except RuntimeError as error:
                     # Do not disguise an unsupported vendor operator as an OOM.
-                    if "out of memory" not in str(error).lower():
+                    if 'out of memory' not in str(error).lower():
                         raise
                     logger.info(
                         "OOM RuntimeError is raised due to the huge memory cost during label assignment. \
@@ -517,19 +450,10 @@ class RetinaOTASupervisor(object):
                            try to reduce the batch size or image size."
                     )
                     get_runtime().module.empty_cache()
-                    num_fg, gt_matched_classes, matched_gt_inds, fg_mask = (
-                        self.matcher.match(
-                            gts,
-                            preds,
-                            anchor_points,
-                            all_anchors,
-                            num_anchors_per_level,
-                            strides,
-                            img_size=img_size,
-                            mode="cpu",
-                            use_centerness_score=self.use_centerness,
-                        )
-                    )
+                    num_fg, gt_matched_classes, matched_gt_inds, fg_mask = \
+                        self.matcher.match(gts, preds, anchor_points, all_anchors,
+                                           num_anchors_per_level, strides, img_size=img_size, mode='cpu',
+                                           use_centerness_score=self.use_centerness)
 
                 if num_fg == 0:
                     cls_targets[b_ix][:] = neg_targets[b_ix]
@@ -565,25 +489,15 @@ class RetinaOTASupervisor(object):
 
         if self.use_centerness:
             batch_anchor = all_anchors.view(1, -1, 4).expand(
-                (sample_loc_mask.shape[0], sample_loc_mask.shape[1], 4)
-            )
+                (sample_loc_mask.shape[0], sample_loc_mask.shape[1], 4))
             sample_anchor = batch_anchor[sample_loc_mask].contiguous().view(-1, 4)
             sample_loc_target = loc_targets[sample_loc_mask].contiguous().view(-1, 4)
             if sample_loc_target.numel():
                 centerness_target = self.compuate_centerness_targets(
-                    sample_loc_target, sample_anchor
-                )
+                    sample_loc_target, sample_anchor)
             else:
-                centerness_target = sample_loc_target.new_zeros(
-                    sample_loc_target.shape[0]
-                )
-            return (
-                cls_targets,
-                loc_targets,
-                centerness_target,
-                sample_cls_mask,
-                sample_loc_mask,
-            )
+                centerness_target = sample_loc_target.new_zeros(sample_loc_target.shape[0])
+            return cls_targets, loc_targets, centerness_target, sample_cls_mask, sample_loc_mask
 
         return cls_targets, loc_targets, sample_cls_mask, sample_loc_mask
 

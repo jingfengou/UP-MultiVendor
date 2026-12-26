@@ -2,10 +2,9 @@
 
 
 from typing import List, Optional
-
 import torch
-import torch.distributed as dist
 from torch import Tensor
+import torch.distributed as dist
 
 
 def _max_by_axis(the_list):
@@ -43,6 +42,7 @@ class NestedTensor(object):
 def nested_tensor_from_tensor_list(tensor_list: List[Tensor]):
     # TODO make this more general
     if tensor_list[0].ndim == 3:
+
         # TODO make it support different-sized images
         max_size = _max_by_axis([list(img.shape) for img in tensor_list])
         # min_size = tuple(min(s) for s in zip(*[img.shape for img in tensor_list]))
@@ -54,9 +54,9 @@ def nested_tensor_from_tensor_list(tensor_list: List[Tensor]):
         mask = torch.ones((b, h, w), dtype=torch.bool, device=device)
         for img, pad_img, m in zip(tensor_list, tensor, mask):
             pad_img[: img.shape[0], : img.shape[1], : img.shape[2]].copy_(img)
-            m[: img.shape[1], : img.shape[2]] = False
+            m[: img.shape[1], :img.shape[2]] = False
     else:
-        raise ValueError("not supported")
+        raise ValueError('not supported')
     return NestedTensor(tensor, mask)
 
 

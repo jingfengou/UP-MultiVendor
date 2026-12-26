@@ -1,11 +1,9 @@
 # 这里只保留数据类型转换工具，AMP 的启停和 GradScaler 由 Runner 管理。
 # Standard Library
 from collections.abc import Iterable, Mapping
-
 import numpy as np
 import torch
 import torch.nn
-
 from .global_flag import FP16_FLAG
 
 
@@ -22,16 +20,12 @@ def to_float32(func):
                 return x.to(dtype=torch.float32)
             else:
                 return x
-        elif isinstance(x, str) or isinstance(
-            x, bytes
-        ):  # there is a dead loop when x is a str with len(x)=1n
+        elif isinstance(x, str) or isinstance(x, bytes):  # there is a dead loop when x is a str with len(x)=1n
             return x
-        elif isinstance(
-            x, np.ndarray
-        ):  # numpy recommends building array by calling np.array
+        elif isinstance(x, np.ndarray):  # numpy recommends building array by calling np.array
             return np.array(list(map(recursive_to, x)))
         elif isinstance(x, Mapping):
-            return type(x)({k: recursive_to(v) for k, v in x.items()})
+            return type(x)({k : recursive_to(v) for k, v in x.items()})
         elif isinstance(x, Iterable):
             return type(x)(list(map(recursive_to, x)))
         else:

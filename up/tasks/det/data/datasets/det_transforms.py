@@ -3,59 +3,58 @@ from __future__ import division
 # Standard Library
 import copy
 import math
-import numbers
-import random
-import sys
 from collections.abc import Sequence
+import torchvision.transforms as transforms
+import numbers
+import sys
+from PIL import Image
 
 # Import from third library
 import cv2
 import numpy as np
+import random
 import torch
 import torch.nn.functional as F
-import torchvision.transforms as transforms
-from PIL import Image
 from torch.nn.modules.utils import _pair
 from torchvision.transforms import functional as TF
 from torchvision.transforms.functional import (
     adjust_brightness,
     adjust_contrast,
     adjust_hue,
-    adjust_saturation,
+    adjust_saturation
 )
-
-from up.data.data_utils import (
-    coin_tossing,
-    get_image_size,
-    is_numpy_image,
-    is_pil_image,
-)
+from up.utils.general.registry_factory import AUGMENTATION_REGISTRY, BATCHING_REGISTRY
+from up.utils.general.global_flag import ALIGNED_FLAG
 from up.data.datasets.transforms import (
     Augmentation,
-    check_fake_gt,
     has_gt_bboxes,
     has_gt_ignores,
     has_gt_keyps,
     has_gt_masks,
     has_gt_semantic_seg,
+    check_fake_gt
 )
-from up.utils.general.global_flag import ALIGNED_FLAG
-from up.utils.general.registry_factory import AUGMENTATION_REGISTRY, BATCHING_REGISTRY
+from up.data.data_utils import (
+    coin_tossing,
+    get_image_size,
+    is_numpy_image,
+    is_pil_image
+)
 
 # TODO: Check GPU usage after move this setting down from upper line
 cv2.ocl.setUseOpenCL(False)
 
 
 __all__ = [
-    "Flip",
-    "KeepAspectRatioResize",
-    "KeepAspectRatioResizeMax",
-    "BatchPad",
-    "ImageExpand",
-    "RandomColorJitter",
-    "FixOutputResize",
-    "ImageCrop",
-    "ImageStitchExpand",
+    'Flip',
+    'KeepAspectRatioResize',
+    'KeepAspectRatioResizeMax',
+    'BatchPad',
+    'ImageExpand',
+    'RandomColorJitter',
+    'FixOutputResize',
+    'ImageCrop',
+    'ImageStitchExpand'
 ]
 
 
@@ -118,9 +117,10 @@ def boxes2polygons(boxes, sample=4):
     return polygons
 
 
-@AUGMENTATION_REGISTRY.register("flip")
+@AUGMENTATION_REGISTRY.register('flip')
 class Flip(Augmentation):
-    """ """
+    """
+    """
 
     def __init__(self, flip_p):
         super(Flip, self).__init__()
@@ -153,7 +153,7 @@ class Flip(Augmentation):
         elif is_numpy_image(img):
             return cv2.flip(img, 1)
         else:
-            raise TypeError("{} format not supported".format(type(img)))
+            raise TypeError('{} format not supported'.format(type(img)))
 
     def flip_boxes(self, boxes, width):
         x1 = boxes[:, 0].clone().detach()
@@ -236,31 +236,29 @@ class Resize(Augmentation):
         if has_gt_masks(data):
             output.gt_masks = self.resize_masks(data.gt_masks, scale_factor)
         if has_gt_semantic_seg(data):
-            output.gt_semantic_seg = self.resize_semantic_seg(
-                data.gt_semantic_seg, scale_factor
-            )
+            output.gt_semantic_seg = self.resize_semantic_seg(data.gt_semantic_seg, scale_factor)
         output.scale_factor = scale_factor
         return output
 
     def get_scale_factor(self, img_h, img_w):
-        """return scale_factor_h, scale_factor_w"""
+        """return scale_factor_h, scale_factor_w
+        """
         raise NotImplementedError
 
     def resize_image(self, img, scale_factor):
         ratio_h, ratio_w = _pair(scale_factor)
         if is_pil_image(img):
             origin_w, origin_h = img.size
-            target_h, target_w = (
-                int(round(ratio_h * origin_h)),
-                int(round(ratio_w * origin_w)),
-            )
+            target_h, target_w = int(round(ratio_h * origin_h)), int(round(ratio_w * origin_w))
             return TF.resize(img, (target_h, target_w))
         elif is_numpy_image(img):
             return cv2.resize(
-                img, None, None, fx=ratio_w, fy=ratio_h, interpolation=cv2.INTER_LINEAR
-            )
+                img, None, None,
+                fx=ratio_w,
+                fy=ratio_h,
+                interpolation=cv2.INTER_LINEAR)
         else:
-            raise TypeError("{} format not supported".format(type(img)))
+            raise TypeError('{} format not supported'.format(type(img)))
 
     def resize_boxes(self, boxes, scale_factor):
         ratio_h, ratio_w = _pair(scale_factor)
@@ -305,19 +303,18 @@ class Resize(Augmentation):
     def resize_semantic_seg(self, semantic_seg, scale_factor):
         ratio_h, ratio_w = _pair(scale_factor)
         return cv2.resize(
-            semantic_seg,
-            None,
-            None,
+            semantic_seg, None, None,
             fx=ratio_w,
             fy=ratio_h,
-            interpolation=cv2.INTER_NEAREST,
-        )
+            interpolation=cv2.INTER_NEAREST)
 
 
-@AUGMENTATION_REGISTRY.register("keep_ar_resize")
+@AUGMENTATION_REGISTRY.register('keep_ar_resize')
 class KeepAspectRatioResize(Resize):
+
     def get_scale_factor(self, img_h, img_w):
-        """return scale_factor_h, scale_factor_w"""
+        """return scale_factor_h, scale_factor_w
+        """
         short = min(img_w, img_h)
         large = max(img_w, img_h)
         scale = np.random.choice(self.scales)
@@ -328,24 +325,23 @@ class KeepAspectRatioResize(Resize):
         return scale_factor, scale_factor
 
 
-@AUGMENTATION_REGISTRY.register("keep_ar_resize_max")
+@AUGMENTATION_REGISTRY.register('keep_ar_resize_max')
 class KeepAspectRatioResizeMax(Resize):
-    def __init__(
-        self,
-        max_size=sys.maxsize,
-        separate_wh=False,
-        min_size=1,
-        padding_type=None,
-        padding_val=0,
-        random_size=[],
-        scale_step=32,
-    ):
+    def __init__(self,
+                 max_size=sys.maxsize,
+                 separate_wh=False,
+                 min_size=1,
+                 padding_type=None,
+                 padding_val=0,
+                 random_size=[],
+                 scale_step=32):
         """
         Args:
             scales: evaluable str, e.g. range(500,600,1) or given list
             max_size: int
         """
-        super(KeepAspectRatioResizeMax, self).__init__([100], max_size, separate_wh)
+        super(KeepAspectRatioResizeMax,
+              self).__init__([100], max_size, separate_wh)
         self.min_size = min_size
         self.padding_type = padding_type
         self.padding_val = padding_val
@@ -353,7 +349,8 @@ class KeepAspectRatioResizeMax(Resize):
         self.scale_step = scale_step
 
     def get_scale_factor(self, img_h, img_w):
-        """return scale_factor_h, scale_factor_w"""
+        """return scale_factor_h, scale_factor_w
+        """
         large = max(img_w, img_h)
         if len(self.random_size) == 0:
             self.cur_size = self.max_size
@@ -363,23 +360,23 @@ class KeepAspectRatioResizeMax(Resize):
         return scale_factor, scale_factor
 
     def padding(self, data):
-        image = data["image"]
+        image = data['image']
         height, width = image.shape[:2]
         if height == self.cur_size and width == self.cur_size:
             return data
         if image.ndim == 3:
-            padding_img = np.full(
-                (self.cur_size, self.cur_size, 3), self.padding_val, dtype=image.dtype
-            )
+            padding_img = np.full((self.cur_size, self.cur_size, 3),
+                                  self.padding_val,
+                                  dtype=image.dtype)
         else:
-            padding_img = np.full(
-                (self.cur_size, self.cur_size), self.padding_val, dtype=image.dtype
-            )
-        if self.padding_type == "left_top":
+            padding_img = np.full((self.cur_size, self.cur_size),
+                                  self.padding_val,
+                                  dtype=image.dtype)
+        if self.padding_type == 'left_top':
             padding_img[:height, :width] = image
         else:
             raise NotImplementedError
-        data["image"] = padding_img
+        data['image'] = padding_img
         return data
 
     def augment(self, data, scale_factor=None):
@@ -404,20 +401,20 @@ class KeepAspectRatioResizeMax(Resize):
             f_bboxes = f_bboxes[mask_b]
             output.gt_bboxes = f_bboxes
         if has_gt_ignores(data):
-            output.gt_ignores = self.resize_boxes(data.gt_ignores, scale_factor)
+            output.gt_ignores = self.resize_boxes(data.gt_ignores,
+                                                  scale_factor)
         if has_gt_keyps(data):
             output.gt_keyps = self.resize_keyps(data.gt_keyps, scale_factor)
         if has_gt_masks(data):
             output.gt_masks = self.resize_masks(data.gt_masks, scale_factor)
         if has_gt_semantic_seg(data):
             output.gt_semantic_seg = self.resize_semantic_seg(
-                data.gt_semantic_seg, scale_factor
-            )
+                data.gt_semantic_seg, scale_factor)
         output.scale_factor = scale_factor
         return output
 
 
-@BATCHING_REGISTRY.register("batch_pad")
+@BATCHING_REGISTRY.register('batch_pad')
 class BatchPad(object):
     def __init__(self, alignment=1, pad_value=0):
         self.alignment = alignment
@@ -428,7 +425,7 @@ class BatchPad(object):
         Args:
             images: list of tensor
         """
-        images = data["image"]
+        images = data['image']
         max_img_h = max([_.size(-2) for _ in images])
         max_img_w = max([_.size(-1) for _ in images])
         target_h = int(np.ceil(max_img_h / self.alignment) * self.alignment)
@@ -438,18 +435,17 @@ class BatchPad(object):
             assert image.dim() == 3
             src_h, src_w = image.size()[-2:]
             pad_size = (0, target_w - src_w, 0, target_h - src_h)
-            padded_images.append(
-                F.pad(image, pad_size, "constant", self.pad_value).data
-            )
-        data["image"] = torch.stack(padded_images)
+            padded_images.append(F.pad(image, pad_size, 'constant', self.pad_value).data)
+        data['image'] = torch.stack(padded_images)
         return data
 
 
-@AUGMENTATION_REGISTRY.register("expand")
+@AUGMENTATION_REGISTRY.register('expand')
 class ImageExpand(Augmentation):
-    """expand image with means"""
+    """ expand image with means
+    """
 
-    def __init__(self, means=127.5, expand_ratios=2.0, expand_prob=0.5):
+    def __init__(self, means=127.5, expand_ratios=2., expand_prob=0.5):
         self.means = means
         self.expand_ratios = expand_ratios
         self.expand_prob = expand_prob
@@ -481,7 +477,7 @@ class ImageExpand(Augmentation):
         else:
             expand_image = np.empty((h, w), dtype=image.dtype)
         expand_image[:, :] = self.means
-        expand_image[top : top + height, left : left + width] = image
+        expand_image[top:top + height, left:left + width] = image
         gt_bboxes, ig_bboxes = numpy2tensor(boxes_t)
         output.gt_bboxes = gt_bboxes
         output.gt_ignores = ig_bboxes
@@ -489,16 +485,17 @@ class ImageExpand(Augmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("fix_output_resize")
+@AUGMENTATION_REGISTRY.register('fix_output_resize')
 class FixOutputResize(Resize):
-    """fixed output resize"""
+    """ fixed output resize
+    """
 
     def get_scale_factor(self, img_h, img_w):
         out_h, out_w = self.scales[0], self.scales[1]
         return out_h / img_h, out_w / img_w
 
 
-@AUGMENTATION_REGISTRY.register("color_jitter")
+@AUGMENTATION_REGISTRY.register('color_jitter')
 class RandomColorJitter(Augmentation):
     """
     Randomly change the brightness, contrast and saturation of an image.
@@ -525,39 +522,22 @@ class RandomColorJitter(Augmentation):
         channel_shuffle (bool): Whether to randomly shuffle the image channels or not.
     """
 
-    def __init__(
-        self,
-        brightness=0,
-        contrast=0,
-        saturation=0,
-        hue=0,
-        brightness_delta=0,
-        hue_delta=0,
-        channel_shuffle=False,
-        prob=0,
-    ):
+    def __init__(self, brightness=0, contrast=0, saturation=0, hue=0, brightness_delta=0,
+                 hue_delta=0, channel_shuffle=False, prob=0):
         super(RandomColorJitter, self).__init__()
-        self.brightness = self._check_input(brightness, "brightness")
-        self.contrast = self._check_input(contrast, "contrast")
-        self.saturation = self._check_input(saturation, "saturation")
-        self.hue = self._check_input(
-            hue, "hue", center=0, bound=(-0.5, 0.5), clip_first_on_zero=False
-        )
-        self.brightness_delta = self._check_input(
-            brightness_delta, "brightness_delta", center=0
-        )
-        self.hue_delta = self._check_input(hue_delta, "hue_delta", center=0)
+        self.brightness = self._check_input(brightness, 'brightness')
+        self.contrast = self._check_input(contrast, 'contrast')
+        self.saturation = self._check_input(saturation, 'saturation')
+        self.hue = self._check_input(hue, 'hue', center=0, bound=(-0.5, 0.5), clip_first_on_zero=False)
+        self.brightness_delta = self._check_input(brightness_delta, 'brightness_delta', center=0)
+        self.hue_delta = self._check_input(hue_delta, 'hue_delta', center=0)
         self.channel_shuffle = channel_shuffle
         self.prob = prob
 
-    def _check_input(
-        self, value, name, center=1, bound=(0, float("inf")), clip_first_on_zero=True
-    ):
+    def _check_input(self, value, name, center=1, bound=(0, float('inf')), clip_first_on_zero=True):
         if isinstance(value, numbers.Number):
             if value < 0:
-                raise ValueError(
-                    "If {} is a single number, it must be non negative.".format(name)
-                )
+                raise ValueError("If {} is a single number, it must be non negative.".format(name))
             value = [center - value, center + value]
             if clip_first_on_zero:
                 value[0] = max(value[0], 0)
@@ -565,11 +545,7 @@ class RandomColorJitter(Augmentation):
             if not bound[0] <= value[0] <= value[1] <= bound[1]:
                 raise ValueError("{} values should be between {}".format(name, bound))
         else:
-            raise TypeError(
-                "{} should be a single number or a list/tuple with lenght 2.".format(
-                    name
-                )
-            )
+            raise TypeError("{} should be a single number or a list/tuple with lenght 2.".format(name))
 
         # if value is 0 or (1., 1.) for brightness/contrast/saturation
         # or (0., 0.) for hue, do nothing
@@ -577,16 +553,7 @@ class RandomColorJitter(Augmentation):
             value = None
         return value
 
-    def get_params(
-        self,
-        brightness,
-        contrast,
-        saturation,
-        hue,
-        brightness_delta,
-        hue_delta,
-        channel_shuffle,
-    ):
+    def get_params(self, brightness, contrast, saturation, hue, brightness_delta, hue_delta, channel_shuffle):
         """
         Get a randomized transform to be applied on image.
 
@@ -600,27 +567,19 @@ class RandomColorJitter(Augmentation):
 
         if brightness is not None and random.random() < self.prob:
             brightness_factor = random.uniform(brightness[0], brightness[1])
-            img_transforms.append(
-                transforms.Lambda(lambda img: adjust_brightness(img, brightness_factor))
-            )
+            img_transforms.append(transforms.Lambda(lambda img: adjust_brightness(img, brightness_factor)))
 
         if contrast is not None and random.random() < self.prob:
             contrast_factor = random.uniform(contrast[0], contrast[1])
-            img_transforms.append(
-                transforms.Lambda(lambda img: adjust_contrast(img, contrast_factor))
-            )
+            img_transforms.append(transforms.Lambda(lambda img: adjust_contrast(img, contrast_factor)))
 
         if saturation is not None and random.random() < self.prob:
             saturation_factor = random.uniform(saturation[0], saturation[1])
-            img_transforms.append(
-                transforms.Lambda(lambda img: adjust_saturation(img, saturation_factor))
-            )
+            img_transforms.append(transforms.Lambda(lambda img: adjust_saturation(img, saturation_factor)))
 
         if hue is not None and random.random() < self.prob:
             hue_factor = random.uniform(hue[0], hue[1])
-            img_transforms.append(
-                transforms.Lambda(lambda img: adjust_hue(img, hue_factor))
-            )
+            img_transforms.append(transforms.Lambda(lambda img: adjust_hue(img, hue_factor)))
 
         if brightness_delta is not None and random.random() < self.prob:
             brightness_delta = random.uniform(brightness_delta[0], brightness_delta[1])
@@ -636,13 +595,10 @@ class RandomColorJitter(Augmentation):
                 img[..., 0][img[..., 0] < 0] += 360
                 img = cv2.cvtColor(img, cv2.COLOR_HSV2BGR)
                 return img
-
             img_transforms.append(augment_hue_delta)
 
         if channel_shuffle and random.random() < self.prob:
-            img_transforms.append(
-                transforms.Lambda(lambda img: img[:, np.random.permutation(3)])
-            )
+            img_transforms.append(transforms.Lambda(lambda img: img[:, np.random.permutation(3)]))
 
         random.shuffle(img_transforms)
         img_transforms = transforms.Compose(img_transforms)
@@ -660,32 +616,28 @@ class RandomColorJitter(Augmentation):
         img = data.image
         assert isinstance(img, np.ndarray)
         img = Image.fromarray(np.uint8(img))
-        transform = self.get_params(
-            self.brightness,
-            self.contrast,
-            self.saturation,
-            self.hue,
-            self.brightness_delta,
-            self.hue_delta,
-            self.channel_shuffle,
-        )
+        transform = self.get_params(self.brightness, self.contrast,
+                                    self.saturation, self.hue,
+                                    self.brightness_delta, self.hue_delta,
+                                    self.channel_shuffle)
         img = transform(img)
         img = np.asanyarray(img)
         output.image = img
         return output
 
     def __repr__(self):
-        format_string = self.__class__.__name__ + "("
-        format_string += "brightness={0}".format(self.brightness)
-        format_string += ", contrast={0}".format(self.contrast)
-        format_string += ", saturation={0}".format(self.saturation)
-        format_string += ", hue={0})".format(self.hue)
+        format_string = self.__class__.__name__ + '('
+        format_string += 'brightness={0}'.format(self.brightness)
+        format_string += ', contrast={0}'.format(self.contrast)
+        format_string += ', saturation={0}'.format(self.saturation)
+        format_string += ', hue={0})'.format(self.hue)
         return format_string
 
 
-@AUGMENTATION_REGISTRY.register("crop")
+@AUGMENTATION_REGISTRY.register('crop')
 class ImageCrop(Augmentation):
-    """random crop image base gt and crop region (iof)"""
+    """ random crop image base gt and crop region (iof)
+    """
 
     def __init__(self, means=127.5, scale=600, crop_prob=0.5):
         self.means = means
@@ -703,7 +655,7 @@ class ImageCrop(Augmentation):
         else:
             t = random.randrange(height - h)
         roi = np.array((left, t, left + w, t + h))
-        image_t = image[roi[1] : roi[3], roi[0] : roi[2]]
+        image_t = image[roi[1]:roi[3], roi[0]:roi[2]]
         return image_t
 
     def _random_crop(self, width, height, image, new_gts):
@@ -711,7 +663,7 @@ class ImageCrop(Augmentation):
             if not coin_tossing(self.crop_prob):
                 scale = 1
             else:
-                scale = random.uniform(0.5, 1.0)
+                scale = random.uniform(0.5, 1.)
             short_side = min(width, height)
             w = int(scale * short_side)
             h = w
@@ -727,7 +679,7 @@ class ImageCrop(Augmentation):
             roi = np.array((left, t, left + w, t + h))
 
             value = np_bbox_iof_overlaps(new_gts, roi[np.newaxis])
-            flag = value >= 1
+            flag = (value >= 1)
             if not flag.any():
                 continue
 
@@ -735,22 +687,14 @@ class ImageCrop(Augmentation):
             mask = np.logical_and(roi[:2] < centers, centers < roi[2:]).all(axis=1)
             boxes_t = new_gts[mask].copy()
 
-            b_w_t = (
-                (boxes_t[:, 2] - boxes_t[:, 0] + ALIGNED_FLAG.offset)
-                / w
-                * self.img_scale
-            )
-            b_h_t = (
-                (boxes_t[:, 3] - boxes_t[:, 1] + ALIGNED_FLAG.offset)
-                / h
-                * self.img_scale
-            )
+            b_w_t = (boxes_t[:, 2] - boxes_t[:, 0] + ALIGNED_FLAG.offset) / w * self.img_scale
+            b_h_t = (boxes_t[:, 3] - boxes_t[:, 1] + ALIGNED_FLAG.offset) / h * self.img_scale
             mask_b = np.minimum(b_w_t, b_h_t) >= 6.0
 
             if boxes_t.shape[0] == 0 or mask_b.shape[0] == 0:
                 continue
 
-            image_t = image[roi[1] : roi[3], roi[0] : roi[2]]
+            image_t = image[roi[1]:roi[3], roi[0]:roi[2]]
 
             boxes_t[:, :2] = np.maximum(boxes_t[:, :2], roi[:2])
             boxes_t[:, :2] -= roi[:2]
@@ -763,7 +707,7 @@ class ImageCrop(Augmentation):
         else:
             image_t = np.empty((long_side, long_side), dtype=image.dtype)
         image_t[:, :] = self.means
-        image_t[0 : 0 + height, 0 : 0 + width] = image
+        image_t[0:0 + height, 0:0 + width] = image
         return image_t, new_gts
 
     def augment(self, data):
@@ -785,11 +729,12 @@ class ImageCrop(Augmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("stitch_expand")
+@AUGMENTATION_REGISTRY.register('stitch_expand')
 class ImageStitchExpand(Augmentation):
-    """expand image with 4 original image"""
+    """ expand image with 4 original image
+    """
 
-    def __init__(self, expand_ratios=2.0, expand_prob=0.5):
+    def __init__(self, expand_ratios=2., expand_prob=0.5):
         self.expand_ratios = expand_ratios
         self.expand_prob = expand_prob
 
@@ -817,16 +762,13 @@ class ImageStitchExpand(Augmentation):
                 new_gts_tmp[:, [1, 3]] += im_h * j
                 new_gts_tmps.append(new_gts_tmp)
         new_gts_cat = np.concatenate(new_gts_tmps)
-        (
-            height,
-            width,
-        ) = 2 * im_h, 2 * im_w
+        height, width, = 2 * im_h, 2 * im_w
         for _ in range(10):
             ll = 0 if width == w else random.randrange(width - w)
             t = 0 if height == h else random.randrange(height - h)
             roi = np.array((ll, t, ll + w, t + h))
             value = np_bbox_iof_overlaps(new_gts_cat, roi[np.newaxis])
-            flag = value >= 1
+            flag = (value >= 1)
             if not flag.any():
                 continue
 
@@ -839,17 +781,13 @@ class ImageStitchExpand(Augmentation):
             boxes_t[:, 2:4] = np.minimum(boxes_t[:, 2:4], roi[2:])
             boxes_t[:, 2:4] -= roi[:2]
 
-            image00 = image[roi[1] : im_h, roi[0] : im_w]
-            image01 = image[roi[1] : im_h, 0 : roi[2] - im_w]
-            image10 = image[0 : roi[3] - im_h, roi[0] : im_w]
-            image11 = image[0 : roi[3] - im_h, 0 : roi[2] - im_w]
+            image00 = image[roi[1]:im_h, roi[0]:im_w]
+            image01 = image[roi[1]:im_h, 0:roi[2] - im_w]
+            image10 = image[0:roi[3] - im_h, roi[0]:im_w]
+            image11 = image[0:roi[3] - im_h, 0:roi[2] - im_w]
 
-            image_t = np.concatenate(
-                (
-                    np.concatenate((image00, image01), axis=1),
-                    np.concatenate((image10, image11), axis=1),
-                )
-            )  # noqa
+            image_t = np.concatenate((np.concatenate((image00, image01), axis=1),
+                                      np.concatenate((image10, image11), axis=1)))  # noqa
             gt_bboxes, ig_bboxes = numpy2tensor(boxes_t)
             output.gt_bboxes = gt_bboxes
             output.gt_ignores = ig_bboxes
@@ -858,9 +796,10 @@ class ImageStitchExpand(Augmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("detr_crop")
+@AUGMENTATION_REGISTRY.register('detr_crop')
 class DETRImageCrop(Augmentation):
-    """random crop image base gt and crop region (iof)"""
+    """ random crop image base gt and crop region (iof)
+    """
 
     def __init__(self, min_size=100, max_size=100, crop_prob=0.5):
         self.min_size = min_size
@@ -878,7 +817,7 @@ class DETRImageCrop(Augmentation):
         else:
             t = random.randrange(height - h)
         roi = np.array((left, t, left + w, t + h))
-        image_t = image[roi[1] : roi[3], roi[0] : roi[2]]
+        image_t = image[roi[1]:roi[3], roi[0]:roi[2]]
         return image_t
 
     def _random_crop(self, width, height, image, new_gts):
@@ -888,9 +827,7 @@ class DETRImageCrop(Augmentation):
                 h = height
             else:
                 w = random.randint(min(width, self.min_size), min(width, self.max_size))
-                h = random.randint(
-                    min(height, self.min_size), min(height, self.max_size)
-                )
+                h = random.randint(min(height, self.min_size), min(height, self.max_size))
 
             if width == w:
                 left = 0
@@ -903,7 +840,7 @@ class DETRImageCrop(Augmentation):
             roi = np.array((left, top, left + w, top + h))
 
             value = np_bbox_iof_overlaps(new_gts, roi[np.newaxis])
-            flag = value >= 1
+            flag = (value >= 1)
             if not flag.any():
                 continue
 
@@ -913,7 +850,7 @@ class DETRImageCrop(Augmentation):
             if boxes_t.shape[0] == 0:
                 continue
 
-            image_t = image[roi[1] : roi[3], roi[0] : roi[2]]
+            image_t = image[roi[1]:roi[3], roi[0]:roi[2]]
 
             boxes_t[:, :2] = np.maximum(boxes_t[:, :2], roi[:2])
             boxes_t[:, :2] -= roi[:2]

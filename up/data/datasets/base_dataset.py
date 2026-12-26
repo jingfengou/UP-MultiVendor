@@ -2,12 +2,10 @@ from __future__ import division
 
 # Import from third library
 import os.path as op
-
 import numpy as np
-import torch
 from easydict import EasyDict
+import torch
 from torch.utils.data import Dataset
-
 from up.utils.general.log_helper import dataset_timer_log
 
 # Import from local
@@ -15,7 +13,8 @@ from ..image_reader import build_image_reader
 from ..metrics.base_evaluator import build_evaluator
 from .transforms import build_partially_inverse_transformer, build_transformer
 
-__all__ = ["BaseDataset"]
+
+__all__ = ['BaseDataset']
 
 
 class BaseDataset(Dataset):
@@ -28,9 +27,12 @@ class BaseDataset(Dataset):
     4. dump to output results, Required
     """
 
-    def __init__(
-        self, meta_file, image_reader, transformer, evaluator=None, class_names=None
-    ):
+    def __init__(self,
+                 meta_file,
+                 image_reader,
+                 transformer,
+                 evaluator=None,
+                 class_names=None):
         super(BaseDataset, self).__init__()
         self.meta_file = meta_file
         self.image_reader = dataset_timer_log(build_image_reader(image_reader), "read")
@@ -38,19 +40,13 @@ class BaseDataset(Dataset):
         if transformer is not None:
             # add datset handler in transform kwargs in need of mosaic/mixup etc.
             for trans_id, trans in enumerate(transformer):
-                if "kwargs" in trans and trans["kwargs"].get("extra_input", False):
-                    trans["kwargs"]["dataset"] = self
-                    trans["kwargs"].pop("extra_input")
-                    if trans["kwargs"].get("transform", False):
-                        trans["kwargs"]["transform"] = build_transformer(
-                            transformer[:trans_id]
-                        )
-            self.transformer = dataset_timer_log(
-                build_transformer(transformer), "transform"
-            )
-            self.visable_transformer = build_partially_inverse_transformer(
-                self.transformer
-            )
+                if 'kwargs' in trans and trans['kwargs'].get('extra_input', False):
+                    trans['kwargs']['dataset'] = self
+                    trans['kwargs'].pop('extra_input')
+                    if trans['kwargs'].get('transform', False):
+                        trans['kwargs']['transform'] = build_transformer(transformer[:trans_id])
+            self.transformer = dataset_timer_log(build_transformer(transformer), "transform")
+            self.visable_transformer = build_partially_inverse_transformer(self.transformer)
         else:
             self.visable_transformer = self.transformer = lambda x: x
 
@@ -60,12 +56,13 @@ class BaseDataset(Dataset):
             self.evaluator = None
 
     def get_image_classes(self, img_index):
-        """For Repeat Factor Sampler"""
+        """For Repeat Factor Sampler
+        """
         raise NotImplementedError
 
     @property
     def num_classes(self):
-        if hasattr(self, "_num_classes") and self._num_classes is not None:
+        if hasattr(self, '_num_classes') and self._num_classes is not None:
             return self._num_classes
         assert self.classes is not None
         self._num_classes = len(self.classes)
@@ -85,7 +82,8 @@ class BaseDataset(Dataset):
 
     @property
     def images_per_class(self):
-        """Return a dict with keys of class and values of list of image indices (this idx is called by __iter__)"""
+        """Return a dict with keys of class and values of list of image indices (this idx is called by __iter__)
+        """
         raise NotImplementedError
 
     @property
@@ -97,7 +95,8 @@ class BaseDataset(Dataset):
 
     @property
     def num_instances_per_class(self):
-        """Return a dict with keys of class and values of number of instances of this class"""
+        """Return a dict with keys of class and values of number of instances of this class
+        """
         raise NotImplementedError
 
     def __len__(self):
@@ -143,15 +142,12 @@ class BaseDataset(Dataset):
         np_images = []
         images = images.cpu()
         for image in images:
-            data = EasyDict({"image": image})
+            data = EasyDict({'image': image})
             data = self.visable_transformer(data)
             image = data.image.permute(1, 2, 0).contiguous().cpu().float().numpy()
-            if self.image_reader.color_mode != "RGB":
+            if self.image_reader.color_mode != 'RGB':
                 import cv2
-
-                cvt_color_vis = getattr(
-                    cv2, "COLOR_{}2RGB".format(self.image_reader.color_mode)
-                )
+                cvt_color_vis = getattr(cv2, 'COLOR_{}2RGB'.format(self.image_reader.color_mode))
                 image = cv2.cvtColor(image, cvt_color_vis)
             np_images.append(image)
         np_images = np.stack(np_images, axis=0)
@@ -164,11 +160,11 @@ class BaseDataset(Dataset):
             - input (:obj:`dict`): output of model
 
         """
-        gt_images = self.get_np_images(input["image"])
-        filenames = input["filenames"]
-        image_info = input["image_info"]
-        gt_bboxes = self.tensor2numpy(input.get("gt_bboxes", None))
-        gt_ignores = self.tensor2numpy(input.get("gt_ignores", None))
+        gt_images = self.get_np_images(input['image'])
+        filenames = input['filenames']
+        image_info = input['image_info']
+        gt_bboxes = self.tensor2numpy(input.get('gt_bboxes', None))
+        gt_ignores = self.tensor2numpy(input.get('gt_ignores', None))
 
         batch_size = len(filenames)
         for b_ix in range(batch_size):
@@ -194,10 +190,10 @@ class BaseDataset(Dataset):
             - input (:obj:`dict`): output of model
 
         """
-        dt_images = self.get_np_images(input["image"])
-        filenames = input["filenames"]
-        image_info = input["image_info"]
-        dt_bboxes = self.tensor2numpy(input.get("dt_bboxes", None))
+        dt_images = self.get_np_images(input['image'])
+        filenames = input['filenames']
+        image_info = input['image_info']
+        dt_bboxes = self.tensor2numpy(input.get('dt_bboxes', None))
 
         if dt_bboxes is None:
             return

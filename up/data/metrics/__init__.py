@@ -1,1 +1,1 @@
-from .base_evaluator import Evaluator, Metric  # noqa
+from .base_evaluator import Evaluator, Metric # noqa

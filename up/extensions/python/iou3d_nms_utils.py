@@ -1,17 +1,13 @@
+from up.runtime import get_runtime
 """
 3D IoU Calculation and Rotated NMS
 Written by Shaoshuai Shi
 All Rights Reserved 2019-2020.
 """
-
 import torch
-
-from up.runtime import get_runtime
-
-from ..ext import iou3d_nms as iou3d_nms_cuda
-
 # 工具函数移到扩展本地，C++/CUDA 算子和原调用签名保持原样。
 from .box_utils import check_numpy_to_torch
+from ..ext import iou3d_nms as iou3d_nms_cuda
 
 
 def boxes_bev_iou_cpu(boxes_a, boxes_b):
@@ -25,12 +21,10 @@ def boxes_bev_iou_cpu(boxes_a, boxes_b):
     """
     boxes_a, is_numpy = check_numpy_to_torch(boxes_a)
     boxes_b, is_numpy = check_numpy_to_torch(boxes_b)
-    assert not (boxes_a.is_cuda or boxes_b.is_cuda), "Only support CPU tensors"
+    assert not (boxes_a.is_cuda or boxes_b.is_cuda), 'Only support CPU tensors'
     assert boxes_a.shape[1] == 7 and boxes_b.shape[1] == 7
     ans_iou = boxes_a.new_zeros(torch.Size((boxes_a.shape[0], boxes_b.shape[0])))
-    iou3d_nms_cuda.boxes_iou_bev_cpu(
-        boxes_a.contiguous(), boxes_b.contiguous(), ans_iou
-    )
+    iou3d_nms_cuda.boxes_iou_bev_cpu(boxes_a.contiguous(), boxes_b.contiguous(), ans_iou)
 
     return ans_iou.numpy() if is_numpy else ans_iou
 
@@ -45,13 +39,9 @@ def _nvidia_boxes_iou_bev(boxes_a, boxes_b):
         ans_iou: (N, M)
     """
     assert boxes_a.shape[1] == boxes_b.shape[1] == 7
-    ans_iou = torch.cuda.FloatTensor(
-        torch.Size((boxes_a.shape[0], boxes_b.shape[0]))
-    ).zero_()
+    ans_iou = torch.cuda.FloatTensor(torch.Size((boxes_a.shape[0], boxes_b.shape[0]))).zero_()
 
-    iou3d_nms_cuda.boxes_iou_bev_gpu(
-        boxes_a.contiguous(), boxes_b.contiguous(), ans_iou
-    )
+    iou3d_nms_cuda.boxes_iou_bev_gpu(boxes_a.contiguous(), boxes_b.contiguous(), ans_iou)
 
     return ans_iou
 
@@ -74,12 +64,8 @@ def _nvidia_boxes_iou3d_gpu(boxes_a, boxes_b):
     boxes_b_height_min = (boxes_b[:, 2] - boxes_b[:, 5] / 2).view(1, -1)
 
     # bev overlap
-    overlaps_bev = torch.cuda.FloatTensor(
-        torch.Size((boxes_a.shape[0], boxes_b.shape[0]))
-    ).zero_()  # (N, M)
-    iou3d_nms_cuda.boxes_overlap_bev_gpu(
-        boxes_a.contiguous(), boxes_b.contiguous(), overlaps_bev
-    )
+    overlaps_bev = torch.cuda.FloatTensor(torch.Size((boxes_a.shape[0], boxes_b.shape[0]))).zero_()  # (N, M)
+    iou3d_nms_cuda.boxes_overlap_bev_gpu(boxes_a.contiguous(), boxes_b.contiguous(), overlaps_bev)
     max_of_min = torch.max(boxes_a_height_min, boxes_b_height_min)
     min_of_max = torch.min(boxes_a_height_max, boxes_b_height_max)
     overlaps_h = torch.clamp(min_of_max - max_of_min, min=0)

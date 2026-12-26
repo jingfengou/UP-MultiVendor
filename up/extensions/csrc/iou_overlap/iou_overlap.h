@@ -9,8 +9,8 @@
 #define CHECK_CONTIGUOUS(x) AT_ASSERTM(x.is_contiguous(), #x " must be contiguous")
 #define CHECK_INPUT(x) CHECK_CUDA(x); CHECK_CONTIGUOUS(x)
 
-int IOUOverlap(at::Tensor bboxes1_data,
-               at::Tensor bboxes2_data,
+int IOUOverlap(at::Tensor bboxes1_data, 
+               at::Tensor bboxes2_data, 
                const int size_bbox,
                const int num_bbox1,
                const int num_bbox2,

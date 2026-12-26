@@ -1,1 +1,1 @@
-from .inference import *  # noqa
+from .inference import * # noqa

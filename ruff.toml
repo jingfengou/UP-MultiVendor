@@ -1,4 +1,0 @@
-line-length = 88
-
-[lint]
-extend-select = ["I", "T100"]

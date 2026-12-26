@@ -38,7 +38,7 @@ __global__ void SpatialSoftmaxKernel(const int N, const scalar_t* Xdata, scalar_
 
 template <typename scalar_t>
 __global__ void SoftmaxFocalLossKernel(
-    const int N,
+    const int N, 
     const scalar_t* Pdata, const int* targets, scalar_t* losses,
     const scalar_t weight_pos, const scalar_t gamma, const scalar_t alpha,
     const int num_classes) {
@@ -148,7 +148,7 @@ int SoftmaxFocalLossForwardLaucher(
 int SoftmaxFocalLossBackwardLaucher(
     const int N, Tensor logits, Tensor targets,
     Tensor dX_data, const float weight_pos,
-    const float gamma, const float alpha, const int num_classes,
+    const float gamma, const float alpha, const int num_classes, 
     Tensor priors, Tensor buff){
 
     const int kThreadsPerBlock = 1024;
@@ -174,3 +174,5 @@ int SoftmaxFocalLossBackwardLaucher(
 
     return 1;
 }
+
+

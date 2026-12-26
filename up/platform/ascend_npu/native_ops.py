@@ -17,9 +17,8 @@ CANN 环境先核对 torch.npu/amp、HCCL 和显式 DNN 策略。
 验收: 同操作数前向/所需梯度/状态/空输入，rtol=1e-4、atol=1e-5；
 索引按契约精确比较。记录本卡环境和结果，不用导入成功代替真机测试。
 """
-
-from up.platform import torch_native
 from up.platform.native import NativeOps as NativeOpsContract
+from up.platform import torch_native
 
 
 class NativeOps(NativeOpsContract):

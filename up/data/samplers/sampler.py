@@ -11,10 +11,10 @@ from up.utils.env.dist_helper import env, get_rank, get_world_size
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import SAMPLER_REGISTRY
 
-__all__ = ["DistributedSampler", "LocalSampler", "TestDistributedSampler"]
+__all__ = ['DistributedSampler', 'LocalSampler', 'TestDistributedSampler']
 
 
-@SAMPLER_REGISTRY.register("dist")
+@SAMPLER_REGISTRY.register('dist')
 class DistributedSampler(Sampler):
     """
     Sampler that restricts data loading to a subset of the dataset.
@@ -63,7 +63,7 @@ class DistributedSampler(Sampler):
 
         # subsample
         offset = self.num_samples * self.rank
-        indices = indices[offset : offset + self.num_samples]
+        indices = indices[offset:offset + self.num_samples]
         assert len(indices) == self.num_samples
 
         return iter(indices)
@@ -75,7 +75,7 @@ class DistributedSampler(Sampler):
         self.epoch = epoch
 
 
-@SAMPLER_REGISTRY.register("local")
+@SAMPLER_REGISTRY.register('local')
 class LocalSampler(Sampler):
     def __init__(self, dataset, rank=None):
         if rank is None:
@@ -99,7 +99,7 @@ class LocalSampler(Sampler):
         return self.num_samples
 
 
-@SAMPLER_REGISTRY.register("dist_test")
+@SAMPLER_REGISTRY.register('dist_test')
 class TestDistributedSampler(Sampler):
     """
     Sampler that restricts data loading to a subset of the dataset, but won't align the total data
@@ -125,7 +125,7 @@ class TestDistributedSampler(Sampler):
 
     def __iter__(self):
         indices = torch.arange(len(self.dataset))
-        indices = indices[self.rank :: self.num_replicas]
+        indices = indices[self.rank::self.num_replicas]
         assert len(indices) == self.num_samples
         return iter(indices)
 
@@ -136,7 +136,7 @@ class TestDistributedSampler(Sampler):
         self.epoch = epoch
 
 
-@SAMPLER_REGISTRY.register("local_test")
+@SAMPLER_REGISTRY.register('local_test')
 class TestLocalSampler(Sampler):
     def __init__(self, dataset, rank=None):
         if rank is None:
@@ -157,23 +157,13 @@ class TestLocalSampler(Sampler):
         return self.num_samples
 
 
-@SAMPLER_REGISTRY.register("repeat_factor")
+@SAMPLER_REGISTRY.register('repeat_factor')
 class DistributedRepeatFactorReSampler(Sampler):
-    """Suitable for long-tail distribution datasets.
+    """ Suitable for long-tail distribution datasets.
     Refer to `LVIS <https://arxiv.org/abs/1908.03195>`_ paper
     """
-
-    def __init__(
-        self,
-        dataset,
-        t=0.001,
-        ri_mode="random_round",
-        pn=0.5,
-        ri_if_empty=1,
-        num_replicas=None,
-        static_size=True,
-        rank=None,
-    ):
+    def __init__(self, dataset, t=0.001, ri_mode='random_round', pn=0.5,
+                 ri_if_empty=1, num_replicas=None, static_size=True, rank=None):
         """
         Arguments:
             - dataset (:obj:`Dataset`): dataset used for sampling.
@@ -202,7 +192,7 @@ class DistributedRepeatFactorReSampler(Sampler):
         self.pn = pn
         self.static_size = static_size
         self._prepare()
-        logger.info("init re-sampler, ri mode: {}".format(self.ri_mode))
+        logger.info('init re-sampler, ri mode: {}'.format(self.ri_mode))
 
     def _prepare(self):
         # prepare re-sampling factor for category
@@ -212,9 +202,7 @@ class DistributedRepeatFactorReSampler(Sampler):
             f = img_num / len(self.dataset)
             img_num_per_class[cls] = img_num
             rc[cls] = max(1, math.pow(self.t / f, self.pn))
-            logger.info(
-                "class id {}, image count {}, rc {}".format(cls, img_num, rc[cls])
-            )
+            logger.info('class id {}, image count {}, rc {}'.format(cls, img_num, rc[cls]))
         self.rc = rc
 
     def _compute_ri(self, img_index):
@@ -222,29 +210,27 @@ class DistributedRepeatFactorReSampler(Sampler):
         ris = [self.rc[cls] for cls in classes]
         if len(ris) == 0:
             return self.ri_if_empty
-        if self.ri_mode == "floor":
+        if self.ri_mode == 'floor':
             ri = int(max(ris))
-        elif self.ri_mode == "round":
+        elif self.ri_mode == 'round':
             ri = round(max(ris))
-        elif self.ri_mode == "random_round":
+        elif self.ri_mode == 'random_round':
             ri_max = max(ris)
             p = ri_max - int(ri_max)
             if np.random.rand() < p:
                 ri = math.ceil(ri_max)
             else:
                 ri = int(ri_max)
-        elif self.ri_mode == "ceil":
+        elif self.ri_mode == 'ceil':
             ri = math.ceil(max(ris))
-        elif self.ri_mode == "c_ceil_r_f_floor":
+        elif self.ri_mode == 'c_ceil_r_f_floor':
             max_ind = np.argmax(ris)
-            assert hasattr(self.dataset, "lvis"), (
-                "Only lvis dataset supportted for c_ceil_r_f_floor mode"
-            )
+            assert hasattr(self.dataset, 'lvis'), 'Only lvis dataset supportted for c_ceil_r_f_floor mode'
             img_id = self.dataset.img_ids[img_index]
             meta_annos = self.dataset.lvis.img_ann_map[img_id]
-            f = self.dataset.lvis.cats[meta_annos[max_ind]["category_id"]]["frequency"]
-            assert f in ["f", "c", "r"]
-            if f in ["r", "f"]:
+            f = self.dataset.lvis.cats[meta_annos[max_ind]['category_id']]['frequency']
+            assert f in ['f', 'c', 'r']
+            if f in ['r', 'f']:
                 ri = int(max(ris))
             else:
                 ri = math.ceil(max(ris))
@@ -258,9 +244,7 @@ class DistributedRepeatFactorReSampler(Sampler):
             ri = self._compute_ri(idx)
             indices += [idx] * ri
 
-        logger.info(
-            "dataset size {}, indexes size {}".format(len(self.dataset), len(indices))
-        )
+        logger.info('dataset size {}, indexes size {}'.format(len(self.dataset), len(indices)))
         return indices
 
     def __iter__(self):
@@ -277,12 +261,12 @@ class DistributedRepeatFactorReSampler(Sampler):
         indices = list(indices)
 
         # add extra samples to make it evenly divisible
-        indices += indices[: (self.total_size - len(indices))]
+        indices += indices[:(self.total_size - len(indices))]
         assert len(indices) == self.total_size
 
         # subsample
         offset = self.num_samples * self.rank
-        indices = indices[offset : offset + self.num_samples]
+        indices = indices[offset:offset + self.num_samples]
         assert len(indices) == self.num_samples
 
         # convert to int because this array will be converted to torch.tensor,
@@ -299,7 +283,7 @@ class DistributedRepeatFactorReSampler(Sampler):
         self.epoch = epoch
 
 
-@SAMPLER_REGISTRY.register("list_balance")
+@SAMPLER_REGISTRY.register('list_balance')
 class DistributedListAwareBalanceSampler(Sampler):
     def __init__(self, dataset, num_replicas=None, rank=None, priority=[]):
         """
@@ -320,7 +304,7 @@ class DistributedListAwareBalanceSampler(Sampler):
         self.num_samples = int(math.ceil(len(self.dataset) * 1.0 / self.num_replicas))
         self.total_size = self.num_samples * self.num_replicas
 
-        if not hasattr(dataset, "num_list"):
+        if not hasattr(dataset, 'num_list'):
             self.num_list = 1
         else:
             self.num_list = dataset.num_list
@@ -331,16 +315,11 @@ class DistributedListAwareBalanceSampler(Sampler):
         self.balance_sampling_prob = np.array(priority) / sum(priority)
 
         self._list_to_image = self.dataset.images_per_list
-        self._perm = {
-            list_id: deque(img_list)
-            for list_id, img_list in self._list_to_image.items()
-        }
+        self._perm = {list_id: deque(img_list) for list_id, img_list in self._list_to_image.items()}
         self._cur = self.dataset.num_images_per_list
-        logger.info("Build List-Aware Balance Sampler")
+        logger.info('Build List-Aware Balance Sampler')
         for idx, _ in sorted(self._list_to_image.items()):
-            logger.info(
-                "list {} has {} images".format(idx, len(self._list_to_image[idx]))
-            )
+            logger.info('list {} has {} images'.format(idx, len(self._list_to_image[idx])))
         self._shuffle_list_perm(list_idx=None)
 
     def _get_next_list(self):
@@ -373,7 +352,7 @@ class DistributedListAwareBalanceSampler(Sampler):
 
         # generate a perm based using list-aware balance for this epoch
         indices = []
-        logger.info("Prepare for list-aware balance")
+        logger.info('Prepare for list-aware balance')
         for _ in range(self.total_size):
             list_idx, list_size = self._get_next_list()
             indices.append(self._perm[list_idx][0])
@@ -388,7 +367,7 @@ class DistributedListAwareBalanceSampler(Sampler):
 
         # subsample
         offset = self.num_samples * self.rank
-        indices = indices[offset : offset + self.num_samples]
+        indices = indices[offset:offset + self.num_samples]
         assert len(indices) == self.num_samples
 
         return iter(indices)
@@ -400,7 +379,7 @@ class DistributedListAwareBalanceSampler(Sampler):
         self.epoch = epoch
 
 
-@SAMPLER_REGISTRY.register("class_balance")
+@SAMPLER_REGISTRY.register('class_balance')
 class DistributedClassAwareBalanceSampler(Sampler):
     """Sampler that try to get all the class uniformly.
     Suitable for long-tail distribution datasets. `Reference <https://arxiv.org/abs/1512.05830>`_
@@ -432,19 +411,15 @@ class DistributedClassAwareBalanceSampler(Sampler):
         # prepare for class-aware balance
         # self._perm = [deque() for _ in range(self.dataset.num_classes)]
         self._class_to_image = self.dataset.images_per_class
-        self._perm = {
-            cls_id: deque(img_list) for cls_id, img_list in self._class_to_image.items()
-        }
+        self._perm = {cls_id: deque(img_list) for cls_id, img_list in self._class_to_image.items()}
         self._cur = self.dataset.num_images_per_class
-        logger.info("Build Class-Aware Balance Sampler")
+        logger.info('Build Class-Aware Balance Sampler')
         for idx, cls_to_img in sorted(self._class_to_image.items()):
-            logger.info(
-                "class {} has {} images".format(idx, len(self._class_to_image[idx]))
-            )
+            logger.info('class {} has {} images'.format(idx, len(self._class_to_image[idx])))
         self._shuffle_classes_perm(class_idx=None)
 
     def _get_next_class(self):
-        while True:
+        while(True):
             class_idx = np.random.randint(low=1, high=self.dataset.num_classes)
             class_idx = int(class_idx)
             class_size = len(self._perm[class_idx])
@@ -473,7 +448,7 @@ class DistributedClassAwareBalanceSampler(Sampler):
 
         # generate a perm based using class-aware balance for this epoch
         indices = []
-        logger.info("Prepare for class-aware balance")
+        logger.info('Prepare for class-aware balance')
         for idx in range(self.total_size):
             class_idx, class_size = self._get_next_class()
             indices.append(self._perm[class_idx][0])
@@ -488,7 +463,7 @@ class DistributedClassAwareBalanceSampler(Sampler):
 
         # subsample
         offset = self.num_samples * self.rank
-        indices = indices[offset : offset + self.num_samples]
+        indices = indices[offset:offset + self.num_samples]
         assert len(indices) == self.num_samples
 
         return iter(indices)

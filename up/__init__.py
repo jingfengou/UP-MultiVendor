@@ -20,18 +20,18 @@ from .utils import *
 from .tasks import *
 from .apis import *
 
-matplotlib.use("Agg")  # Use a non-interactive backend
+matplotlib.use('Agg')  # Use a non-interactive backend
 
 
 def import_plugin():
-    _PPPATH = "PLUGINPATH"
+    _PPPATH = 'PLUGINPATH'
 
     if _PPPATH not in os.environ:
         return
-    path_list = os.environ[_PPPATH].split(":")
+    path_list = os.environ[_PPPATH].split(':')
     for path in path_list:
-        if path.find("/") >= 0:
-            base, module = path.rsplit("/", 1)
+        if path.find('/') >= 0:
+            base, module = path.rsplit('/', 1)
             sys.path.insert(0, base)
             importlib.import_module(module)
         else:

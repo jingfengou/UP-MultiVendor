@@ -1,4 +1,5 @@
 import numpy as np
+
 import torch
 import torch.nn as nn
 
@@ -7,18 +8,16 @@ class RepConv(nn.Module):
     # Represented convolution
     # https://arxiv.org/abs/2101.03697
 
-    def __init__(
-        self,
-        inplanes,
-        outplanes,
-        kernel_size=3,
-        stride=1,
-        padding=None,
-        groups=1,
-        ide=True,
-        act=True,
-        deploy=False,
-    ):
+    def __init__(self,
+                 inplanes,
+                 outplanes,
+                 kernel_size=3,
+                 stride=1,
+                 padding=None,
+                 groups=1,
+                 ide=True,
+                 act=True,
+                 deploy=False):
         super(RepConv, self).__init__()
 
         self.deploy = deploy
@@ -31,45 +30,39 @@ class RepConv(nn.Module):
 
         padding_11 = autopad(kernel_size, padding) - kernel_size // 2
 
-        self.act = (
-            nn.ReLU()
-            if act is True
-            else (act if isinstance(act, nn.Module) else nn.Identity())
-        )
+        self.act = nn.ReLU() if act is True else (act if isinstance(act, nn.Module) else nn.Identity())
 
         if deploy:
-            self.rbr_reparam = nn.Conv2d(
-                inplanes, outplanes, kernel_size, stride, 1, groups=groups, bias=True
-            )
+            self.rbr_reparam = nn.Conv2d(inplanes,
+                                         outplanes,
+                                         kernel_size,
+                                         stride,
+                                         1,
+                                         groups=groups,
+                                         bias=True)
         else:
-            identity = inplanes == outplanes and stride == 1 and ide
-            self.rbr_identity = (
-                nn.BatchNorm2d(num_features=inplanes) if identity else None
-            )
+            identity = (inplanes == outplanes and stride == 1 and ide)
+            self.rbr_identity = (nn.BatchNorm2d(num_features=inplanes) if identity else None)
 
             self.rbr_dense = nn.Sequential(
-                nn.Conv2d(
-                    inplanes,
-                    outplanes,
-                    kernel_size,
-                    stride,
-                    1,
-                    groups=groups,
-                    bias=False,
-                ),
+                nn.Conv2d(inplanes,
+                          outplanes,
+                          kernel_size,
+                          stride,
+                          1,
+                          groups=groups,
+                          bias=False),
                 nn.BatchNorm2d(num_features=outplanes),
             )
 
             self.rbr_1x1 = nn.Sequential(
-                nn.Conv2d(
-                    inplanes,
-                    outplanes,
-                    1,
-                    stride,
-                    padding_11,
-                    groups=groups,
-                    bias=False,
-                ),
+                nn.Conv2d(inplanes,
+                          outplanes,
+                          1,
+                          stride,
+                          padding_11,
+                          groups=groups,
+                          bias=False),
                 nn.BatchNorm2d(num_features=outplanes),
             )
 
@@ -145,17 +138,15 @@ class RepConv(nn.Module):
         weights = conv.weight * t
 
         bn = nn.Identity()
-        conv = nn.Conv2d(
-            in_channels=conv.in_channels,
-            out_channels=conv.out_channels,
-            kernel_size=conv.kernel_size,
-            stride=conv.stride,
-            padding=conv.padding,
-            dilation=conv.dilation,
-            groups=conv.groups,
-            bias=True,
-            padding_mode=conv.padding_mode,
-        )
+        conv = nn.Conv2d(in_channels=conv.in_channels,
+                         out_channels=conv.out_channels,
+                         kernel_size=conv.kernel_size,
+                         stride=conv.stride,
+                         padding=conv.padding,
+                         dilation=conv.dilation,
+                         groups=conv.groups,
+                         bias=True,
+                         padding_mode=conv.padding_mode)
 
         conv.weight = torch.nn.Parameter(weights)
         conv.bias = torch.nn.Parameter(bias)
@@ -164,7 +155,7 @@ class RepConv(nn.Module):
     def fuse_repvgg_block(self):
         if self.deploy:
             return
-        print("RepConv.fuse_repvgg_block")
+        print(f"RepConv.fuse_repvgg_block")
 
         self.rbr_dense = self.fuse_conv_bn(self.rbr_dense[0], self.rbr_dense[1])
 
@@ -173,9 +164,9 @@ class RepConv(nn.Module):
         weight_1x1_expanded = torch.nn.functional.pad(self.rbr_1x1.weight, [1, 1, 1, 1])
 
         # Fuse self.rbr_identity
-        if isinstance(self.rbr_identity, nn.BatchNorm2d) or isinstance(
-            self.rbr_identity, nn.modules.batchnorm.SyncBatchNorm
-        ):
+        if (isinstance(self.rbr_identity, nn.BatchNorm2d)
+           or isinstance(self.rbr_identity, nn.modules.batchnorm.SyncBatchNorm)):
+
             identity_conv_1x1 = nn.Conv2d(
                 in_channels=self.in_channels,
                 out_channels=self.out_channels,
@@ -183,37 +174,25 @@ class RepConv(nn.Module):
                 stride=1,
                 padding=0,
                 groups=self.groups,
-                bias=False,
+                bias=False
             )
-            identity_conv_1x1.weight.data = identity_conv_1x1.weight.data.to(
-                self.rbr_1x1.weight.data.device
-            )
-            identity_conv_1x1.weight.data = (
-                identity_conv_1x1.weight.data.squeeze().squeeze()
-            )
+            identity_conv_1x1.weight.data = identity_conv_1x1.weight.data.to(self.rbr_1x1.weight.data.device)
+            identity_conv_1x1.weight.data = identity_conv_1x1.weight.data.squeeze().squeeze()
             identity_conv_1x1.weight.data.fill_(0.0)
             identity_conv_1x1.weight.data.fill_diagonal_(1.0)
-            identity_conv_1x1.weight.data = identity_conv_1x1.weight.data.unsqueeze(
-                2
-            ).unsqueeze(3)
+            identity_conv_1x1.weight.data = identity_conv_1x1.weight.data.unsqueeze(2).unsqueeze(3)
 
             identity_conv_1x1 = self.fuse_conv_bn(identity_conv_1x1, self.rbr_identity)
             bias_identity_expanded = identity_conv_1x1.bias
-            weight_identity_expanded = torch.nn.functional.pad(
-                identity_conv_1x1.weight, [1, 1, 1, 1]
-            )
+            weight_identity_expanded = torch.nn.functional.pad(identity_conv_1x1.weight, [1, 1, 1, 1])
         else:
             bias_identity_expanded = torch.nn.Parameter(torch.zeros_like(rbr_1x1_bias))
-            weight_identity_expanded = torch.nn.Parameter(
-                torch.zeros_like(weight_1x1_expanded)
-            )
+            weight_identity_expanded = torch.nn.Parameter(torch.zeros_like(weight_1x1_expanded))
 
         self.rbr_dense.weight = torch.nn.Parameter(
             self.rbr_dense.weight + weight_1x1_expanded + weight_identity_expanded
         )
-        self.rbr_dense.bias = torch.nn.Parameter(
-            self.rbr_dense.bias + rbr_1x1_bias + bias_identity_expanded
-        )
+        self.rbr_dense.bias = torch.nn.Parameter(self.rbr_dense.bias + rbr_1x1_bias + bias_identity_expanded)
 
         self.rbr_reparam = self.rbr_dense
         self.deploy = True

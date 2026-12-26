@@ -1,1 +1,1 @@
-from .cspdarknet import *  # noqa F401
+from .cspdarknet import * # noqa F401

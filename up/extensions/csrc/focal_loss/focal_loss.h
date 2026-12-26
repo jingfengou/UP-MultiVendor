@@ -16,7 +16,7 @@ int focal_loss_sigmoid_forward_cuda(
                            Tensor logits,
                            Tensor targets,
                            float weight_pos,
-                           float gamma,
+                           float gamma, 
                            float alpha,
                            int num_classes,
                            Tensor losses);
@@ -36,7 +36,7 @@ int focal_loss_softmax_forward_cuda(
                            Tensor logits,
                            Tensor targets,
                            float weight_pos,
-                           float gamma,
+                           float gamma, 
                            float alpha,
                            int num_classes,
                            Tensor losses,
@@ -64,7 +64,7 @@ int SoftmaxFocalLossForwardLaucher(
 int SoftmaxFocalLossBackwardLaucher(
     const int N, Tensor logits, Tensor targets,
     Tensor dX_data, const float weight_pos,
-    const float gamma, const float alpha, const int num_classes,
+    const float gamma, const float alpha, const int num_classes, 
     Tensor priors, Tensor buff);
 
 int SigmoidFocalLossForwardLaucher(

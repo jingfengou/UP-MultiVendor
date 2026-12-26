@@ -1,24 +1,17 @@
 # Import from third library
-import numpy as np
 import torch
+import numpy as np
 
 # Import from local
 from up.models.losses.loss import BaseLoss, _reduce
 from up.utils.general.registry_factory import LOSSES_REGISTRY
 
-__all__ = ["SmoothL1Loss"]
+
+__all__ = ['SmoothL1Loss']
 
 
-def smooth_l1_loss(
-    input,
-    target,
-    sigma,
-    reduction="none",
-    normalizer=None,
-    code_weights=None,
-    weights=None,
-):
-    beta = 1.0 / (sigma**2)
+def smooth_l1_loss(input, target, sigma, reduction='none', normalizer=None, code_weights=None, weights=None):
+    beta = 1. / (sigma**2)
     diff = torch.abs(input - target)
     if code_weights is not None:
         # 常量权重随本次输入迁移，保留原平滑 L1 公式及权重广播方式。
@@ -32,17 +25,19 @@ def smooth_l1_loss(
     return loss
 
 
-@LOSSES_REGISTRY.register("smooth_l1_loss")
+@LOSSES_REGISTRY.register('smooth_l1_loss')
 class SmoothL1Loss(BaseLoss):
-    def __init__(
-        self,
-        name="smooth_l1",
-        reduction="mean",
-        loss_weight=1.0,
-        sigma=1.0,
-        code_weights=None,
-    ):
-        BaseLoss.__init__(self, name=name, reduction=reduction, loss_weight=loss_weight)
+    def __init__(self,
+                 name='smooth_l1',
+                 reduction='mean',
+                 loss_weight=1.0,
+                 sigma=1.0,
+                 code_weights=None
+                 ):
+        BaseLoss.__init__(self,
+                          name=name,
+                          reduction=reduction,
+                          loss_weight=loss_weight)
         self.sigma = sigma
         self.key_fields = []
         self.code_weights = None
@@ -53,6 +48,4 @@ class SmoothL1Loss(BaseLoss):
             self.code_weights = None
 
     def forward(self, input, target, reduction, normalizer=None, weights=None):
-        return smooth_l1_loss(
-            input, target, self.sigma, reduction, normalizer, self.code_weights, weights
-        )
+        return smooth_l1_loss(input, target, self.sigma, reduction, normalizer, self.code_weights, weights)

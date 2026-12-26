@@ -1,20 +1,17 @@
-import math
-import random
-import time
-
-import numpy as np
 import torch
-import torch.utils.checkpoint as checkpoint
-
 # 动态重计算只查询当前设备的显存/RNG/同步接口，原有分桶和模块选择策略不变。
 from up.runtime import get_runtime
-from up.utils.env.dist_helper import all_gather
-
+import math
+import time
+import random
+import numpy as np
+import torch.utils.checkpoint as checkpoint
 from .log_helper import default_logger as logger
+from up.utils.env.dist_helper import all_gather
 
 
 def format_size(tensor_size):
-    units = ["B", "KB", "MB", "GB"]
+    units = ['B', 'KB', 'MB', 'GB']
     for i in range(len(units) - 1):
         if tensor_size <= 1024:
             return f"{tensor_size:.2f} {units[i]}"
@@ -40,7 +37,6 @@ def cast_checkpoint(func, *args, **kwargs):
     def create_custom_forward(module, **kwargs):
         def custom_forward(*inputs):
             return module(*inputs, **kwargs)
-
         return custom_forward
 
     return checkpoint.checkpoint(create_custom_forward(func, **kwargs), *args)
@@ -51,7 +47,6 @@ def common_cast_forward(m, *args, **kwargs):
 
     def forward(*args, **kwargs):
         return cast_checkpoint(old_forward, *args, **kwargs)
-
     m.forward = forward
     m.old_forward = old_forward
 
@@ -65,14 +60,11 @@ def dc_cast_forward(module_m, name, manager):
         prev_time = time.time()
         ret = func(*args, **kwargs)
         get_runtime().module.synchronize()
-        data = (
-            time.time() - prev_time,
-            get_runtime().module.memory_allocated() - prev_allocated,
-        )
+        data = time.time() - prev_time, get_runtime().module.memory_allocated() - prev_allocated
         return DataStorage(*data), ret
 
     def forward(*args, **kwargs):
-        """共有四种情况"""
+        """ 共有四种情况 """
         """
             1. 当前层使用 checkpoint
             2. 上层使用 checkpoint
@@ -85,9 +77,7 @@ def dc_cast_forward(module_m, name, manager):
                 """ warmup 阶段只会checkpoint max_levels // 2的block"""
                 data, ret = profile_function(old_forward, *args, **kwargs)
                 # checkpoint 会保留输出的 tensor
-                data.mem_allocated[0] -= int(
-                    np.array(ret[0].shape).prod() * ret[0].element_size()
-                )
+                data.mem_allocated[0] -= int(np.array(ret[0].shape).prod() * ret[0].element_size())
                 manager.checkpoint_reduce_memory += data.mem_allocated[0]
                 manager.add_data(name, data)
                 restore_rng_state(**rng_state)
@@ -104,7 +94,6 @@ def dc_cast_forward(module_m, name, manager):
             # if manager.checkpoint_count == checkpoint_times:
             #     manager.add_data(name, data)
             # return ret
-
     module_m.forward = forward
     module_m.old_forward = old_forward
 
@@ -121,15 +110,11 @@ class PolyPrediction(object):
         else:
             y_np = np.array(y)
         # at least 1 KB
-        rel_error = np.max(
-            np.abs(y_np - y_val) / np.stack([y_np, [1024] * y_np.size]).max(axis=0)
-        )
+        rel_error = np.max(np.abs(y_np - y_val) / np.stack([y_np, [1024] * y_np.size]).max(axis=0))
         # error < 10 MB
         fit_flag = rel_error < 0.1 or np.max(np.abs(y_np - y_val)) < 1e7
         if not fit_flag:
-            logger.warning(
-                f"rel error: {rel_error:.2%}, {np.max(np.abs(y_np - y_val)) / (1024**2):0.2f} MB"
-            )
+            logger.warning(f"rel error: {rel_error:.2%}, {np.max(np.abs(y_np - y_val)) / (1024 ** 2):0.2f} MB")
         return fit_flag
 
     def fit_poly(self, x, y, deg=2):
@@ -139,9 +124,7 @@ class PolyPrediction(object):
         poly_param = np.polyfit(x, y, deg)
         poly_func = np.poly1d(poly_param)
         if not self.check_fit(poly_func, x, y):
-            logger.warning(
-                "Memory consumption cannot be fitted to a quadratic polynomial"
-            )
+            logger.warning("Memory consumption cannot be fitted to a quadratic polynomial")
         return poly_func
 
     def predict(self, *args, **kwargs):
@@ -153,10 +136,7 @@ class PolyPrediction(object):
     def update(self, x, y, update_p=0.2, max_x=1600 * 1600 * 3, min_x=400 * 400 * 3):
         random_number = math.ceil(1 / update_p)
         random_number = max(random_number, 4)
-        random_x = (
-            np.array(list(range(random_number))) * (max_x - min_x) / random_number
-            + min_x
-        )
+        random_x = np.array(list(range(random_number))) * (max_x - min_x) / random_number + min_x
         random_y = self.predict(random_x)
 
         new_x = random_x.tolist()
@@ -168,7 +148,7 @@ class PolyPrediction(object):
 
 
 class DataStorage:
-    """Memory consumption and forward time for a specific input size"""
+    """ Memory consumption and forward time for a specific input size """
 
     def __init__(self, time_use, mem_allocated):
         self.time_use = [time_use]
@@ -191,12 +171,7 @@ class DataStorage:
         return f"time: {self.get_time() * 1e3:.3f} ms, memory: {format_size(self.get_memory())}"
 
 
-def restore_rng_state(
-    torch_rng_state=None,
-    torch_cuda_rng_state=None,
-    np_rng_state=None,
-    rd_rng_state=None,
-):
+def restore_rng_state(torch_rng_state=None, torch_cuda_rng_state=None, np_rng_state=None, rd_rng_state=None):
     if torch_rng_state is not None:
         torch.set_rng_state(torch_rng_state)
     if torch_cuda_rng_state is not None:
@@ -212,7 +187,7 @@ class BaseStrategy:
         pass
 
     def get_checkpoint_module(self, *args, **kwargs):
-        raise NotImplementedError('You must implement "get_checkpoint_module" method')
+        raise NotImplementedError("You must implement \"get_checkpoint_module\" method")
 
 
 class GreedyStrategy(BaseStrategy):
@@ -226,7 +201,7 @@ class GreedyStrategy(BaseStrategy):
         # 这里的顺序是后面的module在前面，优先级从低到高
         tag_bucket = []
         for value in bucket:
-            layer_index = value[-1].split(".")[-1]
+            layer_index = value[-1].split('.')[-1]
             if layer_index.isdigit():
                 layer_index = int(layer_index)
             else:
@@ -304,21 +279,19 @@ class BagGreedyStrategy(BaseStrategy):
                 continue
             memory_size = self.memory_predict_func[name](input_size)
             module_memory.append(memory_size)
-            module_time.append(
-                (self.time_predict_func[name](input_size), memory_size, name)
-            )
+            module_time.append((self.time_predict_func[name](input_size), memory_size, name))
         return module_time
 
     def get_bag_solution(self, module_time, target_memory):
-        """
+        '''
         module_time: (time, memory, name)
-        """
+        '''
         target_modules = []
         dp = []
         N = len(module_time)
         M = math.ceil(target_memory / self.bin_size / 1024 / 1024) * 2
         module_time.sort()
-        time_memory_name = [(0, 0, "")]
+        time_memory_name = [(0, 0, '')]
         for item in module_time:
             m_size = math.ceil(max(0, item[1]) / self.bin_size / 1024 / 1024)
             time_memory_name.append((item[0], m_size, item[2]))
@@ -353,7 +326,6 @@ class BagGreedyStrategy(BaseStrategy):
                 if m < 0:
                     break
             return memory, module_list
-
         for i in range(M // 2, M):
             memory, module_list = find_path(N, i)
             if memory > target_memory / self.bin_size / 1024 / 1024:
@@ -369,15 +341,13 @@ class BagGreedyStrategy(BaseStrategy):
 
 
 class DynamicCheckpointManager(object):
-    def __init__(
-        self,
-        warmup_iters=30,
-        checkpoint_modules=[],
-        max_memory=8,
-        debug_freq=-1,
-        strategy="greedy",
-        share_weight_node={},
-    ):
+    def __init__(self,
+                 warmup_iters=30,
+                 checkpoint_modules=[],
+                 max_memory=8,
+                 debug_freq=-1,
+                 strategy="greedy",
+                 share_weight_node={}):
         self.warmup_iters = warmup_iters
         self.all_checkpoint_modules = checkpoint_modules
         self.cur_checkpoint_modules = checkpoint_modules
@@ -392,30 +362,25 @@ class DynamicCheckpointManager(object):
         self.memory_predict_func = {}
         self.time_predict_func = {}
         self.interval = 100
-        self.max_memory = max_memory * (1024**3)
+        self.max_memory = max_memory * (1024 ** 3)
         self.under_checkpoint = False
         self.debug_freq = debug_freq
         self.strategy_name = strategy
         self.share_weight_node = share_weight_node
 
     def set_max_memory_GB(self, memory_threshold):
-        self.max_memory = memory_threshold * (1024**3)
+        self.max_memory = memory_threshold * (1024 ** 3)
 
     def round_input(self, input_size):
         round_input_size = math.ceil(input_size / self.interval) * self.interval
         return round_input_size
 
     def init_dc_strategy(self):
-        if self.strategy_name == "memory_time":
-            self.strategy = BagGreedyStrategy(
-                self.memory_predict_func,
-                self.time_predict_func,
-                self.all_checkpoint_modules,
-            )
-        elif self.strategy_name == "greedy":
-            self.strategy = GreedyStrategy(
-                self.memory_predict_func, self.all_checkpoint_modules
-            )
+        if self.strategy_name == 'memory_time':
+            self.strategy = BagGreedyStrategy(self.memory_predict_func,
+                                              self.time_predict_func, self.all_checkpoint_modules)
+        elif self.strategy_name == 'greedy':
+            self.strategy = GreedyStrategy(self.memory_predict_func, self.all_checkpoint_modules)
         else:
             logger.info(f"{self.strategy_name} is not supported")
 
@@ -428,9 +393,7 @@ class DynamicCheckpointManager(object):
             self.init_dc_strategy()
 
         self.checkpoint_count = 0
-        self.cur_checkpoint_modules, reduce_memory = (
-            self.get_current_checkpoint_modules()
-        )
+        self.cur_checkpoint_modules, reduce_memory = self.get_current_checkpoint_modules()
         if self.input_size not in self.checkpoint_size_data:
             self.checkpoint_size_data[self.input_size] = {}
 
@@ -447,28 +410,20 @@ class DynamicCheckpointManager(object):
         return self.iters <= self.warmup_iters
 
     def debug_info(self, reduce_memory=0):
-        predict_model_memory = self.model_memory_predict(self.input_size) / (1024**2)
+        predict_model_memory = self.model_memory_predict(self.input_size) / (1024 ** 2)
         round_input_size = self.round_input(self.input_size)
-        predict_model_round_memory = self.model_memory_predict(round_input_size) / (
-            1024**2
-        )
+        predict_model_round_memory = self.model_memory_predict(round_input_size) / (1024 ** 2)
         logger.info("================= schedule begin =================")
         input_size = np.sqrt(self.input_size)
         logger.info(f"input size (sqrt): {input_size:.2f}")
-        logger.info(f"memory threshold: {self.max_memory / (1024**2):.2f} MB")
-        logger.info(
-            f"current memory usage: {get_runtime().module.memory_allocated() / (1024**2):.2f} MB"
-        )
+        logger.info(f"memory threshold: {self.max_memory / (1024 ** 2):.2f} MB")
+        logger.info(f"current memory usage: {get_runtime().module.memory_allocated() / (1024 ** 2):.2f} MB")
         logger.info(f"predict model memory: {predict_model_memory:.2f} MB")
-        logger.info(
-            f"predict model memory(round input): {predict_model_round_memory:.2f} MB"
-        )
-        logger.info(f"reduce memory: {reduce_memory / (1024**2):.2f} MB")
+        logger.info(f"predict model memory(round input): {predict_model_round_memory:.2f} MB")
+        logger.info(f"reduce memory: {reduce_memory / (1024 ** 2):.2f} MB")
         logger.info("checkpoint modules:")
         for module_id in self.cur_checkpoint_modules:
-            memory_saved = self.memory_predict_func[module_id](self.input_size) / (
-                1024**2
-            )
+            memory_saved = self.memory_predict_func[module_id](self.input_size) / (1024 ** 2)
             logger.info(f"\t{module_id}: {memory_saved:.2f} MB")
 
         logger.info("================== schedule end ==================")
@@ -481,24 +436,13 @@ class DynamicCheckpointManager(object):
         else:
             round_input_size = self.round_input(self.input_size)
             if round_input_size in self.cached_strategy:
-                local_checkpoint_module, reduce_memory = self.cached_strategy[
-                    round_input_size
-                ]
+                local_checkpoint_module, reduce_memory = self.cached_strategy[round_input_size]
             else:
-                available_memory = (
-                    self.max_memory - get_runtime().module.memory_allocated()
-                )
-                reduce_memory = (
-                    self.model_memory_predict(round_input_size) - available_memory
-                )
+                available_memory = self.max_memory - get_runtime().module.memory_allocated()
+                reduce_memory = self.model_memory_predict(round_input_size) - available_memory
                 if reduce_memory > 0:
-                    local_checkpoint_module = self.strategy.get_checkpoint_module(
-                        round_input_size, reduce_memory
-                    )
-                self.cached_strategy[round_input_size] = (
-                    local_checkpoint_module,
-                    reduce_memory,
-                )
+                    local_checkpoint_module = self.strategy.get_checkpoint_module(round_input_size, reduce_memory)
+                self.cached_strategy[round_input_size] = (local_checkpoint_module, reduce_memory)
         return local_checkpoint_module, reduce_memory
 
     def prev_use_checkpoint(self):
@@ -516,20 +460,13 @@ class DynamicCheckpointManager(object):
 
     def collect_model_memory(self, memory):
         if self.input_size not in self.model_memory_data:
-            self.model_memory_data[self.input_size] = DataStorage(
-                time_use=0, mem_allocated=memory
-            )
+            self.model_memory_data[self.input_size] = DataStorage(time_use=0, mem_allocated=memory)
         else:
-            self.model_memory_data[self.input_size].add(
-                DataStorage(time_use=0, mem_allocated=memory)
-            )
+            self.model_memory_data[self.input_size].add(DataStorage(time_use=0, mem_allocated=memory))
 
     def after_update(self):
         if self.is_warmup and self.iters >= 1:
-            self.collect_model_memory(
-                get_runtime().module.max_memory_allocated()
-                + self.checkpoint_reduce_memory
-            )
+            self.collect_model_memory(get_runtime().module.max_memory_allocated() + self.checkpoint_reduce_memory)
 
     def fit_memory_consume(self):
         name2data = {}  # {"module" : {"x": [], "y": []}}
@@ -557,33 +494,25 @@ class DynamicCheckpointManager(object):
                 t_data = get_data(data_storage.time_use, name)
                 name2data[name]["input_size"] += [input_size] * len(m_data)
                 name2data[name]["memory"] += m_data
-                name2data[name]["time"] += t_data
+                name2data[name]['time'] += t_data
 
         # all gather
         for name, value in name2data.items():
-            input_size = value["input_size"][1:]
-            memory = value["memory"][1:]
-            time = value["time"][1:]
-            value["input_size"] = np.array(all_gather(input_size)).flatten().tolist()
-            value["memory"] = np.array(all_gather(memory)).flatten().tolist()
-            value["time"] = np.array(all_gather(time)).flatten().tolist()
+            input_size = value['input_size'][1:]
+            memory = value['memory'][1:]
+            time = value['time'][1:]
+            value['input_size'] = np.array(all_gather(input_size)).flatten().tolist()
+            value['memory'] = np.array(all_gather(memory)).flatten().tolist()
+            value['time'] = np.array(all_gather(time)).flatten().tolist()
         # fit
         for name, value in name2data.items():
-            self.memory_predict_func[name] = PolyPrediction(
-                value["input_size"], value["memory"]
-            )
+            self.memory_predict_func[name] = PolyPrediction(value["input_size"], value["memory"])
             m_func = self.memory_predict_func[name]
-            if not m_func.check_fit(
-                m_func.poly_func, value["input_size"], value["memory"]
-            ):
+            if not m_func.check_fit(m_func.poly_func, value["input_size"], value["memory"]):
                 logger.warning(f"{name} dose not fit ploy memory predict")
-            self.time_predict_func[name] = PolyPrediction(
-                value["input_size"], value["time"]
-            )
+            self.time_predict_func[name] = PolyPrediction(value["input_size"], value['time'])
             t_func = self.time_predict_func[name]
-            if not t_func.check_fit(
-                t_func.poly_func, value["input_size"], value["time"]
-            ):
+            if not t_func.check_fit(t_func.poly_func, value["input_size"], value["time"]):
                 logger.warning(f"{name} dose not fit ploy time predict")
         # do this for whole model
         input_size_list = []

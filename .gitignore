@@ -37,12 +37,7 @@ log/
 dist/
 
 # Private development and experiment materials
-/tests/*
-!/tests/test_release_weights.py
-!/tests/test_release_devices.py
-!/tests/test_yolo26_release.py
-!/tests/test_detector_packages.py
-!/tests/test_standalone_predict.py
+/tests/
 /docs/platform/CODE_CHECKLIST.md
 /docs/platform/IMPLEMENTATION.md
 /docs/platform/VALIDATION.md

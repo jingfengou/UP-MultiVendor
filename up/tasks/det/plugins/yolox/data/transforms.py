@@ -1,50 +1,41 @@
 # Standard Library
-import copy
 import math
+import copy
 import random
 
 # Import from third library
 import cv2
-import numpy as np
 import torch
+import numpy as np
 
-from up.data.datasets.transforms import Augmentation
 from up.tasks.det.plugins.yolov5.data.transforms import RandomPespective, box_candidates
+from up.data.datasets.transforms import Augmentation
 from up.utils.general.registry_factory import AUGMENTATION_REGISTRY
 
-__all__ = [
-    "YoloXRandomPespective",
-    "YoloxMegviiAffine",
-    "YoloxAdditiveHSV",
-    "YoloxMixUp_cv2",
-]
+__all__ = ['YoloXRandomPespective', 'YoloxMegviiAffine', 'YoloxAdditiveHSV', 'YoloxMixUp_cv2']
 
 
-@AUGMENTATION_REGISTRY.register("random_perspective_yolox")
+@AUGMENTATION_REGISTRY.register('random_perspective_yolox')
 class YoloXRandomPespective(RandomPespective):
-    def __init__(
-        self,
-        degrees=0.0,
-        translate=0.1,
-        scale=0.5,
-        shear=0.0,
-        perspective=0.0,
-        fill_color=0,
-        max_try=1,
-        border=(0, 0),
-        clip_box=True,
-    ):
-        super(YoloXRandomPespective, self).__init__(
-            degrees,
-            translate,
-            scale,
-            shear,
-            perspective,
-            fill_color,
-            max_try,
-            border,
-            clip_box,
-        )
+    def __init__(self,
+                 degrees=0.0,
+                 translate=0.1,
+                 scale=0.5,
+                 shear=0.0,
+                 perspective=0.0,
+                 fill_color=0,
+                 max_try=1,
+                 border=(0, 0),
+                 clip_box=True):
+        super(YoloXRandomPespective, self).__init__(degrees,
+                                                    translate,
+                                                    scale,
+                                                    shear,
+                                                    perspective,
+                                                    fill_color,
+                                                    max_try,
+                                                    border,
+                                                    clip_box)
         self.degrees = degrees
         self.translate = translate
         self.scale = scale
@@ -69,21 +60,13 @@ class YoloXRandomPespective(RandomPespective):
 
         # Shear
         S = np.eye(3)
-        S[0, 1] = math.tan(
-            random.uniform(-self.shear, self.shear) * math.pi / 180
-        )  # x shear (deg)
-        S[1, 0] = math.tan(
-            random.uniform(-self.shear, self.shear) * math.pi / 180
-        )  # y shear (deg)
+        S[0, 1] = math.tan(random.uniform(-self.shear, self.shear) * math.pi / 180)  # x shear (deg)
+        S[1, 0] = math.tan(random.uniform(-self.shear, self.shear) * math.pi / 180)  # y shear (deg)
 
         # Translation
         T = np.eye(3)
-        T[0, 2] = (
-            random.uniform(0.5 - self.translate, 0.5 + self.translate) * width
-        )  # x translation (pixels)
-        T[1, 2] = (
-            random.uniform(0.5 - self.translate, 0.5 + self.translate) * height
-        )  # y translation (pixels)
+        T[0, 2] = random.uniform(0.5 - self.translate, 0.5 + self.translate) * width  # x translation (pixels)
+        T[1, 2] = random.uniform(0.5 - self.translate, 0.5 + self.translate) * height  # y translation (pixels)
 
         # Combined rotation matrix
         # M = T @ S @ R @ P @ C  # order of operations (right to left) is IMPORTANT
@@ -91,7 +74,7 @@ class YoloXRandomPespective(RandomPespective):
         return M, s
 
 
-@AUGMENTATION_REGISTRY.register("yolox_megvii_affine")
+@AUGMENTATION_REGISTRY.register('yolox_megvii_affine')
 class YoloxMegviiAffine(YoloXRandomPespective):
     """Crop the mosaic from its origin. Keep clipped boxes for the final size filter."""
 
@@ -99,12 +82,9 @@ class YoloxMegviiAffine(YoloXRandomPespective):
         angle = random.uniform(-self.degrees, self.degrees)
         scale = random.uniform(*self.scale)
         rotation = cv2.getRotationMatrix2D((0, 0), angle, scale)
-        shear_x, shear_y = (
-            math.tan(math.radians(random.uniform(-self.shear, self.shear)))
-            for _ in range(2)
-        )
+        shear_x, shear_y = (math.tan(math.radians(random.uniform(-self.shear, self.shear))) for _ in range(2))
         matrix = np.eye(3)
-        matrix[:2] = np.array([[1.0, shear_y], [shear_x, 1.0]]) @ rotation
+        matrix[:2] = np.array([[1., shear_y], [shear_x, 1.]]) @ rotation
         matrix[0, 2] = random.uniform(-self.translate, self.translate) * width
         matrix[1, 2] = random.uniform(-self.translate, self.translate) * height
         return matrix, scale
@@ -112,9 +92,7 @@ class YoloxMegviiAffine(YoloXRandomPespective):
     def label_transform(self, targets, matrix, width, height, scale):
         result = targets.clone()
         if result.shape[1] == 5:
-            result = result[
-                result[:, 4] > 0
-            ]  # UP may represent an empty GT by a zero row.
+            result = result[result[:, 4] > 0]  # UP may represent an empty GT by a zero row.
         if not len(result):
             return result
         corners = result[:, [0, 1, 2, 3, 0, 3, 2, 1]].double().reshape(-1, 4, 2)
@@ -126,14 +104,14 @@ class YoloxMegviiAffine(YoloXRandomPespective):
         return result
 
 
-@AUGMENTATION_REGISTRY.register("yolox_additive_hsv")
+@AUGMENTATION_REGISTRY.register('yolox_additive_hsv')
 class YoloxAdditiveHSV(Augmentation):
     """Megvii's independently gated additive HSV perturbations for BGR images."""
 
     def augment(self, data):
         if not (data.gt_bboxes[:, 4] > 0).any():
             return data
-        delta = np.random.uniform(-1.0, 1.0, 3) * [5, 30, 30]
+        delta = np.random.uniform(-1., 1., 3) * [5, 30, 30]
         delta = (delta * np.random.randint(0, 2, 3)).astype(np.int16)
         hsv = cv2.cvtColor(data.image, cv2.COLOR_BGR2HSV).astype(np.int16) + delta
         hsv[..., 0] %= 180
@@ -143,19 +121,17 @@ class YoloxAdditiveHSV(Augmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("yolox_mixup_cv2")
+@AUGMENTATION_REGISTRY.register('yolox_mixup_cv2')
 class YoloxMixUp_cv2(Augmentation):
-    def __init__(
-        self,
-        input_size,
-        mixup_scale,
-        extra_input=True,
-        dataset=None,
-        flip_prob=1,
-        fill_color=0,
-        clip_box=True,
-        megvii_labels=False,
-    ):
+    def __init__(self,
+                 input_size,
+                 mixup_scale,
+                 extra_input=True,
+                 dataset=None,
+                 flip_prob=1,
+                 fill_color=0,
+                 clip_box=True,
+                 megvii_labels=False):
         super(YoloxMixUp_cv2, self).__init__()
         assert extra_input and dataset is not None
         self.dataset = dataset
@@ -174,8 +150,8 @@ class YoloxMixUp_cv2(Augmentation):
 
         # data
         origin_input = copy.copy(data)
-        origin_img = data["image"]
-        origin_labels = np.array(data["gt_bboxes"])
+        origin_img = data['image']
+        origin_labels = np.array(data['gt_bboxes'])
 
         # cp data
         idx_other = np.random.randint(0, len(self.dataset))
@@ -183,29 +159,23 @@ class YoloxMixUp_cv2(Augmentation):
             while not self.dataset.get_image_classes(idx_other):
                 idx_other = random.randrange(len(self.dataset))
         data_other = self.dataset.get_input(idx_other)
-        img = data_other["image"]
-        cp_labels = np.array(data_other["gt_bboxes"])
+        img = data_other['image']
+        cp_labels = np.array(data_other['gt_bboxes'])
 
-        channels = 3  # default is rgb
+        channels = 3           # default is rgb
         if len(data.image.shape) == 2:
             channels = 1
         if not isinstance(self.fill_color, list):
             self.fill_color = [self.fill_color] * channels
         cp_img = []
         for c in range(channels):
-            canvas_c = np.full(
-                (self.input_dim[0], self.input_dim[1]),
-                self.fill_color[c],
-                dtype=np.uint8,
-            )
+            canvas_c = np.full((self.input_dim[0], self.input_dim[1]), self.fill_color[c], dtype=np.uint8)
             cp_img.append(canvas_c)
         if channels == 1:
             cp_img = cp_img[0]
         else:
             cp_img = np.stack(cp_img, axis=-1)
-        cp_scale_ratio = min(
-            self.input_dim[0] / img.shape[0], self.input_dim[1] / img.shape[1]
-        )
+        cp_scale_ratio = min(self.input_dim[0] / img.shape[0], self.input_dim[1] / img.shape[1])
 
         # resize cp img
         resized_img = cv2.resize(
@@ -213,9 +183,7 @@ class YoloxMixUp_cv2(Augmentation):
             (int(img.shape[1] * cp_scale_ratio), int(img.shape[0] * cp_scale_ratio)),
             interpolation=cv2.INTER_LINEAR,
         ).astype(np.float32)
-        cp_img[
-            : int(img.shape[0] * cp_scale_ratio), : int(img.shape[1] * cp_scale_ratio)
-        ] = resized_img
+        cp_img[: int(img.shape[0] * cp_scale_ratio), : int(img.shape[1] * cp_scale_ratio)] = resized_img
         cp_img = cv2.resize(
             cp_img,
             (int(cp_img.shape[1] * jit_factor), int(cp_img.shape[0] * jit_factor)),
@@ -247,9 +215,7 @@ class YoloxMixUp_cv2(Augmentation):
             y_offset = random.randint(0, padded_img.shape[0] - target_h - 1)
         if padded_img.shape[1] > target_w:
             x_offset = random.randint(0, padded_img.shape[1] - target_w - 1)
-        padded_cropped_img = padded_img[
-            y_offset : y_offset + target_h, x_offset : x_offset + target_w
-        ]
+        padded_cropped_img = padded_img[y_offset: y_offset + target_h, x_offset: x_offset + target_w]
 
         def adjust_box_anns(bbox, scale_ratio, padw, padh, w_max, h_max):
             bbox[:, 0::2] = bbox[:, 0::2] * scale_ratio + padw
@@ -280,9 +246,7 @@ class YoloxMixUp_cv2(Augmentation):
         if self.megvii_labels:
             keep_list = cp_labels[:, 4] > 0
         else:
-            keep_list = box_candidates(
-                cp_bboxes_origin_np.T, cp_bboxes_transformed_np.T, 5
-            )
+            keep_list = box_candidates(cp_bboxes_origin_np.T, cp_bboxes_transformed_np.T, 5)
 
         if keep_list.sum() >= 1.0:
             cls_labels = cp_labels[keep_list, 4:5].copy()
@@ -292,7 +256,7 @@ class YoloxMixUp_cv2(Augmentation):
             origin_img = origin_img.astype(np.float32)
             origin_img = 0.5 * origin_img + 0.5 * padded_cropped_img.astype(np.float32)
 
-            origin_input["image"] = origin_img.astype(np.uint8)
-            origin_input["gt_bboxes"] = torch.tensor(origin_labels)
+            origin_input['image'] = origin_img.astype(np.uint8)
+            origin_input['gt_bboxes'] = torch.tensor(origin_labels)
 
         return origin_input

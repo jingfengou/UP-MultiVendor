@@ -48,14 +48,14 @@ __global__ void IOUOverlapKernel(
         scalar_t b1_y1 = bbox1[base1 + 1];
         scalar_t b1_x2 = bbox1[base1 + 2];
         scalar_t b1_y2 = bbox1[base1 + 3];
-        scalar_t b1_area = (b1_x2 - b1_x1 + 1) * (b1_y2 - b1_y1 + 1);
+        scalar_t b1_area = (b1_x2 - b1_x1 + 1) * (b1_y2 - b1_y1 + 1); 
 
         int base2 = b2 * size_bbox;
         scalar_t b2_x1 = bbox2[base2];
         scalar_t b2_y1 = bbox2[base2 + 1];
         scalar_t b2_x2 = bbox2[base2 + 2];
         scalar_t b2_y2 = bbox2[base2 + 3];
-        scalar_t b2_area = (b2_x2 - b2_x1 + 1) * (b2_y2 - b2_y1 + 1);
+        scalar_t b2_area = (b2_x2 - b2_x1 + 1) * (b2_y2 - b2_y1 + 1); 
 
         scalar_t left = fmaxf(b1_x1, b2_x1), right  = fminf(b1_x2, b2_x2);
         scalar_t top  = fmaxf(b1_y1, b2_y1), bottom = fminf(b1_y2, b2_y2);
@@ -75,8 +75,8 @@ __global__ void IOUOverlapKernel(
 }
 
 int IOUOverlap(
-    Tensor bboxes1_data,
-    Tensor bboxes2_data,
+    Tensor bboxes1_data, 
+    Tensor bboxes2_data, 
     const int size_bbox,
     const int num_bbox1,
     const int num_bbox2,
@@ -98,9 +98,9 @@ int IOUOverlap(
 
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(bboxes1_data.scalar_type(), "IOUOverlap_cuda", ([&] {
         IOUOverlapKernel<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
-                     bboxes1_data.data_ptr<scalar_t>(),
-                     bboxes2_data.data_ptr<scalar_t>(),
-                     size_bbox, num_bbox1, num_bbox2,
+                     bboxes1_data.data_ptr<scalar_t>(), 
+                     bboxes2_data.data_ptr<scalar_t>(), 
+                     size_bbox, num_bbox1, num_bbox2, 
                      top_data.data_ptr<scalar_t>(),
                      mode);
     }));
@@ -114,3 +114,4 @@ int IOUOverlap(
 
     return 1;
 }
+

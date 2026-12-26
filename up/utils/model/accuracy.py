@@ -3,7 +3,7 @@ from functools import reduce
 
 # Import from third library
 import torch
-from sklearn.metrics import f1_score, precision_score, recall_score
+from sklearn.metrics import precision_score, recall_score, f1_score
 
 
 def binary_accuracy(output, target, thresh=0.5, ignore_index=-1):
@@ -14,7 +14,7 @@ def binary_accuracy(output, target, thresh=0.5, ignore_index=-1):
     if keep.dim() <= 0:
         # 无有效标签时保留原来的零结果，并继承预测的设备和类型。
         return [output.new_zeros(1)]
-    assert keep.dim() == 1
+    assert (keep.dim() == 1)
     target = target[keep]
     output = output[keep]
     binary = (output > thresh).type_as(target)
@@ -33,7 +33,7 @@ def multilabel_accuracy(output, target, thresh=0.5):
     return [100 * correct / batch_size]
 
 
-def accuracy(output, target, topk=(1,), ignore_indices=[-1]):
+def accuracy(output, target, topk=(1, ), ignore_indices=[-1]):
     """Computes the precision@k for the specified values of k"""
     if target.dim() > 1:
         target = target.argmax(dim=1)
@@ -85,17 +85,17 @@ def f1(output, target, average=None):
     return res
 
 
-def accuracy_v2(cls_pred, cls_target, activation_type="softmax"):
+def accuracy_v2(cls_pred, cls_target, activation_type='softmax'):
     if cls_pred.numel() <= 0:
         return cls_pred.sum()
     cls_pred = cls_pred.reshape(cls_target.numel(), -1)
     cls_target = cls_target.reshape(-1)
     num_channel = cls_pred.shape[1]
-    if activation_type == "softmax":
+    if activation_type == 'softmax':
         acc = accuracy(cls_pred, cls_target)[0]
-    elif activation_type == "sigmoid" and num_channel > 2 or activation_type == "qfl":
+    elif activation_type == 'sigmoid' and num_channel > 2 or activation_type == 'qfl':
         acc = accuracy(cls_pred, cls_target.long() - 1, ignore_indices=[-1, -2])[0]
-    elif activation_type == "sigmoid" and num_channel <= 2:
+    elif activation_type == 'sigmoid' and num_channel <= 2:
         acc = binary_accuracy(cls_pred, cls_target)[0]
     else:
         raise NotImplementedError

@@ -1,16 +1,12 @@
 from __future__ import division
-
-import copy
+import torch
 from abc import ABC, abstractmethod
 from collections import defaultdict
-
 import numpy as np
-import torch
 from torchvision.transforms import Compose, Normalize
 from torchvision.transforms import functional as TF
-
 from up.utils.general.registry_factory import AUGMENTATION_REGISTRY
-
+import copy
 from ..data_utils import (
     is_numpy_image,
     is_pil_image,
@@ -18,42 +14,42 @@ from ..data_utils import (
 )
 
 __all__ = [
-    "has_image",
-    "has_gt_bboxes",
-    "has_gt_ignores",
-    "has_gt_keyps",
-    "has_gt_masks",
-    "has_gt_semantic_seg",
-    "check_fake_gt",
-    "Augmentation",
-    "ImageNormalize",
-    "ImageToTensorInverse",
-    "CustomImageToTensor",
+    'has_image',
+    'has_gt_bboxes',
+    'has_gt_ignores',
+    'has_gt_keyps',
+    'has_gt_masks',
+    'has_gt_semantic_seg',
+    'check_fake_gt',
+    'Augmentation',
+    'ImageNormalize',
+    'ImageToTensorInverse',
+    'CustomImageToTensor'
 ]
 
 
 def has_image(data):
-    return data.get("image", None) is not None
+    return data.get('image', None) is not None
 
 
 def has_gt_bboxes(data):
-    return data.get("gt_bboxes", None) is not None
+    return data.get('gt_bboxes', None) is not None
 
 
 def has_gt_ignores(data):
-    return data.get("gt_ignores", None) is not None
+    return data.get('gt_ignores', None) is not None
 
 
 def has_gt_keyps(data):
-    return data.get("gt_keyps", None) is not None
+    return data.get('gt_keyps', None) is not None
 
 
 def has_gt_masks(data):
-    return data.get("gt_masks", None) is not None
+    return data.get('gt_masks', None) is not None
 
 
 def has_gt_semantic_seg(data):
-    return data.get("gt_semantic_seg", None) is not None
+    return data.get('gt_semantic_seg', None) is not None
 
 
 def check_fake_gt(gts):
@@ -67,49 +63,43 @@ def check_fake_gt(gts):
 
 
 class Augmentation(ABC):
+
     def __init__(self):
         super(Augmentation, self).__init__()
 
     def _sanity_check(self, data):
-        """check the data format"""
+        """ check the data format
+        """
         data_format = defaultdict(str)
         if has_image(data):
             if is_pil_image(data.image):
-                image_format = "pil"
+                image_format = 'pil'
             elif is_numpy_image(data.image):
-                image_format = "np"
+                image_format = 'np'
             elif is_tensor_image(data.image):
-                image_format = "tensor"
+                image_format = 'tensor'
             else:
-                raise TypeError(
-                    "{} format is not supported for data augmentation function".format(
-                        type(data.image)
-                    )
-                )
-            data_format["image"] = image_format
+                raise TypeError('{} format is not supported for data augmentation function'.format(type(data.image)))
+            data_format['image'] = image_format
         if has_gt_bboxes(data):
             assert torch.is_tensor(data.gt_bboxes)
-            data_format["gt_bboxes"] = "tensor"
+            data_format['gt_bboxes'] = 'tensor'
         if has_gt_ignores(data):
             assert torch.is_tensor(data.gt_ignores)
-            data_format["gt_ignores"] = "tensor"
+            data_format['gt_ignores'] = 'tensor'
         if has_gt_keyps(data):
             assert torch.is_tensor(data.gt_keyps)
-            data_format["gt_keyps"] = "tensor"
+            data_format['gt_keyps'] = 'tensor'
         if has_gt_masks(data):
             assert isinstance(data.gt_masks, list)
-            data_format["gt_masks"] = "list"
+            data_format['gt_masks'] = 'list'
         if has_gt_semantic_seg(data):
             if isinstance(data.gt_semantic_seg, np.ndarray):
-                data_format["gt_semantic_seg"] = "numpy"
+                data_format['gt_semantic_seg'] = 'numpy'
             elif torch.is_tensor(data.gt_semantic_seg):
-                data_format["gt_semantic_seg"] = "tensor"
+                data_format['gt_semantic_seg'] = 'tensor'
             else:
-                raise TypeError(
-                    "{} format is not supported for gt_semantic_seg".format(
-                        type(data.gt_semantic_seg)
-                    )
-                )
+                raise TypeError('{} format is not supported for gt_semantic_seg'.format(type(data.gt_semantic_seg)))
 
     def _allow_format_change(self):
         return False
@@ -119,9 +109,7 @@ class Augmentation(ABC):
         augmented_data = self.augment(data)
         output_format = self._sanity_check(augmented_data)
         if not self._allow_format_change():
-            assert input_format == output_format, "{} vs {}".format(
-                input_format, output_format
-            )
+            assert input_format == output_format, '{} vs {}'.format(input_format, output_format)
         return augmented_data
 
     @abstractmethod
@@ -129,7 +117,7 @@ class Augmentation(ABC):
         raise NotImplementedError
 
 
-@AUGMENTATION_REGISTRY.register("normalize")
+@AUGMENTATION_REGISTRY.register('normalize')
 class ImageNormalize(Augmentation):
     def __init__(self, mean, std, inplace=False):
         self.mean = np.array(mean)
@@ -144,9 +132,10 @@ class ImageNormalize(Augmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("to_tensor")
+@AUGMENTATION_REGISTRY.register('to_tensor')
 class ImageToTensor(Augmentation):
-    """Convert PIL and cv2 image to Tensor image, and convert semantic seg from numpy into tensor"""
+    """ Convert PIL and cv2 image to Tensor image, and convert semantic seg from numpy into tensor
+    """
 
     def _allow_format_change(self):
         return True
@@ -181,8 +170,9 @@ class ImageToTensor(Augmentation):
         return torch.as_tensor(semantic_seg).unsqueeze(0)
 
 
-@AUGMENTATION_REGISTRY.register("normalize_inverse")
+@AUGMENTATION_REGISTRY.register('normalize_inverse')
 class ImageToTensorInverse(Augmentation):
+
     def augment(self, data):
         output = copy.copy(data)
         output.image = self.inverse_image(data.image)
@@ -197,31 +187,31 @@ class ImageToTensorInverse(Augmentation):
         return semantic_seg.squeeze(0).cpu().numpy()
 
 
-@AUGMENTATION_REGISTRY.register("custom_to_tensor")
+@AUGMENTATION_REGISTRY.register('custom_to_tensor')
 class CustomImageToTensor(Augmentation):
     def __init__(self, norm_image=False):
         self.norm_image = norm_image
 
     def augment(self, data):
-        image = np.array(data["image"])
+        image = np.array(data['image'])
         if image.ndim == 3:
             image = image.transpose(2, 0, 1)
         else:
             image = image[None]
-        data["image"] = torch.from_numpy(image).float()
+        data['image'] = torch.from_numpy(image).float()
         if self.norm_image:
-            data["image"] = data["image"].div(255)
-        if "gt_semantic_seg" in data and data["gt_semantic_seg"] is not None:
-            data["gt_semantic_seg"] = torch.from_numpy(data["gt_semantic_seg"].copy())
-        if "flip_image" in data:
-            flip_image = data["flip_image"]
+            data['image'] = data['image'].div(255)
+        if 'gt_semantic_seg' in data and data['gt_semantic_seg'] is not None:
+            data['gt_semantic_seg'] = torch.from_numpy(data['gt_semantic_seg'].copy())
+        if 'flip_image' in data:
+            flip_image = data['flip_image']
             flip_image = np.transpose(flip_image, (2, 0, 1))
-            data["flip_image"] = torch.from_numpy(flip_image).float()
+            data['flip_image'] = torch.from_numpy(flip_image).float()
         return data
 
 
 def build_partially_inverse_transformer(compose_transformer):
-    """To transform image tensor to visiable image inversely"""
+    """ To transform image tensor to visiable image inversely"""
     inverse_transforms = []
     for transform in compose_transformer.transforms[::-1]:
         if isinstance(transform, ImageToTensor):

@@ -2,39 +2,39 @@
 import torch
 
 from up.extensions import nms
-from up.tasks.det.models.utils.bbox_helper import clip_bbox, filter_by_size, offset2bbox
-
 # from up.tasks.det.models.utils.nms_wrapper import nms
 from up.utils.general.fp16_helper import to_float32
-from up.utils.general.registry_factory import (
-    ROI_MERGER_REGISTRY,
-    ROI_PREDICTOR_REGISTRY,
+from up.utils.general.registry_factory import ROI_MERGER_REGISTRY, ROI_PREDICTOR_REGISTRY
+from up.tasks.det.models.utils.bbox_helper import (
+    clip_bbox,
+    filter_by_size,
+    offset2bbox
 )
 
+
 __all__ = [
-    "RoiPredictor",
-    "RoiPredictorMultiCls",
-    "RpnMerger",
-    "RetinaMerger",
-    "RetinaMergerMultiCls",
+    'RoiPredictor',
+    'RoiPredictorMultiCls',
+    'RpnMerger',
+    'RetinaMerger',
+    'RetinaMergerMultiCls'
 ]
 
 
-@ROI_PREDICTOR_REGISTRY.register("base")
+@ROI_PREDICTOR_REGISTRY.register('base')
 class RoiPredictor(object):
-    """Predictor for the first stage"""
+    """Predictor for the first stage
+    """
 
-    def __init__(
-        self,
-        pre_nms_score_thresh,
-        pre_nms_top_n,
-        post_nms_top_n,
-        roi_min_size,
-        merger=None,
-        nms=None,
-        clip_box=True,
-        share_location=True,
-    ):
+    def __init__(self,
+                 pre_nms_score_thresh,
+                 pre_nms_top_n,
+                 post_nms_top_n,
+                 roi_min_size,
+                 merger=None,
+                 nms=None,
+                 clip_box=True,
+                 share_location=True):
         self.pre_nms_score_thresh = pre_nms_score_thresh
         # self.apply_score_thresh_above = apply_score_thresh_above
         self.pre_nms_top_n = pre_nms_top_n
@@ -55,25 +55,19 @@ class RoiPredictor(object):
         num_points = 0
         for lvl, (anchors, preds) in enumerate(zip(mlvl_anchors, mlvl_preds)):
             self.lvl = lvl
-            results = self.single_level_predict(
-                anchors, preds, image_info, num_points, return_pos_inds
-            )
+            results = self.single_level_predict(anchors, preds, image_info, num_points, return_pos_inds)
             num_points += len(anchors)
             mlvl_resutls.append(results)
         if len(mlvl_resutls) > 0:
             results = torch.cat(mlvl_resutls, dim=0)
         else:
-            results = (
-                mlvl_anchors[0].new_zeros((1, 8))
-                if return_pos_inds
-                else mlvl_anchors[0].new_zeros((1, 7))
-            )
+            results = mlvl_anchors[0].new_zeros((1, 8)) if return_pos_inds else mlvl_anchors[0].new_zeros((1, 7))
         if self.merger is not None:
             results = self.merger.merge(results)
         if return_pos_inds:
             results, pos_inds = torch.split(results, [7, 1], dim=1)
-            return {"dt_bboxes": results, "pos_inds": pos_inds}
-        return {"dt_bboxes": results}
+            return {'dt_bboxes': results, 'pos_inds': pos_inds}
+        return {'dt_bboxes': results}
 
     def regression(self, anchors, preds, image_info):
         cls_pred, loc_pred = preds[:2]
@@ -84,14 +78,10 @@ class RoiPredictor(object):
             loc_num = cls_pred.shape[2]
         concat_anchors = torch.cat([anchors for _ in range(loc_num)], dim=1)
         concat_anchors = torch.stack([concat_anchors for _ in range(B)])
-        rois = offset2bbox(
-            concat_anchors.view(B * K * loc_num, 4), loc_pred.view(B * K * loc_num, 4)
-        ).view(B, K * loc_num, 4)  # noqa
+        rois = offset2bbox(concat_anchors.view(B * K * loc_num, 4), loc_pred.view(B * K * loc_num, 4)).view(B, K * loc_num, 4)  # noqa
         return rois
 
-    def single_level_predict(
-        self, anchors, preds, image_info, num_points, return_pos_inds=None
-    ):
+    def single_level_predict(self, anchors, preds, image_info, num_points, return_pos_inds=None):
         """
         Arguments:
             - anchors (FloatTensor, fp32): [K, 4]
@@ -164,9 +154,7 @@ class RoiPredictor(object):
                 cls_rois = cls_rois[order, :]
                 cls_inds = cls_inds[order]
                 if return_pos_inds:
-                    cls_rois = torch.cat(
-                        [cls_rois, scores[:, None], cls_inds[:, None]], dim=1
-                    )
+                    cls_rois = torch.cat([cls_rois, scores[:, None], cls_inds[:, None]], dim=1)
                 else:
                     cls_rois = torch.cat([cls_rois, scores[:, None]], dim=1)
 
@@ -189,45 +177,24 @@ class RoiPredictor(object):
                 batch_rois.append(cls_rois)
 
         if len(batch_rois) == 0:
-            return (
-                anchors.new_zeros((1, 8))
-                if return_pos_inds
-                else anchors.new_zeros((1, 7))
-            )
+            return anchors.new_zeros((1, 8)) if return_pos_inds else anchors.new_zeros((1, 7))
         results = torch.cat(batch_rois, dim=0)
         if return_pos_inds:
             results[:, 7].add_(num_points)
         return results
 
 
-@ROI_PREDICTOR_REGISTRY.register("base_multicls")
+@ROI_PREDICTOR_REGISTRY.register('base_multicls')
 class RoiPredictorMultiCls(RoiPredictor):
-    """Predictor for the first stage"""
+    """Predictor for the first stage
+    """
 
-    def __init__(
-        self,
-        pre_nms_score_thresh,
-        pre_nms_top_n,
-        post_nms_top_n,
-        roi_min_size,
-        merger=None,
-        nms=None,
-        clip_box=True,
-    ):
-        super().__init__(
-            pre_nms_score_thresh,
-            pre_nms_top_n,
-            post_nms_top_n,
-            roi_min_size,
-            merger,
-            nms,
-            clip_box,
-        )
+    def __init__(self, pre_nms_score_thresh,
+                 pre_nms_top_n, post_nms_top_n, roi_min_size, merger=None, nms=None, clip_box=True):
+        super().__init__(pre_nms_score_thresh, pre_nms_top_n, post_nms_top_n, roi_min_size, merger, nms, clip_box)
         self.INF = 4096
 
-    def single_level_predict(
-        self, anchors, preds, image_info, num_points, return_pos_inds=None
-    ):
+    def single_level_predict(self, anchors, preds, image_info, num_points, return_pos_inds=None):
         """
         Arguments:
             - anchors (FloatTensor, fp32): [K, 4]
@@ -293,27 +260,22 @@ class RoiPredictorMultiCls(RoiPredictor):
                 cls_inds = cls_inds[keep_idx]
             ix = cls_rois.new_full((cls_rois.shape[0], 1), b_ix)
             if return_pos_inds:
-                cls_rois = torch.cat(
-                    [ix, cls_rois, scores, classes_idxs, cls_inds[:, None]], dim=1
-                )
+                cls_rois = torch.cat([ix, cls_rois, scores, classes_idxs, cls_inds[:, None]], dim=1)
             else:
                 cls_rois = torch.cat([ix, cls_rois, scores, classes_idxs], dim=1)
             batch_rois.append(cls_rois)
         if len(batch_rois) == 0:
-            return (
-                anchors.new_zeros((1, 8))
-                if return_pos_inds
-                else anchors.new_zeros((1, 7))
-            )
+            return anchors.new_zeros((1, 8)) if return_pos_inds else anchors.new_zeros((1, 7))
         results = torch.cat(batch_rois, dim=0)
         if return_pos_inds:
             results[:, 7].add_(num_points)
         return results
 
 
-@ROI_MERGER_REGISTRY.register("rpn")
+@ROI_MERGER_REGISTRY.register('rpn')
 class RpnMerger(object):
-    """Concat results from all levels and keep topk"""
+    """Concat results from all levels and keep topk
+    """
 
     def __init__(self, top_n, topk_in_a_batch=False):
         self.top_n = top_n
@@ -350,7 +312,7 @@ class RpnMerger(object):
             return merged_rois
 
 
-@ROI_MERGER_REGISTRY.register("retina")
+@ROI_MERGER_REGISTRY.register('retina')
 class RetinaMerger(object):
     """Merge results from multi-levels
     1. concat all results
@@ -405,7 +367,7 @@ class RetinaMerger(object):
         return merged_rois
 
 
-@ROI_MERGER_REGISTRY.register("retina_multicls")
+@ROI_MERGER_REGISTRY.register('retina_multicls')
 class RetinaMergerMultiCls(RetinaMerger):
     """Merge results from multi-levels
     1. concat all results
@@ -444,7 +406,7 @@ class RetinaMergerMultiCls(RetinaMerger):
             del boxes
             rois = img_rois[indices]
             if self.top_n < rois.shape[0]:
-                rois = rois[: self.top_n]
+                rois = rois[:self.top_n]
             merged_rois.append(rois)
         if len(merged_rois) > 0:
             merged_rois = torch.cat(merged_rois, dim=0)

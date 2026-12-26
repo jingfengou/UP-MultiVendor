@@ -57,8 +57,8 @@ void deformable_col2im_coord(at::Tensor data_col,
 
 void deformable_im2col(at::Tensor data_im,
                        at::Tensor data_offset, const int channels,
-                       const int height, const int width, const int ksize_h, const int ksize_w,
-                       const int pad_h, const int pad_w, const int stride_h, const int stride_w,
+                       const int height, const int width, const int ksize_h, const int ksize_w, 
+                       const int pad_h, const int pad_w, const int stride_h, const int stride_w, 
                        const int dilation_h, const int dilation_w,
                        const int deformable_group, at::Tensor data_col);
 #endif

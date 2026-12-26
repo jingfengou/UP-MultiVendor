@@ -1,18 +1,18 @@
 # Standard Library
+import os
+import sys
 import datetime
 import functools
-import os
-import pickle
-import sys
-from collections import OrderedDict
 
 # Import from third library
 import torch
 import torch.distributed as dist
 import torch.nn as nn
-
-from up.runtime import get_runtime
+import pickle
+import numpy as np
+from collections import OrderedDict
 from up.utils.general.global_flag import DIST_BACKEND
+from up.runtime import get_runtime
 
 MASTER_RANK = 0
 _LOCAL_PROCESS_GROUP = None
@@ -21,7 +21,7 @@ _LOCAL_PROCESS_GROUP = None
 def allreduce(*args, **kwargs):
     if get_world_size() <= 1:
         return
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return dist.all_reduce(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -30,7 +30,7 @@ def allreduce(*args, **kwargs):
 def broadcast(*args, **kwargs):
     if get_world_size() <= 1:
         return
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return dist.broadcast(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -39,7 +39,7 @@ def broadcast(*args, **kwargs):
 def allgather(*args, **kwargs):
     if get_world_size() <= 1:
         return
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return dist.all_gather(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -48,7 +48,7 @@ def allgather(*args, **kwargs):
 def gather(*args, **kwargs):
     if get_world_size() <= 1:
         return
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return dist.gather(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -63,6 +63,8 @@ def get_dist_rank(*args, **kwargs):
     return dist.get_rank(*args, **kwargs)
 
 
+
+
 def get_dist_world_size(*args, **kwargs):
     if not dist.is_available():
         return 1
@@ -71,8 +73,10 @@ def get_dist_world_size(*args, **kwargs):
     return dist.get_world_size(*args, **kwargs)
 
 
+
+
 def get_rank_from_env():
-    rank_cands = ["SLURM_PROCID", "MV2_COMM_WORLD_RANK", "OMPI_COMM_WORLD_RANK"]
+    rank_cands = ['SLURM_PROCID', 'MV2_COMM_WORLD_RANK', 'OMPI_COMM_WORLD_RANK']
     for rank_name in rank_cands:
         if rank_name in os.environ:
             return int(os.environ[rank_name])
@@ -80,7 +84,7 @@ def get_rank_from_env():
 
 
 def get_world_size_from_env():
-    ws_cands = ["SLURM_NTASKS", "MV2_COMM_WORLD_SIZE", "OMPI_COMM_WORLD_SIZE"]
+    ws_cands = ['SLURM_NTASKS', 'MV2_COMM_WORLD_SIZE', 'OMPI_COMM_WORLD_SIZE']
     for ws_name in ws_cands:
         if ws_name in os.environ:
             return int(os.environ[ws_name])
@@ -98,10 +102,12 @@ def dist_barrier(*args, **kwargs):
     dist.barrier(*args, **kwargs)
 
 
+
+
 def barrier(*args, **kwargs):
     if get_world_size() <= 1:
         return
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         dist_barrier(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -111,7 +117,7 @@ def get_rank(*args, **kwargs):
     # rank = get_rank_from_env()
     # if rank is not None:
     #     return rank
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return get_dist_rank(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -121,7 +127,7 @@ def get_world_size(*args, **kwargs):
     # world_size = get_world_size_from_env()
     # if world_size is not None:
     #     return world_size
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return get_dist_world_size(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -132,7 +138,7 @@ def get_local_rank(*args, **kwargs):
 
 
 def all_reduce(*args, **kwargs):
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         return dist.all_reduce(*args, **kwargs)
     else:
         raise NotImplementedError
@@ -165,92 +171,91 @@ class DistEnv(object):
 env = DistEnv()
 
 
+
+
+
+
+
+
 # TODO support free port
 def find_free_port():
     import socket
     from contextlib import closing
-
     with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
-        s.bind(("", 0))
+        s.bind(('', 0))
         return str(s.getsockname()[1])
 
 
-def dist_init_slurm(backend=None, port="13333"):
+def dist_init_slurm(backend=None, port='13333'):
     runtime = get_runtime()
     backend = backend or runtime.dist_backend
-    proc_id = int(os.environ["SLURM_PROCID"])
-    ntasks = int(os.environ["SLURM_NTASKS"])
-    node_list = os.environ["SLURM_NODELIST"]
-    if "[" in node_list:
-        beg = node_list.find("[")
-        pos1 = node_list.find("-", beg)
+    proc_id = int(os.environ['SLURM_PROCID'])
+    ntasks = int(os.environ['SLURM_NTASKS'])
+    node_list = os.environ['SLURM_NODELIST']
+    if '[' in node_list:
+        beg = node_list.find('[')
+        pos1 = node_list.find('-', beg)
         if pos1 < 0:
             pos1 = 1000
-        pos2 = node_list.find(",", beg)
+        pos2 = node_list.find(',', beg)
         if pos2 < 0:
             pos2 = 1000
-        node_list = node_list[: min(pos1, pos2)].replace("[", "")
-    addr = node_list[8:].replace("-", ".")
-    os.environ["MASTER_PORT"] = str(port)
-    os.environ["MASTER_ADDR"] = addr
-    os.environ["WORLD_SIZE"] = str(ntasks)
-    os.environ["RANK"] = str(proc_id)
-    runtime.set_device(
-        int(os.environ.get("SLURM_LOCALID", proc_id % runtime.module.device_count()))
-    )
+        node_list = node_list[:min(pos1, pos2)].replace('[', '')
+    addr = node_list[8:].replace('-', '.')
+    os.environ['MASTER_PORT'] = str(port)
+    os.environ['MASTER_ADDR'] = addr
+    os.environ['WORLD_SIZE'] = str(ntasks)
+    os.environ['RANK'] = str(proc_id)
+    runtime.set_device(int(os.environ.get('SLURM_LOCALID', proc_id % runtime.module.device_count())))
     dist.init_process_group(backend=backend, rank=proc_id, world_size=ntasks)
 
 
-def dist_init_mpi(
-    backend=None, addr="localhost", port="13333", rank=None, world_size=None
-):
+def dist_init_mpi(backend=None,
+                  addr='localhost',
+                  port="13333",
+                  rank=None,
+                  world_size=None):
     r"""
     Overview:
         Init the distributed training setting
     """
     runtime = get_runtime()
     backend = backend or runtime.dist_backend
-    os.environ["MASTER_ADDR"] = addr or os.environ.get("MASTER_ADDR", addr)
-    os.environ["MASTER_PORT"] = str(port) or os.environ.get("MASTER_PORT", str(port))
+    os.environ['MASTER_ADDR'] = addr or os.environ.get('MASTER_ADDR', addr)
+    os.environ['MASTER_PORT'] = str(port) or os.environ.get('MASTER_PORT', str(port))
 
     if rank is None:
-        local_id = os.environ.get("OMPI_COMM_WORLD_RANK")
+        local_id = os.environ.get('OMPI_COMM_WORLD_RANK')
         if local_id is None:
             raise RuntimeError("please indicate rank explicitly in dist_init method")
         else:
             rank = int(local_id)
     if world_size is None:
-        ntasks = os.environ.get("OMPI_COMM_WORLD_SIZE")
+        ntasks = os.environ.get('OMPI_COMM_WORLD_SIZE')
         if ntasks is None:
-            raise RuntimeError(
-                "please indicate world_size explicitly in dist_init method"
-            )
+            raise RuntimeError("please indicate world_size explicitly in dist_init method")
         else:
             world_size = int(ntasks)
 
-    runtime.set_device(
-        int(
-            os.environ.get(
-                "OMPI_COMM_WORLD_LOCAL_RANK", rank % runtime.module.device_count()
-            )
-        )
-    )
+    runtime.set_device(int(os.environ.get('OMPI_COMM_WORLD_LOCAL_RANK', rank % runtime.module.device_count())))
     dist.init_process_group(backend=backend, rank=rank, world_size=world_size)
 
 
 def setup_distributed_dist(port, launch):
-    if launch == "slurm":
+    if launch == 'slurm':
         dist_init_slurm(port=port)
     else:
         dist_init_mpi(port=port)
 
 
-def setup_distributed(port=33334, launch="slurm", backend="dist"):
-    if backend == "dist":
+
+
+def setup_distributed(port=33334, launch='slurm', backend='dist'):
+    if backend == 'dist':
         setup_distributed_dist(port, launch)
     rank = get_rank()
     world_size = get_world_size()
-    print("rank:{} world_size(gpus):{}".format(rank, world_size))
+    print('rank:{} world_size(gpus):{}'.format(rank, world_size))
     sys.stdout.flush()
     return rank, world_size
 
@@ -261,7 +266,7 @@ def _get_global_gloo_group():
     Return a process group based on gloo backend, containing all the ranks
     The result is cached.
     """
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         if dist.get_backend() != "gloo":
             return dist.new_group(backend="gloo")
         else:
@@ -272,18 +277,17 @@ def _get_global_gloo_group():
 
 def _serialize_to_tensor(data, group):
     # 对象通信仍先 pickle；用 int32 承载每个字节，以兼容厂商集合通信的数据类型。
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         backend = dist.get_backend(group)
         device = torch.device("cpu") if backend == "gloo" else get_runtime().device
 
     buffer = pickle.dumps(data)
-    if len(buffer) > 1024**3:
+    if len(buffer) > 1024 ** 3:
         import logging
-
-        logger = logging.getLogger("global")
+        logger = logging.getLogger('global')
         logger.warning(
             "Rank {} trying to all-gather {:.2f} GB of data on device {}".format(
-                get_rank(), len(buffer) / (1024**3), device
+                get_rank(), len(buffer) / (1024 ** 3), device
             )
         )
     storage = torch.ByteStorage.from_buffer(buffer)
@@ -297,17 +301,17 @@ def _pad_to_largest_tensor(tensor, group):
         list[int]: size of the tensor, on each rank
         Tensor: padded tensor that has the max size
     """
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         world_size = get_world_size(group=group)
-    assert world_size >= 1, (
-        "comm.gather/all_gather must be called from ranks within the given group!"
-    )
+    assert (
+        world_size >= 1
+    ), "comm.gather/all_gather must be called from ranks within the given group!"
     local_size = torch.tensor([tensor.numel()], dtype=torch.int64, device=tensor.device)
     size_list = [
         torch.zeros([1], dtype=torch.int64, device=tensor.device)
         for _ in range(world_size)
     ]
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         allgather(size_list, local_size, group=group)
     size_list = [int(size.item()) for size in size_list]
 
@@ -335,7 +339,7 @@ def all_gather(data, group=None):
     """
     if get_world_size() == 1:
         return [data]
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         if group is None:
             group = _get_global_gloo_group()
         if get_world_size(group) == 1:
@@ -351,7 +355,7 @@ def all_gather(data, group=None):
         torch.empty((max_size,), dtype=tensor.dtype, device=tensor.device)
         for _ in size_list
     ]
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         allgather(tensor_list, tensor, group=group)
 
     data_list = []
@@ -376,7 +380,7 @@ def gather_pk(data, dst=0, group=None):
     """
     if get_world_size() == 1:
         return [data]
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         if group is None:
             group = _get_global_gloo_group()
         if get_world_size(group=group) == 1:
@@ -384,7 +388,7 @@ def gather_pk(data, dst=0, group=None):
         rank = get_rank(group=group)
 
     # HCCL/CNCL do not provide the CPU-gather implementation used by Gloo.
-    if dist.get_backend(group) != "gloo":
+    if dist.get_backend(group) != 'gloo':
         result = all_gather(data, group=group)
         return result if rank == dst else []
 
@@ -398,7 +402,7 @@ def gather_pk(data, dst=0, group=None):
             torch.empty((max_size,), dtype=tensor.dtype, device=tensor.device)
             for _ in size_list
         ]
-        if DIST_BACKEND.backend == "dist":
+        if DIST_BACKEND.backend == 'dist':
             gather(tensor, tensor_list, dst=dst, group=group)
         data_list = []
         for size, tensor in zip(size_list, tensor_list):
@@ -406,28 +410,26 @@ def gather_pk(data, dst=0, group=None):
             data_list.append(pickle.loads(buffer))
         return data_list
     else:
-        if DIST_BACKEND.backend == "dist":
+        if DIST_BACKEND.backend == 'dist':
             gather(tensor, [], dst=dst, group=group)
         return []
 
 
 def finalize():
     try:
-        if DIST_BACKEND.backend == "dist":
+        if DIST_BACKEND.backend == 'dist':
             if get_world_size() > 1:
                 dist.destroy_process_group()
         else:
             raise NotImplementedError
-    except:  # noqa
+    except: # noqa
         pass
 
 
 def pyobj2tensor(pyobj, device=None):
     """serialize picklable python object to tensor"""
     storage = torch.ByteStorage.from_buffer(pickle.dumps(pyobj))
-    return torch.ByteTensor(storage).to(
-        device=device or get_runtime().device, dtype=torch.int32
-    )
+    return torch.ByteTensor(storage).to(device=device or get_runtime().device, dtype=torch.int32)
 
 
 def tensor2pyobj(tensor):
@@ -451,7 +453,7 @@ def all_reduce_dict(py_dict, op="sum", group=None):
     # all reduce logic across different devices.
     py_key = list(py_dict.keys())
     py_key_tensor = pyobj2tensor(py_key)
-    if DIST_BACKEND.backend == "dist":
+    if DIST_BACKEND.backend == 'dist':
         broadcast(py_key_tensor, src=MASTER_RANK)
     py_key = tensor2pyobj(py_key_tensor)
 
@@ -491,40 +493,34 @@ def all_reduce_norm(module):
 
 
 def run_shell(cmd):
-    with os.popen(cmd, "r") as fin:
+    with os.popen(cmd, 'r') as fin:
         text = fin.read()
     return text
 
 
 def gpu_check():
     import logging
-
-    logger = logging.getLogger("global")
+    logger = logging.getLogger('global')
 
     try:
         local_rank = get_local_rank()
     except RuntimeError:
-        logger.warning(
-            "Use the device runtime readiness check before distributed training"
-        )
+        logger.warning('Use the device runtime readiness check before distributed training')
         return True
-    logger.info("Prepare for gpu check")
+    logger.info('Prepare for gpu check')
     succ_flag = True
     if local_rank == 0:
-        nodename = run_shell("hostname")
-        if not os.path.exists("/mnt/lustre/share/gpu_burn"):
-            logger.warning(
-                "gpu-burn tool not found, skip gpu check, please contact @yufengwei or @wangyiru"
-            )
+        nodename = run_shell('hostname')
+        if not os.path.exists('/mnt/lustre/share/gpu_burn'):
+            logger.warning('gpu-burn tool not found, skip gpu check, please contact @yufengwei or @wangyiru')
             return
         test_info = run_shell(
-            'bash -c "cd /mnt/lustre/share/gpu_burn; CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 ./gpu_burn 60"'
-        )
+            'bash -c "cd /mnt/lustre/share/gpu_burn; CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 ./gpu_burn 60"')
 
-        nodename = nodename.replace("\n", "")
+        nodename = nodename.replace('\n', '')
         test_result = nodename
         err_idx = -1
-        for idx, line in enumerate(test_info.split("\n")):
+        for idx, line in enumerate(test_info.split('\n')):
             if "OK" in line:
                 test_result += line
             elif "FAULTY" in line:
@@ -534,32 +530,24 @@ def gpu_check():
         print(test_result)
         print(nodename + "\tPass = " + str(succ_flag))
         if not succ_flag:
-            user = run_shell("echo $USER").strip()
-            f = open("/mnt/lustre/%s/gpu_err.txt" % user, "a")
-            f.write(
-                "%s %s GPU%d error\n"
-                % (
-                    datetime.datetime.now().strftime("%Y/%m/%d %H:%M:%S"),
-                    nodename,
-                    err_idx,
-                )
-            )
+            user = run_shell('echo $USER').strip()
+            f = open('/mnt/lustre/%s/gpu_err.txt' % user, 'a')
+            f.write('%s %s GPU%d error\n' % (datetime.datetime.now().strftime('%Y/%m/%d %H:%M:%S'), nodename, err_idx))
             f.close()
             assert succ_flag, nodename + " GPU test Failed! Contact DCP for help."
     barrier()
-    logger.info("all gpu check passed")
+    logger.info('all gpu check passed')
     return
 
 
 def broadcast_object(obj, group=None):
-    """make suare obj is picklable"""
+    """make suare obj is picklable
+    """
     if get_world_size() <= 1:
         return obj
 
     serialized_tensor = _serialize_to_tensor(obj, group=group)
-    numel = torch.tensor(
-        [serialized_tensor.numel()], dtype=torch.int64, device=serialized_tensor.device
-    )
+    numel = torch.tensor([serialized_tensor.numel()], dtype=torch.int64, device=serialized_tensor.device)
     broadcast(numel, MASTER_RANK, group=group)
     # serialized_tensor from storage is not resizable
     serialized_tensor = serialized_tensor.clone()

@@ -8,9 +8,7 @@ from torch.utils.checkpoint import checkpoint
 
 def check_backward_validity(inputs):
     if not any(inp.requires_grad for inp in inputs if isinstance(inp, torch.Tensor)):
-        warnings.warn(
-            "None of the inputs have requires_grad=True. Gradients will be None"
-        )
+        warnings.warn("None of the inputs have requires_grad=True. Gradients will be None")
         return False
     return True
 
@@ -22,9 +20,7 @@ def fully_checkpoint_sequential(functions, segments, *inputs):
     Please refer to https://pytorch.org/docs/stable/checkpoint.html#torch.utils.checkpoint.checkpoint_sequential
     for more details.
     """
-    assert check_backward_validity(inputs), (
-        "At least one of the inputs needs requires_grad=True"
-    )
+    assert check_backward_validity(inputs), "At least one of the inputs needs requires_grad=True"
 
     def run_function(start, end, functions):
         def forward(*inputs):
@@ -32,7 +28,6 @@ def fully_checkpoint_sequential(functions, segments, *inputs):
             for j in range(start, end + 1):
                 input = functions[j](input)
             return input
-
         return forward
 
     if isinstance(functions, torch.nn.Sequential):

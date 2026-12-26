@@ -2,7 +2,7 @@
 ## Image Classification Benchmark
 
 ### SparseScheduler: AmbaLevelPruneScheduler
-| Network/sparsity   | dense | 30%   | 40%   |   50% | 60%   | 70%   |   80% |   90% |
+| Network/sparsity   | dense | 30%   | 40%   |   50% | 60%   | 70%   |   80% |   90% | 
 |--------------------|-------|-------|-------|-------|-------|-------|-------|-------|
 |     resnet18       | 70.28 | 70.35 | 70.57 | 70.45 | 70.25 | 69.81 | 68.75 | 63.84 |
 |     resnet50       | 76.76 | 76.84 | 76.83 | 76.90 | 76.58 | 76.42 | 75.57 | 72.40 |

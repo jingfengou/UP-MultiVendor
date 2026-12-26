@@ -2,17 +2,17 @@ from __future__ import division
 
 # Standard Library
 import logging
-import os
 import sys
-import time
 from collections import defaultdict, deque
+import os
+import time
 from multiprocessing import Value
 
 import numpy as np
 import torch
 
 # Import from local
-from ..env.dist_helper import MASTER_RANK, env
+from ..env.dist_helper import env, MASTER_RANK
 
 logs = set()
 
@@ -22,11 +22,11 @@ RESET_SEQ = "\033[0m"
 COLOR_SEQ = "\033[1;%dm"
 
 COLORS = {
-    "WARNING": YELLOW,
-    "INFO": WHITE,
-    "DEBUG": BLUE,
-    "CRITICAL": YELLOW,
-    "ERROR": RED,
+    'WARNING': YELLOW,
+    'INFO': WHITE,
+    'DEBUG': BLUE,
+    'CRITICAL': YELLOW,
+    'ERROR': RED
 }
 
 
@@ -36,10 +36,10 @@ def basicConfig(*args, **kwargs):
 
 # To prevent duplicate logs, we mask this baseConfig setting
 logging.basicConfig = basicConfig
-logging.getLogger("PIL").setLevel(logging.WARNING)
-logging.getLogger("numba").setLevel(logging.WARNING)
-logging.getLogger("default").setLevel(logging.WARNING)
-logging.getLogger("urllib3").setLevel(logging.WARNING)
+logging.getLogger('PIL').setLevel(logging.WARNING)
+logging.getLogger('numba').setLevel(logging.WARNING)
+logging.getLogger('default').setLevel(logging.WARNING)
+logging.getLogger('urllib3').setLevel(logging.WARNING)
 
 
 class ColoredFormatter(logging.Formatter):
@@ -54,9 +54,7 @@ class ColoredFormatter(logging.Formatter):
             if isinstance(msg, str):
                 msg_color = COLOR_SEQ % (30 + COLORS[levelname]) + msg + RESET_SEQ
                 record.msg = msg_color
-            levelname_color = (
-                COLOR_SEQ % (30 + COLORS[levelname]) + levelname + RESET_SEQ
-            )
+            levelname_color = COLOR_SEQ % (30 + COLORS[levelname]) + levelname + RESET_SEQ
             record.levelname = levelname_color
         return logging.Formatter.format(self, record)
 
@@ -66,7 +64,6 @@ class SmoothedValue(object):
     Track a series of values and provide access to smoothed values over a
     window or the global series average.
     """
-
     window_size = 20
     skip_first_k = 0
     precision = 4
@@ -77,7 +74,7 @@ class SmoothedValue(object):
         self.count = 0
 
     def __iadd__(self, value):
-        if self.skip_first_k > 0:
+        if (self.skip_first_k > 0):
             self.count = 1
             self.total = value
             self.deque.clear()
@@ -107,14 +104,14 @@ class SmoothedValue(object):
 
     def __str__(self):
         """format:
-        latest(global_avg)
+            latest(global_avg)
         """
         if len(self.deque) == 0:
-            return "0(0)"
+            return '0(0)'
         else:
             lastest = self.deque[-1]
             global_avg = self.global_avg
-            return "{1:.{0}f}({2:.{0}f})".format(self.precision, lastest, global_avg)
+            return '{1:.{0}f}({2:.{0}f})'.format(self.precision, lastest, global_avg)
 
 
 class MetricLogger(object):
@@ -173,13 +170,9 @@ class MetricLogger(object):
         for name, meter in self.meters.items():
             if name.endswith("_time"):
                 if name == "batch_time":
-                    batch_time_str.append(
-                        "{}:{:.4f}({:.4f})".format(name, meter.avg, meter.global_avg)
-                    )
+                    batch_time_str.append("{}:{:.4f}({:.4f})".format(name, meter.avg, meter.global_avg))
                 else:
-                    other_time_str.append(
-                        "{}:{:.4f}({:.4f}) ".format(name, meter.avg, meter.global_avg)
-                    )
+                    other_time_str.append("{}:{:.4f}({:.4f}) ".format(name, meter.avg, meter.global_avg))
         # return self.delimiter.join(sorted(str_list))
         batch_time_str = "".join(batch_time_str)
         other_time_str = "{" + "".join(other_time_str).strip() + "}"
@@ -190,7 +183,7 @@ meters = MetricLogger(delimiter=" ")
 timer = MetricLogger(delimiter=" ")
 
 
-def init_log(name="global", level=logging.INFO):
+def init_log(name='global', level=logging.INFO):
     if (name, level) in logs:
         return
     logs.add((name, level))
@@ -198,7 +191,7 @@ def init_log(name="global", level=logging.INFO):
     logger.setLevel(level)
     ch = logging.StreamHandler(stream=sys.stdout)
     ch.setLevel(level)
-    format_str = f"%(asctime)s-rk{MASTER_RANK}-%(filename)s#%(lineno)d:%(message)s"
+    format_str = f'%(asctime)s-rk{MASTER_RANK}-%(filename)s#%(lineno)d:%(message)s'
     logger.addFilter(lambda record: env.is_master())
     formatter = ColoredFormatter(format_str)
     ch.setFormatter(formatter)
@@ -207,12 +200,12 @@ def init_log(name="global", level=logging.INFO):
     return logger
 
 
-default_logger = init_log("global", logging.INFO)
+default_logger = init_log('global', logging.INFO)
 
 read_time = 0
 count = 0
 last_time = time.time()
-max_pid = Value("i", 0)
+max_pid = Value('i', 0)
 
 
 def dataset_timer_log(obj, type):
@@ -220,9 +213,9 @@ def dataset_timer_log(obj, type):
     call = cls.__call__
     data_timer = MetricLogger(delimiter=" ")
     dataset_timer_enabled = float(os.environ.get("DATASET_TIMER_ENABLED", 1))
-    if "BATCH_SIZE" not in os.environ or "DISPLAY_FREQ" not in os.environ:
+    if 'BATCH_SIZE' not in os.environ or 'DISPLAY_FREQ' not in os.environ:
         return obj
-    freq = int(os.environ["BATCH_SIZE"]) * int(os.environ["DISPLAY_FREQ"])
+    freq = int(os.environ['BATCH_SIZE']) * int(os.environ['DISPLAY_FREQ'])
     dataset_time_threshold = float(os.environ.get("DATASET_TIMER_THRESHOLD", 30))
     if dataset_timer_enabled == 0:
         return obj
@@ -252,9 +245,7 @@ def dataset_timer_log(obj, type):
             if count % freq == 0:
                 default_logger.info(f"Load a image: {data_timer}")
             elif end - last_time > dataset_time_threshold:
-                default_logger.info(
-                    f"Load a image exceed {dataset_time_threshold}s: {data_timer}"
-                )
+                default_logger.info(f"Load a image exceed {dataset_time_threshold}s: {data_timer}")
 
         if type != "read":
             count += 1

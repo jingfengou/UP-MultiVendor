@@ -49,7 +49,7 @@ int deform_conv_forward_cuda(Tensor input, Tensor weight,
     ones.fill_(1);
   }
 
-
+  
   int elt;
   for (elt = 0; elt < batchSize; elt++) {
 
@@ -188,7 +188,7 @@ int deform_conv_backward_parameters_cuda(
   gradOutput = gradOutput.contiguous();
   gradWeight = gradWeight.contiguous();
   columns = columns.contiguous();
-  ones = ones.contiguous();
+  ones = ones.contiguous();  
 
   int batch = 1;
   // printf("%d %d %d",input.size(0), input.size(1), input.size(2));

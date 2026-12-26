@@ -101,7 +101,7 @@ For example, if you want to test the pretrained model of YOLOX-IP-M with the EQF
 ```
 mkdir pretrain
 # download the weight of YOLOX-IP-M with the EQFL (eqfl_yolox_medium.pth)
-```
+``` 
 Edit the saver config of `configs/det/efl/eqfl_yolox_medium.yaml`:
 ```
 saver:
@@ -119,7 +119,7 @@ python -m up train -e --config configs/det/efl/eqfl_yolox_medium.yaml --nm 1 --n
 
 It should be notice that our benchmark results are all come from 16 GPUs settings on the Nvidia A100. Since the 16 GPUs settings is not always available for all readers, we provide the 8 GPUs settings here. For example, you can run the following commond to train a model of the improved baseline with EFL (Res50):
 ```
-# please change the batch_size to 2 of the train batch_sampler in the
+# please change the batch_size to 2 of the train batch_sampler in the 
 # configs/det/efl/efl_improved_baseline_r50_2x_rfs.yaml, firstly.
 
 python -m up train --config configs/det/efl/efl_improved_baseline_r50_2x_rfs.yaml --nm 1 --ng 8 --launch pytorch 2>&1 | tee log.train
@@ -138,14 +138,14 @@ hooks:
 
 ## How to Train EFL on OpenImages
 
-Our United-Perception framework support the training and inference of OIDs (but can not evaluate the results directly). Most of our steps are following the guide in [EQLv2](https://github.com/tztztztztz/eqlv2#how-to-train-eqlv2-on-openimages).
+Our United-Perception framework support the training and inference of OIDs (but can not evaluate the results directly). Most of our steps are following the guide in [EQLv2](https://github.com/tztztztztz/eqlv2#how-to-train-eqlv2-on-openimages). 
 
 Here are the steps to get a result of OIDs (the bold steps are the operations that need to be noticed, other steps are same as them in EQLv2):
 - Download the data.
 - Convert the `.csv` to coco-like `.json` file.
 - **Train and inference the models**
     ```
-    # edit image and annotation paths in
+    # edit image and annotation paths in 
     # configs/det/efl/efl_oids_r50_2x_random.yaml, firstly.
     # then change the batch_size to 2 for 8 GPUs settings.
     # we train the model with a 120k/160k/180k scheduler with random sampler.

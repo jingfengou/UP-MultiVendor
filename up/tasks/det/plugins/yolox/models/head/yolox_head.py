@@ -1,40 +1,38 @@
-import math
-
 import torch
 import torch.nn as nn
+import math
 
-from up.tasks.det.plugins.yolov5.models.components import ConvBnAct
-from up.tasks.det.plugins.yolox.models.backbone.cspdarknet import DWConv
-from up.utils.general.registry_factory import MODULE_ZOO_REGISTRY
 from up.utils.model import accuracy as A  # noqa F401
-from up.utils.model.act_fn import build_act_fn
 from up.utils.model.initializer import initialize_from_cfg
+from up.utils.general.registry_factory import MODULE_ZOO_REGISTRY
+from up.tasks.det.plugins.yolox.models.backbone.cspdarknet import DWConv
+from up.tasks.det.plugins.yolov5.models.components import ConvBnAct
 from up.utils.model.normalize import build_norm_layer
+from up.utils.model.act_fn import build_act_fn
 
-__all__ = ["YoloXHead"]
+
+__all__ = ['YoloXHead']
 
 
-@MODULE_ZOO_REGISTRY.register("YoloXHead")
+@MODULE_ZOO_REGISTRY.register('YoloXHead')
 class YoloXHead(nn.Module):
-    def __init__(
-        self,
-        num_classes,
-        num_point=1,
-        width=0.375,
-        inplanes=[256, 512, 1024],
-        outplanes=256,
-        act_fn={"type": "Silu"},
-        depthwise=False,
-        initializer=None,
-        class_activation="sigmoid",
-        normalize={"type": "solo_bn"},
-        init_prior=0.01,
-    ):
+    def __init__(self,
+                 num_classes,
+                 num_point=1,
+                 width=0.375,
+                 inplanes=[256, 512, 1024],
+                 outplanes=256,
+                 act_fn={'type': 'Silu'},
+                 depthwise=False,
+                 initializer=None,
+                 class_activation='sigmoid',
+                 normalize={'type': 'solo_bn'},
+                 init_prior=0.01):
         super(YoloXHead, self).__init__()
         self.prefix = self.__class__.__name__
         self.num_level = len(inplanes)
         self.num_point = num_point
-        class_channel = {"sigmoid": -1, "softmax": 0}[class_activation] + num_classes
+        class_channel = {'sigmoid': -1, 'softmax': 0}[class_activation] + num_classes
 
         self.cls_convs = nn.ModuleList()
         self.reg_convs = nn.ModuleList()
@@ -54,7 +52,7 @@ class YoloXHead(nn.Module):
                     kernel_size=1,
                     stride=1,
                     act_fn=act_fn,
-                    normalize=normalize,
+                    normalize=normalize
                 )
             )
             self.cls_convs.append(
@@ -66,7 +64,7 @@ class YoloXHead(nn.Module):
                             kernel_size=3,
                             stride=1,
                             act_fn=act_fn,
-                            normalize=normalize,
+                            normalize=normalize
                         ),
                         Conv(
                             outplane,
@@ -74,7 +72,7 @@ class YoloXHead(nn.Module):
                             kernel_size=3,
                             stride=1,
                             act_fn=act_fn,
-                            normalize=normalize,
+                            normalize=normalize
                         ),
                     ]
                 )
@@ -88,7 +86,7 @@ class YoloXHead(nn.Module):
                             kernel_size=3,
                             stride=1,
                             act_fn=act_fn,
-                            normalize=normalize,
+                            normalize=normalize
                         ),
                         Conv(
                             outplane,
@@ -96,7 +94,7 @@ class YoloXHead(nn.Module):
                             kernel_size=3,
                             stride=1,
                             act_fn=act_fn,
-                            normalize=normalize,
+                            normalize=normalize
                         ),
                     ]
                 )
@@ -157,36 +155,34 @@ class YoloXHead(nn.Module):
             conv.bias = torch.nn.Parameter(b.view(-1), requires_grad=True)
 
     def forward(self, input):
-        features = input["features"]
+        features = input['features']
         mlvl_raw_preds = self.forward_net(features)
         output = {}
-        output["preds"] = mlvl_raw_preds
-        output.update({"deploy_output_node": output["preds"]})
+        output['preds'] = mlvl_raw_preds
+        output.update({'deploy_output_node': output['preds']})
         return output
 
 
-@MODULE_ZOO_REGISTRY.register("YoloXHeadShare")
+@MODULE_ZOO_REGISTRY.register('YoloXHeadShare')
 class YoloXHeadShare(nn.Module):
-    def __init__(
-        self,
-        num_classes,
-        num_point=1,
-        width=0.375,
-        inplanes=[256, 512, 1024],
-        outplanes=256,
-        act_fn={"type": "Silu"},
-        depthwise=False,
-        initializer=None,
-        class_activation="sigmoid",
-        normalize={"type": "solo_bn"},
-        init_prior=0.01,
-        num_conv=2,
-    ):
+    def __init__(self,
+                 num_classes,
+                 num_point=1,
+                 width=0.375,
+                 inplanes=[256, 512, 1024],
+                 outplanes=256,
+                 act_fn={'type': 'Silu'},
+                 depthwise=False,
+                 initializer=None,
+                 class_activation='sigmoid',
+                 normalize={'type': 'solo_bn'},
+                 init_prior=0.01,
+                 num_conv=2):
         super(YoloXHeadShare, self).__init__()
         self.prefix = self.__class__.__name__
         self.num_level = len(inplanes)
         self.num_point = num_point
-        class_channel = {"sigmoid": -1, "softmax": 0}[class_activation] + num_classes
+        class_channel = {'sigmoid': -1, 'softmax': 0}[class_activation] + num_classes
 
         self.cls_convs = nn.ModuleList()
         self.reg_convs = nn.ModuleList()
@@ -201,32 +197,26 @@ class YoloXHeadShare(nn.Module):
                     kernel_size=1,
                     stride=1,
                     act_fn=act_fn,
-                    normalize=normalize,
+                    normalize=normalize
                 )
             )
         self.cls_convs = self.build(num_conv, outplane, outplane, normalize, act_fn)
         self.reg_convs = self.build(num_conv, outplane, outplane, normalize, act_fn)
-        self.cls_pred = nn.Conv2d(
-            in_channels=outplane,
-            out_channels=self.num_point * class_channel,
-            kernel_size=1,
-            stride=1,
-            padding=0,
-        )
-        self.reg_pred = nn.Conv2d(
-            in_channels=outplane,
-            out_channels=self.num_point * 4,
-            kernel_size=1,
-            stride=1,
-            padding=0,
-        )
-        self.obj_pred = nn.Conv2d(
-            in_channels=outplane,
-            out_channels=self.num_point,
-            kernel_size=1,
-            stride=1,
-            padding=0,
-        )
+        self.cls_pred = nn.Conv2d(in_channels=outplane,
+                                  out_channels=self.num_point * class_channel,
+                                  kernel_size=1,
+                                  stride=1,
+                                  padding=0)
+        self.reg_pred = nn.Conv2d(in_channels=outplane,
+                                  out_channels=self.num_point * 4,
+                                  kernel_size=1,
+                                  stride=1,
+                                  padding=0)
+        self.obj_pred = nn.Conv2d(in_channels=outplane,
+                                  out_channels=self.num_point,
+                                  kernel_size=1,
+                                  stride=1,
+                                  padding=0)
 
         if initializer is not None:
             initialize_from_cfg(self, initializer)
@@ -248,29 +238,16 @@ class YoloXHeadShare(nn.Module):
             inplanes = input_planes
             for conv_idx in range(num_conv):
                 if lvl == 0:
-                    layers.append(
-                        nn.Sequential(
-                            nn.Conv2d(
-                                inplanes,
-                                feat_planes,
-                                kernel_size=3,
-                                stride=1,
-                                padding=1,
-                                bias=False,
-                            ),
-                            build_norm_layer(feat_planes, normalize)[1],
-                            build_act_fn(act_fn)[1],
-                        )
-                    )
+                    layers.append(nn.Sequential(
+                        nn.Conv2d(inplanes, feat_planes, kernel_size=3, stride=1, padding=1, bias=False),
+                        build_norm_layer(feat_planes, normalize)[1],
+                        build_act_fn(act_fn)[1]))
                     inplanes = feat_planes
                 else:
-                    layers.append(
-                        nn.Sequential(
-                            mlvl_heads[-1][conv_idx][0],
-                            build_norm_layer(feat_planes, normalize)[1],
-                            build_act_fn(act_fn)[1],
-                        )
-                    )
+                    layers.append(nn.Sequential(
+                        mlvl_heads[-1][conv_idx][0],
+                        build_norm_layer(feat_planes, normalize)[1],
+                        build_act_fn(act_fn)[1]))
                     inplanes = feat_planes
             mlvl_heads.append(nn.Sequential(*layers))
         return mlvl_heads
@@ -288,9 +265,9 @@ class YoloXHeadShare(nn.Module):
         return mlvl_preds
 
     def forward(self, input):
-        features = input["features"]
+        features = input['features']
         mlvl_raw_preds = self.forward_net(features)
         output = {}
-        output["preds"] = mlvl_raw_preds
-        output.update({"deploy_output_node": output["preds"]})
+        output['preds'] = mlvl_raw_preds
+        output.update({'deploy_output_node': output['preds']})
         return output

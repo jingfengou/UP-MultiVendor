@@ -1,1 +1,1 @@
-from .yolox_head import YoloXHead  # noqa
+from .yolox_head import YoloXHead # noqa

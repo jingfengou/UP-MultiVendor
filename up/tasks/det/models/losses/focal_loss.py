@@ -1,43 +1,34 @@
 # Import from third library
-import numpy as np
 import torch
 import torch.nn.functional as F
-
-from up.extensions import (
-    CrossSigmoidFocalLossFunction,
-    SigmoidFocalLossFunction,
-    SoftmaxFocalLossFunction,
-)
-from up.models.losses.loss import _reduce
-from up.utils.general.registry_factory import LOSSES_REGISTRY
+import numpy as np
 
 from .entropy_loss import GeneralizedCrossEntropyLoss
+from up.utils.general.registry_factory import LOSSES_REGISTRY
+from up.models.losses.loss import _reduce
+from up.extensions import (
+    SigmoidFocalLossFunction,
+    SoftmaxFocalLossFunction,
+    CrossSigmoidFocalLossFunction
+)
+__all__ = ['QualityFocalLoss', 'SigmoidFocalLoss', 'TorchSigmoidFocalLoss', 'CrossSigmoidFocalLoss']
 
-__all__ = [
-    "QualityFocalLoss",
-    "SigmoidFocalLoss",
-    "TorchSigmoidFocalLoss",
-    "CrossSigmoidFocalLoss",
-]
 
-
-@LOSSES_REGISTRY.register("quality_focal_loss")
+@LOSSES_REGISTRY.register('quality_focal_loss')
 class QualityFocalLoss(GeneralizedCrossEntropyLoss):
     """
     Quality focal loss: https://arxiv.org/abs/2006.04388,
     """
 
-    def __init__(
-        self,
-        gamma,
-        init_prior=0.01,
-        name="quality_focal_loss",
-        reduction="mean",
-        loss_weight=1.0,
-        ignore_index=-1,
-        dynamic_normalizer=False,
-        use_sigmoid=True,
-    ):
+    def __init__(self,
+                 gamma,
+                 init_prior=0.01,
+                 name='quality_focal_loss',
+                 reduction='mean',
+                 loss_weight=1.0,
+                 ignore_index=-1,
+                 dynamic_normalizer=False,
+                 use_sigmoid=True):
         """
         Arguments:
             - name (:obj:`str`): name of the loss function
@@ -50,19 +41,17 @@ class QualityFocalLoss(GeneralizedCrossEntropyLoss):
             - dynamic_normalizer (:obj:`bool`): flag of using dynamic_normalizer
         """
         self.use_sigmoid = use_sigmoid
-        activation_type = "sigmoid" if use_sigmoid else "softmax"
-        GeneralizedCrossEntropyLoss.__init__(
-            self,
-            name=name,
-            reduction=reduction,
-            loss_weight=loss_weight,
-            activation_type=activation_type,
-            ignore_index=ignore_index,
-        )
+        activation_type = 'sigmoid' if use_sigmoid else 'softmax'
+        GeneralizedCrossEntropyLoss.__init__(self,
+                                             name=name,
+                                             reduction=reduction,
+                                             loss_weight=loss_weight,
+                                             activation_type=activation_type,
+                                             ignore_index=ignore_index)
         self.init_prior = init_prior
         self.gamma = gamma
         self.dynamic_normalizer = dynamic_normalizer
-        assert ignore_index == -1, "only -1 is allowed for ignore index"
+        assert ignore_index == -1, 'only -1 is allowed for ignore index'
 
     def forward(self, input, target, reduction, normalizer=None, scores=None):
         """
@@ -70,7 +59,7 @@ class QualityFocalLoss(GeneralizedCrossEntropyLoss):
             - input (FloatTenosor): [[M, N,]C]
             - target (LongTenosor): [[M, N]]
         """
-        assert reduction != "none", "Not Supported none reduction yet"
+        assert reduction != 'none', 'Not Supported none reduction yet'
         input = input.reshape(target.numel(), -1)
         target = target.reshape(-1).int()
         sample_mask = torch.nonzero(target != self.ignore_index).reshape(-1)
@@ -92,37 +81,31 @@ class QualityFocalLoss(GeneralizedCrossEntropyLoss):
         # loss of negative samples
         input_sigmoid = input.sigmoid() if self.use_sigmoid else input
         scale_factor = input_sigmoid
-        loss = func(
-            input, input.new_zeros(input.shape), reduction="none"
-        ) * scale_factor.pow(self.gamma)
+        loss = func(input, input.new_zeros(input.shape), reduction='none') * scale_factor.pow(self.gamma)
 
         # loss of positive samples
         pos_inds = (target > 0).nonzero().squeeze(1)
-        pos_target = (
-            target[pos_inds].long() - 1 if self.use_sigmoid else target[pos_inds].long()
-        )
+        pos_target = target[pos_inds].long() - 1 if self.use_sigmoid else target[pos_inds].long()
         # positive samples are supervised by bbox quality (IoU) score
         scale_factor = scores[pos_inds] - input_sigmoid[pos_inds, pos_target]
         loss[pos_inds, pos_target] = func(
-            input[pos_inds, pos_target], scores[pos_inds], reduction="none"
-        ) * scale_factor.abs().pow(self.gamma)
+            input[pos_inds, pos_target], scores[pos_inds], reduction='none') * scale_factor.abs().pow(self.gamma)
 
         return _reduce(loss, reduction=reduction, normalizer=normalizer)
 
 
-@LOSSES_REGISTRY.register("softmax_focal_loss")
+@LOSSES_REGISTRY.register('softmax_focal_loss')
 class SoftMaxFocalLoss(GeneralizedCrossEntropyLoss):
-    def __init__(
-        self,
-        gamma,
-        alpha,
-        num_classes,
-        init_prior,
-        name="softmax_focal_loss",
-        reduction="mean",
-        loss_weight=1.0,
-        ignore_index=-1,
-    ):
+    def __init__(self,
+                 gamma,
+                 alpha,
+                 num_classes,
+                 init_prior,
+                 name='softmax_focal_loss',
+                 reduction='mean',
+                 loss_weight=1.0,
+                 ignore_index=-1,
+                 ):
         """
         Arguments:
             - name (:obj:`str`): name of the loss function
@@ -134,20 +117,18 @@ class SoftMaxFocalLoss(GeneralizedCrossEntropyLoss):
             - num_classes (:obj:`int`): num_classes total, 81 for coco
             - ignore index (:obj:`int`): ignore index in label
         """
-        activation_type = "softmax"
-        GeneralizedCrossEntropyLoss.__init__(
-            self,
-            name=name,
-            reduction=reduction,
-            loss_weight=loss_weight,
-            activation_type=activation_type,
-            ignore_index=ignore_index,
-        )
+        activation_type = 'softmax'
+        GeneralizedCrossEntropyLoss.__init__(self,
+                                             name=name,
+                                             reduction=reduction,
+                                             loss_weight=loss_weight,
+                                             activation_type=activation_type,
+                                             ignore_index=ignore_index)
         self.init_prior = init_prior
         self.num_channels = num_classes
         self.gamma = gamma
         self.alpha = alpha
-        assert ignore_index == -1, "only -1 is allowed for ignore index"
+        assert ignore_index == -1, 'only -1 is allowed for ignore index'
 
     def forward(self, input, target, reduction, normalizer=None):
         """
@@ -155,32 +136,30 @@ class SoftMaxFocalLoss(GeneralizedCrossEntropyLoss):
             - input (FloatTenosor): [[M, N,]C]
             - target (LongTenosor): [[M, N]]
         """
-        assert reduction != "none", "Not Supported none reduction yet"
+        assert reduction != 'none', 'Not Supported none reduction yet'
         input = input.reshape(target.numel(), -1)
         target = target.reshape(-1).int()
         # normalizer always has a value because the API of `focal loss` need it.
         normalizer = 1.0 if normalizer is None else normalizer
         normalizer = torch.Tensor([normalizer]).type_as(input).to(input.device)
         loss = SoftmaxFocalLossFunction.apply(
-            input, target, normalizer, self.gamma, self.alpha, self.num_channels
-        )
+            input, target, normalizer, self.gamma, self.alpha, self.num_channels)
         return loss
 
 
-@LOSSES_REGISTRY.register("sigmoid_focal_loss")
+@LOSSES_REGISTRY.register('sigmoid_focal_loss')
 class SigmoidFocalLoss(GeneralizedCrossEntropyLoss):
-    def __init__(
-        self,
-        num_classes,
-        alpha=0.25,
-        gamma=2.0,
-        init_prior=0.01,
-        name="sigmoid_focal_loss",
-        reduction="mean",
-        loss_weight=1.0,
-        ignore_index=-1,
-        dynamic_normalizer=False,
-    ):
+    def __init__(self,
+                 num_classes,
+                 alpha=0.25,
+                 gamma=2.0,
+                 init_prior=0.01,
+                 name='sigmoid_focal_loss',
+                 reduction='mean',
+                 loss_weight=1.0,
+                 ignore_index=-1,
+                 dynamic_normalizer=False,
+                 ):
         """
         Arguments:
             - name (:obj:`str`): name of the loss function
@@ -193,21 +172,19 @@ class SigmoidFocalLoss(GeneralizedCrossEntropyLoss):
             - ignore index (:obj:`int`): ignore index in label
             - dynamic_normalizer (:obj:`bool`): flag of using dynamic_normalizer
         """
-        activation_type = "sigmoid"
-        GeneralizedCrossEntropyLoss.__init__(
-            self,
-            name=name,
-            reduction=reduction,
-            loss_weight=loss_weight,
-            activation_type=activation_type,
-            ignore_index=ignore_index,
-        )
+        activation_type = 'sigmoid'
+        GeneralizedCrossEntropyLoss.__init__(self,
+                                             name=name,
+                                             reduction=reduction,
+                                             loss_weight=loss_weight,
+                                             activation_type=activation_type,
+                                             ignore_index=ignore_index)
         self.init_prior = init_prior
         self.num_channels = num_classes - 1
         self.gamma = gamma
         self.alpha = alpha
         self.dynamic_normalizer = dynamic_normalizer
-        assert ignore_index == -1, "only -1 is allowed for ignore index"
+        assert ignore_index == -1, 'only -1 is allowed for ignore index'
 
     def forward(self, input, target, reduction, normalizer=None, weights=None):
         """
@@ -225,9 +202,7 @@ class SigmoidFocalLoss(GeneralizedCrossEntropyLoss):
         if self.dynamic_normalizer:
             normalizer = dynamic_normalizer(input, target, self.alpha, self.gamma)
         if weights is not None:
-            if weights.shape.__len__() == 2 or (
-                weights.shape.__len__() == 1 and target.shape.__len__() == 2
-            ):
+            if weights.shape.__len__() == 2 or (weights.shape.__len__() == 1 and target.shape.__len__() == 2):
                 loss = focal(
                     input,
                     target,
@@ -235,43 +210,33 @@ class SigmoidFocalLoss(GeneralizedCrossEntropyLoss):
                     self.gamma,
                     self.alpha,
                     self.num_channels,
-                    "none",
-                )
+                    'none')
                 weights = weights.reshape(-1).unsqueeze(-1)
                 assert weights.shape.__len__() == loss.shape.__len__()
                 loss = loss * weights
-                return _reduce(loss, reduction="sum")
+                return _reduce(loss, reduction='sum')
 
         loss = focal(
-            input,
-            target,
-            normalizer,
-            self.gamma,
-            self.alpha,
-            self.num_channels,
-            reduction,
-        )
+            input, target, normalizer, self.gamma, self.alpha, self.num_channels, reduction)
         return loss
 
 
-@LOSSES_REGISTRY.register("torch_sigmoid_focal_loss")
+@LOSSES_REGISTRY.register('torch_sigmoid_focal_loss')
 class TorchSigmoidFocalLoss(GeneralizedCrossEntropyLoss):
     """
     Quality focal loss: https://arxiv.org/abs/2006.04388,
     """
 
-    def __init__(
-        self,
-        alpha=0.25,
-        gamma=2.0,
-        init_prior=0.01,
-        name="torch_sigmoid_focal_loss",
-        reduction="mean",
-        loss_weight=1.0,
-        ignore_index=-1,
-        dynamic_normalizer=False,
-        use_sigmoid=True,
-    ):
+    def __init__(self,
+                 alpha=0.25,
+                 gamma=2.0,
+                 init_prior=0.01,
+                 name='torch_sigmoid_focal_loss',
+                 reduction='mean',
+                 loss_weight=1.0,
+                 ignore_index=-1,
+                 dynamic_normalizer=False,
+                 use_sigmoid=True):
         """
         Arguments:
             - name (:obj:`str`): name of the loss function
@@ -284,20 +249,18 @@ class TorchSigmoidFocalLoss(GeneralizedCrossEntropyLoss):
             - dynamic_normalizer (:obj:`bool`): flag of using dynamic_normalizer
         """
         self.use_sigmoid = use_sigmoid
-        activation_type = "sigmoid" if use_sigmoid else "softmax"
-        GeneralizedCrossEntropyLoss.__init__(
-            self,
-            name=name,
-            reduction=reduction,
-            loss_weight=loss_weight,
-            activation_type=activation_type,
-            ignore_index=ignore_index,
-        )
+        activation_type = 'sigmoid' if use_sigmoid else 'softmax'
+        GeneralizedCrossEntropyLoss.__init__(self,
+                                             name=name,
+                                             reduction=reduction,
+                                             loss_weight=loss_weight,
+                                             activation_type=activation_type,
+                                             ignore_index=ignore_index)
         self.init_prior = init_prior
         self.gamma = gamma
         self.alpha = alpha
         self.dynamic_normalizer = dynamic_normalizer
-        assert ignore_index == -1, "only -1 is allowed for ignore index"
+        assert ignore_index == -1, 'only -1 is allowed for ignore index'
 
     def generate_onehot_target(self, input, target):
         # N * C
@@ -312,7 +275,7 @@ class TorchSigmoidFocalLoss(GeneralizedCrossEntropyLoss):
             - input (FloatTenosor): [[M, N,]C]
             - target (LongTenosor): [[M, N]]
         """
-        assert reduction != "none", "Not Supported none reduction yet"
+        assert reduction != 'none', 'Not Supported none reduction yet'
         input = input.reshape(target.numel(), -1)
         target = target.reshape(-1)
         normalizer = 1.0 if normalizer is None else normalizer
@@ -342,22 +305,20 @@ class TorchSigmoidFocalLoss(GeneralizedCrossEntropyLoss):
         return _reduce(loss, reduction=reduction, normalizer=normalizer)
 
 
-@LOSSES_REGISTRY.register("cross_sigmoid_focal_loss")
+@LOSSES_REGISTRY.register('cross_sigmoid_focal_loss')
 class CrossSigmoidFocalLoss(SigmoidFocalLoss):
-    def __init__(
-        self,
-        num_classes,
-        alpha,
-        gamma,
-        init_prior,
-        name="cross_sigmoid_focal_loss",
-        reduction="mean",
-        loss_weight=1.0,
-        ignore_index=-1,
-        dynamic_normalizer=False,
-        gt_class_to_avoid=None,
-        neg_targets=None,
-    ):
+    def __init__(self,
+                 num_classes,
+                 alpha,
+                 gamma,
+                 init_prior,
+                 name='cross_sigmoid_focal_loss',
+                 reduction='mean',
+                 loss_weight=1.0,
+                 ignore_index=-1,
+                 dynamic_normalizer=False,
+                 gt_class_to_avoid=None,
+                 neg_targets=None):
         """
         Arguments:
             - name (:obj:`str`): name of the loss function
@@ -381,18 +342,13 @@ class CrossSigmoidFocalLoss(SigmoidFocalLoss):
             reduction=reduction,
             loss_weight=loss_weight,
             ignore_index=ignore_index,
-            dynamic_normalizer=dynamic_normalizer,
-        )
+            dynamic_normalizer=dynamic_normalizer)
         if gt_class_to_avoid is None:
             # if gt_class_to avoid is not provided, we set -2 for no neg label to avoid.
             gt_class_to_avoid = [[-2]] * self.num_channels
-        self.register_buffer(
-            "gt_class_to_avoid",
-            self._convert2tensor(gt_class_to_avoid),
-            persistent=False,
-        )
+        self.register_buffer('gt_class_to_avoid', self._convert2tensor(gt_class_to_avoid), persistent=False)
         self.neg_targets = neg_targets
-        assert ignore_index == -1, "only -1 is allowed for ignore index"
+        assert ignore_index == -1, 'only -1 is allowed for ignore index'
 
     def _convert2tensor(self, avoid_list):
         cls_num = len(avoid_list)
@@ -418,33 +374,23 @@ class CrossSigmoidFocalLoss(SigmoidFocalLoss):
         normalizer = 1.0 if normalizer is None else normalizer
         normalizer = torch.Tensor([normalizer]).type_as(input).to(input.device)
         if self.dynamic_normalizer:
-            normalizer = cross_dynamic_normalizer(
-                input, target, self.alpha, self.gamma, self.neg_targets
-            )
-        return CrossSigmoidFocalLossFunction.apply(
-            input,
-            target,
-            normalizer,
-            self.gamma,
-            self.alpha,
-            self.num_channels,
-            self.gt_class_to_avoid,
-            reduction,
-        )
+            normalizer = cross_dynamic_normalizer(input, target, self.alpha, self.gamma, self.neg_targets)
+        return CrossSigmoidFocalLossFunction.apply(input, target, normalizer,
+                                                   self.gamma, self.alpha,
+                                                   self.num_channels,
+                                                   self.gt_class_to_avoid,
+                                                   reduction)
 
 
 def dynamic_normalizer(input, target, alpha, gamma):
     def reduce_(tensor, gamma):
         return tensor.pow(gamma).sum()
-
     target = target.reshape(-1).long()
     input_p = input.detach().sigmoid()
     pos_mask = torch.nonzero(target >= 1).squeeze()
     valid_mask = torch.nonzero(target >= 0).squeeze()
     pos_normalizer = reduce_((1 - input_p[pos_mask, target[pos_mask] - 1]), gamma)
-    neg_normalizer = reduce_(input_p[valid_mask], gamma) - reduce_(
-        input_p[pos_mask, target[pos_mask] - 1], gamma
-    )
+    neg_normalizer = reduce_(input_p[valid_mask], gamma) - reduce_(input_p[pos_mask, target[pos_mask] - 1], gamma)
     pos_normalizer *= alpha
     neg_normalizer *= 1 - alpha
     normalizer = torch.clamp(pos_normalizer + neg_normalizer, min=1)
@@ -454,7 +400,6 @@ def dynamic_normalizer(input, target, alpha, gamma):
 def cross_dynamic_normalizer(input, target, alpha, gamma, neg_target=None):
     def reduce_(tensor, gamma):
         return tensor.pow(gamma).sum()
-
     target = target.reshape(-1).long()
     input_p = input.detach().sigmoid()
     cls_num = input_p.size(1)
@@ -468,9 +413,7 @@ def cross_dynamic_normalizer(input, target, alpha, gamma, neg_target=None):
         else:
             valid_mask[torch.nonzero(nt == target), idx] = True
     pos_normalizer = reduce_((1 - input_p[pos_mask, target[pos_mask] - 1]), gamma)
-    neg_normalizer = reduce_(input_p[valid_mask], gamma) - reduce_(
-        input_p[pos_mask, target[pos_mask] - 1], gamma
-    )
+    neg_normalizer = reduce_(input_p[valid_mask], gamma) - reduce_(input_p[pos_mask, target[pos_mask] - 1], gamma)
     pos_normalizer *= alpha
     neg_normalizer *= 1 - alpha
     normalizer = torch.clamp(pos_normalizer + neg_normalizer, min=1)

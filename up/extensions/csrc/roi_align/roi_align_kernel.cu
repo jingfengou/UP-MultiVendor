@@ -25,26 +25,26 @@ using at::Tensor;
             if (x <= 0) {
                 x = 0;
             }
-
+            
             int y_low = (int)y;
             int x_low = (int)x;
             int y_high;
             int x_high;
-
+            
             if (y_low >= height - 1) {
                 y_high = y_low = height - 1;
                 y = (scalar_t)y_low;
             } else {
                 y_high = y_low + 1;
             }
-
+            
             if (x_low >= width - 1) {
                 x_high = x_low = width - 1;
                 x = (scalar_t)x_low;
             } else {
                 x_high = x_low + 1;
             }
-
+            
             scalar_t ly = y - y_low;
             scalar_t lx = x - x_low;
             scalar_t hy = 1. -ly, hx = 1. - lx;
@@ -135,11 +135,11 @@ using at::Tensor;
 
         AT_DISPATCH_FLOATING_TYPES_AND_HALF(bottom_data.scalar_type(), "roi_align_forward_cuda", ([&] {
             ROIAlignAvgForward<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
-              aligned, output_size,
-              bottom_data.data_ptr<scalar_t>(),
-              (scalar_t)spatial_scale, height, width,
-              channels, aligned_height, aligned_width, sampling_ratio,
-              bottom_rois.data_ptr<scalar_t>(),
+              aligned, output_size, 
+              bottom_data.data_ptr<scalar_t>(), 
+              (scalar_t)spatial_scale, height, width, 
+              channels, aligned_height, aligned_width, sampling_ratio, 
+              bottom_rois.data_ptr<scalar_t>(), 
               top_data.data_ptr<scalar_t>() );
         }));
         err = cudaGetLastError();
@@ -290,10 +290,10 @@ using at::Tensor;
         cudaError_t err;
         AT_DISPATCH_FLOATING_TYPES_AND_HALF(top_diff.scalar_type(), "roi_align_forward_cuda", ([&] {
             ROIAlignAvgBackward<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
-              aligned, output_size,
+              aligned, output_size, 
               top_diff.data_ptr<scalar_t>(), (scalar_t)spatial_scale, height, width, channels,
-              aligned_height, aligned_width,  sampling_ratio,
-              bottom_diff.data_ptr<scalar_t>(),
+              aligned_height, aligned_width,  sampling_ratio, 
+              bottom_diff.data_ptr<scalar_t>(), 
               bottom_rois.data_ptr<scalar_t>()
               );
         }));

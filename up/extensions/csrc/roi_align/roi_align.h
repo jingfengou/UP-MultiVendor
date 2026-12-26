@@ -11,7 +11,7 @@
 
 // for tocaffe
 int roi_align_forward(
-    bool aligned,
+    bool aligned, 
     int aligned_height, int aligned_width,
     float spatial_scale, int sampling_ratio,
     at::Tensor features, at::Tensor rois, at::Tensor output);
@@ -36,7 +36,7 @@ int ROIAlignAvgBackwardLaucher(
 int ROIAlignAvgForwardLaucher(
     const bool aligned, at::Tensor bottom_data, const float spatial_scale,
     const int num_rois, const int height, const int width,
-    const int channels, const int aligned_height, const int aligned_width,
+    const int channels, const int aligned_height, const int aligned_width,  
     const int sampling_ratio,
     at::Tensor bottom_rois, at::Tensor top_data);
 

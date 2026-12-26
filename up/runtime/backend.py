@@ -7,36 +7,36 @@
 在 setup_runtime 前注册。示例见 docs/platform/ADDING_VENDOR.md。
 普通 nn/functional/Tensor/autograd 操作仍由厂商 Torch 执行，不在这里重写。
 """
-
 import importlib
 import os
 
 import torch
 
+
 # 每项依次指定设备 API、通信后端、注册设备所需的扩展；厂商 Torch 须在启动前安装好。
 # NVIDIA 和沐曦虽然都使用 cuda 名称，实际由各自环境中的 Torch/SDK 执行。
 _PLATFORMS = {
-    "nvidia": ("cuda", "nccl", None),
-    "ascend_npu": ("npu", "hccl", "torch_npu"),
-    "cambricon_mlu": ("mlu", "cncl", "torch_mlu"),
-    "metax_cuda": ("cuda", "nccl", None),
+    'nvidia': ('cuda', 'nccl', None),
+    'ascend_npu': ('npu', 'hccl', 'torch_npu'),
+    'cambricon_mlu': ('mlu', 'cncl', 'torch_mlu'),
+    'metax_cuda': ('cuda', 'nccl', None),
 }
 _runtime = None
 _backend_classes = {
-    "ascend_npu": "up.platform.ascend_npu.runtime",
-    "cambricon_mlu": "up.platform.cambricon_mlu.runtime",
+    'ascend_npu': 'up.platform.ascend_npu.runtime',
+    'cambricon_mlu': 'up.platform.cambricon_mlu.runtime',
 }
 
 
 class RuntimeBackend:
     """厂商运行时父类；device_type 是设备名，platform 是厂商身份。
 
-    负责人首先验证 module 和 amp 是否满足 UP 的调用；兼容则不写子类。
-    module 的接口、单位与状态要求列在 __init__，其他方法各自列出适配要求。
-    通信仍走 torch.distributed；dist_backend 选择当前环境已注册的通信库。
-    """
+负责人首先验证 module 和 amp 是否满足 UP 的调用；兼容则不写子类。
+module 的接口、单位与状态要求列在 __init__，其他方法各自列出适配要求。
+通信仍走 torch.distributed；dist_backend 选择当前环境已注册的通信库。
+"""
 
-    def __init__(self, platform, *, purpose="training"):
+    def __init__(self, platform, *, purpose='training'):
         """选 SDK 和设备模块，不初始化设备、不创建模型。
 
         参数: platform 为注册名；purpose 固定为 training 或 inference。
@@ -52,9 +52,9 @@ class RuntimeBackend:
         负责人只在这些 API 不兼容时提供 adapter，不要吞掉 SDK 初始化错误。
         """
         if platform not in _PLATFORMS:
-            raise ValueError("Unknown runtime.platform: {}".format(platform))
-        if purpose not in ("training", "inference"):
-            raise ValueError("purpose must be training or inference")
+            raise ValueError('Unknown runtime.platform: {}'.format(platform))
+        if purpose not in ('training', 'inference'):
+            raise ValueError('purpose must be training or inference')
         self.platform = platform
         self.purpose = purpose
         self._native_ops = None
@@ -67,16 +67,11 @@ class RuntimeBackend:
             try:
                 importlib.import_module(extension)
             except ImportError as error:
-                raise RuntimeError(
-                    "{} requires a matching {} installation: {}".format(
-                        platform, extension, error
-                    )
-                ) from error
+                raise RuntimeError('{} requires a matching {} installation: {}'.format(
+                    platform, extension, error)) from error
         self.module = getattr(torch, self.device_type, None)
         if self.module is None:
-            raise RuntimeError(
-                "{} does not provide torch.{}".format(platform, self.device_type)
-            )
+            raise RuntimeError('{} does not provide torch.{}'.format(platform, self.device_type))
 
     @property
     def device(self):
@@ -109,13 +104,9 @@ class RuntimeBackend:
         厂商需保留不可用/越界报错，在进程组和模型创建前完成绑卡。
         """
         if not self.module.is_available():
-            raise RuntimeError(
-                "{} is unavailable in this PyTorch environment".format(self.platform)
-            )
+            raise RuntimeError('{} is unavailable in this PyTorch environment'.format(self.platform))
         if local_rank < 0 or local_rank >= self.module.device_count():
-            raise RuntimeError(
-                "Local rank {} exceeds visible device count".format(local_rank)
-            )
+            raise RuntimeError('Local rank {} exceeds visible device count'.format(local_rank))
         self._check_native_extension()
         self.module.set_device(local_rank)
         self._bound = True
@@ -123,9 +114,8 @@ class RuntimeBackend:
     def _check_native_extension(self):
         # C500 jobs must use the compiled UP operators. Check once per process,
         # before DDP/model creation; importing UP or querying capabilities stays lazy.
-        if self.platform == "metax_cuda" and not self._native_checked:
+        if self.platform == 'metax_cuda' and not self._native_checked:
             from up.platform.metax_cuda.native_ops import require_native_extension
-
             require_native_extension()
             self._native_checked = True
 
@@ -138,14 +128,11 @@ class RuntimeBackend:
         """
         if self._native_ops is None:
             from up.platform.native import build_native_ops
-
             self._native_ops = build_native_ops(self)
         self._bound = True
         return self._native_ops
 
-    def sync_batch_norm(
-        self, input, weight, bias, mean, variance, eps, momentum, group
-    ):
+    def sync_batch_norm(self, input, weight, bias, mean, variance, eps, momentum, group):
         """TaskBN 的跨卡计算边界；厂商仅在该 Torch 私有 ABI 不兼容时覆盖。
 
         输入: input[N,C,...]、可选 weight/bias[C]、运行 mean/variance[C]、
@@ -156,22 +143,12 @@ class RuntimeBackend:
         TaskBN 选择哪套运行统计仍由 UP 负责，负责人不在此改变 task 逻辑。
         """
         # Keep TaskBN's state selection; isolate the private Torch ABI here.
-        import torch.distributed as dist
         from torch.nn.modules._functions import SyncBatchNorm
+        import torch.distributed as dist
+        return SyncBatchNorm.apply(input, weight, bias, mean, variance, eps,
+                                   momentum, group, dist.get_world_size(group))
 
-        return SyncBatchNorm.apply(
-            input,
-            weight,
-            bias,
-            mean,
-            variance,
-            eps,
-            momentum,
-            group,
-            dist.get_world_size(group),
-        )
-
-    def memory_available(self, device, needed_memory, reserve_bytes=0.5 * 1024**3):
+    def memory_available(self, device, needed_memory, reserve_bytes=0.5 * 1024 ** 3):
         """按原 UP 估算是否够显存，返回 bool；不是实际分配或显存预约。
 
         参数: device 为实际 torch.device；needed_memory/reserve_bytes 均为 byte。
@@ -179,7 +156,7 @@ class RuntimeBackend:
         memory_allocated(device) 和 reserve_bytes。CPU/设备不可用返回 False。
         厂商 API 兼容就复用；差异实现保留该估算规则，不借机更改模型回退条件。
         """
-        if device.type == "cpu" or not self.module.is_available():
+        if device.type == 'cpu' or not self.module.is_available():
             return False
         total = self.module.get_device_properties(device.index).total_memory
         allocated = self.module.memory_allocated(device)
@@ -196,50 +173,36 @@ class RuntimeBackend:
         开关的数值效果和性能需真机测试，名称相同不能当作语义相同。
         """
         options = dict(options or {})
-        valid = {"enabled", "benchmark", "deterministic", "allow_tf32"}
-        if set(options) - valid or any(
-            type(value) is not bool for value in options.values()
-        ):
-            raise ValueError("runtime.dnn accepts boolean {}".format(sorted(valid)))
+        valid = {'enabled', 'benchmark', 'deterministic', 'allow_tf32'}
+        if set(options) - valid or any(type(value) is not bool for value in options.values()):
+            raise ValueError('runtime.dnn accepts boolean {}'.format(sorted(valid)))
         if legacy_nocudnn:
-            if options.get("enabled") is True:
-                raise ValueError("--nocudnn conflicts with runtime.dnn.enabled=true")
-            options["enabled"] = False
-        elif legacy_nocudnn is not None and self.device_type == "cuda":
+            if options.get('enabled') is True:
+                raise ValueError('--nocudnn conflicts with runtime.dnn.enabled=true')
+            options['enabled'] = False
+        elif legacy_nocudnn is not None and self.device_type == 'cuda':
             # Preserve the original Runner default without overriding explicit YAML.
-            options.setdefault("enabled", True)
+            options.setdefault('enabled', True)
         if not options:
             return
-        if self.device_type != "cuda":
-            raise NotImplementedError(
-                "{}: runtime.dnn {} needs a verified vendor policy; "
-                "cuDNN flags cannot control CANN/CNNL".format(
-                    self.platform, sorted(options)
-                )
-            )
+        if self.device_type != 'cuda':
+            raise NotImplementedError('{}: runtime.dnn {} needs a verified vendor policy; '
+                                      'cuDNN flags cannot control CANN/CNNL'.format(
+                                          self.platform, sorted(options)))
         api = torch.backends.cudnn
         for name in options:
             if not hasattr(api, name):
-                raise NotImplementedError(
-                    "{} does not expose the DNN policy {}".format(self.platform, name)
-                )
+                raise NotImplementedError('{} does not expose the DNN policy {}'.format(self.platform, name))
         for name, value in options.items():
             setattr(api, name, value)
-        if "allow_tf32" in options:
+        if 'allow_tf32' in options:
             # Convolution and GEMM have separate TF32 switches in CUDA-compatible
             # Torch. A recipe that disables TF32 must apply to both paths.
-            torch.backends.cuda.matmul.allow_tf32 = options["allow_tf32"]
+            torch.backends.cuda.matmul.allow_tf32 = options['allow_tf32']
 
 
-def register_backend(
-    platform,
-    *,
-    device_type,
-    dist_backend,
-    extension=None,
-    backend_class=RuntimeBackend,
-    replace=False,
-):
+def register_backend(platform, *, device_type, dist_backend, extension=None,
+                     backend_class=RuntimeBackend, replace=False):
     """登记厂商设备类，返回 None；调用时不导入 SDK、不初始化设备。
 
     我们维护注册机制；负责人在自己的插件里调用，必须早于 setup_runtime。
@@ -248,11 +211,9 @@ def register_backend(
     backend_class 为 RuntimeBackend 子类。覆盖已有厂商登记时显式传 replace=True。
     """
     if _runtime is not None and _runtime.platform == platform:
-        raise RuntimeError(
-            "Register device adapters before setup_runtime selects that platform"
-        )
+        raise RuntimeError('Register device adapters before setup_runtime selects that platform')
     if platform in _PLATFORMS and not replace:
-        raise ValueError("Platform already registered: " + platform)
+        raise ValueError('Platform already registered: ' + platform)
     _PLATFORMS[platform] = (device_type, dist_backend, extension)
     _backend_classes[platform] = backend_class
 
@@ -265,34 +226,25 @@ def _create_runtime(platform, purpose):
     return backend_class(platform, purpose=purpose)
 
 
-def setup_runtime(config, opts=None, *, purpose="training"):
+def setup_runtime(config, opts=None, *, purpose='training'):
     # 必须在创建工作进程/通信组之前解析厂商，训练和推理入口共用这一步。
     # Resolve the same --opts overrides as the runner, before creating workers/groups.
     if opts:
         from up.utils.general.cfg_helper import merge_opts_into_cfg
-
         config = merge_opts_into_cfg(opts, config)
-    platform = config.get("runtime", {}).get("platform", "nvidia")
+    platform = config.get('runtime', {}).get('platform', 'nvidia')
     expected = _PLATFORMS.get(platform)
-    device = config.get("runtime", {}).get("device")
-    if expected and device is not None and str(device).split(":")[0] != expected[0]:
-        raise ValueError(
-            "runtime.device={} conflicts with runtime.platform={}; expected {}".format(
-                device, platform, expected[0]
-            )
-        )
+    device = config.get('runtime', {}).get('device')
+    if expected and device is not None and str(device).split(':')[0] != expected[0]:
+        raise ValueError('runtime.device={} conflicts with runtime.platform={}; expected {}'.format(
+            device, platform, expected[0]))
     global _runtime
     # fork/spawn workers own their context; never retain a parent's device handle.
     if _runtime is not None and _runtime.pid != os.getpid():
         _runtime = None
-    if _runtime is not None and (_runtime.platform, _runtime.purpose) != (
-        platform,
-        purpose,
-    ):
+    if _runtime is not None and (_runtime.platform, _runtime.purpose) != (platform, purpose):
         if _runtime._bound:
-            raise RuntimeError(
-                "The active platform/purpose is fixed; start a new process to change it"
-            )
+            raise RuntimeError('The active platform/purpose is fixed; start a new process to change it')
         _runtime = None
     if _runtime is None:
         _runtime = _create_runtime(platform, purpose)
@@ -304,5 +256,5 @@ def get_runtime():
     if _runtime is not None and _runtime.pid != os.getpid():
         _runtime = _create_runtime(_runtime.platform, _runtime.purpose)
     if _runtime is None:
-        _runtime = RuntimeBackend("nvidia")
+        _runtime = RuntimeBackend('nvidia')
     return _runtime

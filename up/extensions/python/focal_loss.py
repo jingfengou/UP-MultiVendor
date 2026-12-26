@@ -1,8 +1,7 @@
+from up.runtime import get_runtime
 # Import from third library
 import torch
 from torch.autograd import Function
-
-from up.runtime import get_runtime
 
 # Import from local
 from ..ext import focal_loss
@@ -30,16 +29,16 @@ class SigmoidFocalLossFunction(Function):
 
         preds_size = preds.size()
         targets_size = targets.size()
-        assert preds_size[0] == targets_size[0], f"{preds_size} vs {targets_size}"
-        assert preds_size[1] == self.num_classes, f"{preds_size} vs {self.num_classes}"
+        assert(preds_size[0] == targets_size[0]), f'{preds_size} vs {targets_size}'
+        assert(preds_size[1] == self.num_classes), f'{preds_size} vs {self.num_classes}'
 
         losses = preds.new(preds_size[0], preds_size[1]).zero_()
         N = preds_size[0] * preds_size[1]
 
-        assert losses.is_contiguous()
-        assert preds.is_contiguous()
-        assert targets.is_contiguous()
-        assert preds.is_cuda and targets.is_cuda
+        assert(losses.is_contiguous())
+        assert(preds.is_contiguous())
+        assert(targets.is_contiguous())
+        assert(preds.is_cuda and targets.is_cuda)
 
         focal_loss.sigmoid_forward_cuda(
             N,
@@ -49,10 +48,9 @@ class SigmoidFocalLossFunction(Function):
             self.gamma,
             self.alpha,
             self.num_classes,
-            losses,
-        )
+            losses)
 
-        if reduction == "none":
+        if reduction == 'none':
             return torch.cuda.FloatTensor(losses)
         else:
             return torch.cuda.FloatTensor([losses.sum()])
@@ -65,10 +63,10 @@ class SigmoidFocalLossFunction(Function):
         grad_input = preds.new(preds_size[0], preds_size[1]).zero_()
         N = preds_size[0] * preds_size[1]
 
-        assert preds.is_contiguous()
-        assert targets.is_contiguous()
-        assert grad_input.is_contiguous()
-        assert preds.is_cuda and targets.is_cuda and grad_input.is_cuda
+        assert(preds.is_contiguous())
+        assert(targets.is_contiguous())
+        assert(grad_input.is_contiguous())
+        assert(preds.is_cuda and targets.is_cuda and grad_input.is_cuda)
 
         focal_loss.sigmoid_backward_cuda(
             N,
@@ -78,8 +76,7 @@ class SigmoidFocalLossFunction(Function):
             weight_pos.cpu().item(),
             self.gamma,
             self.alpha,
-            self.num_classes,
-        )
+            self.num_classes)
 
         grad_input = grad_input * grad_output
         return grad_input, None, None, None, None, None, None
@@ -90,6 +87,7 @@ class SoftmaxFocalLossFunction(Function):
     def apply(cls, *args):
         # Route before Function.forward so vendor Torch retains its autograd graph.
         return get_runtime().native_ops.softmax_focal(*args)
+
 
     @staticmethod
     def forward(self, preds, targets, weight_pos, gamma, alpha, num_classes):
@@ -105,19 +103,19 @@ class SoftmaxFocalLossFunction(Function):
         preds_size = preds.size()
         targets_size = targets.size()
 
-        assert preds_size[0] == targets_size[0]
-        assert preds_size[1] == self.num_classes
+        assert(preds_size[0] == targets_size[0])
+        assert(preds_size[1] == self.num_classes)
 
         losses = preds.new(preds_size[0]).zero_()
         priors = preds.new(preds_size[0], preds_size[1]).zero_()
 
         N = preds_size[0] * preds_size[1]
 
-        assert losses.is_contiguous()
-        assert preds.is_contiguous()
-        assert targets.is_contiguous()
-        assert priors.is_contiguous()
-        assert preds.is_cuda and targets.is_cuda
+        assert(losses.is_contiguous())
+        assert(preds.is_contiguous())
+        assert(targets.is_contiguous())
+        assert(priors.is_contiguous())
+        assert(preds.is_cuda and targets.is_cuda)
 
         focal_loss.softmax_forward_cuda(
             N,
@@ -128,8 +126,7 @@ class SoftmaxFocalLossFunction(Function):
             self.alpha,
             self.num_classes,
             losses,
-            priors,
-        )
+            priors)
         self.save_for_backward(preds, targets, weight_pos, priors)
 
         return torch.cuda.FloatTensor([losses.sum()])
@@ -143,11 +140,11 @@ class SoftmaxFocalLossFunction(Function):
         buff = preds.new(preds_size[0]).zero_()
         N = preds_size[0] * preds_size[1]
 
-        assert preds.is_contiguous()
-        assert targets.is_contiguous()
-        assert grad_input.is_contiguous()
-        assert buff.is_contiguous()
-        assert preds.is_cuda and targets.is_cuda and grad_input.is_cuda and buff.is_cuda
+        assert(preds.is_contiguous())
+        assert(targets.is_contiguous())
+        assert(grad_input.is_contiguous())
+        assert(buff.is_contiguous())
+        assert(preds.is_cuda and targets.is_cuda and grad_input.is_cuda and buff.is_cuda)
 
         focal_loss.softmax_backward_cuda(
             N,
@@ -159,8 +156,7 @@ class SoftmaxFocalLossFunction(Function):
             self.alpha,
             self.num_classes,
             priors,
-            buff,
-        )
+            buff)
 
         grad_input = grad_input * grad_output
         return grad_input, None, None, None, None, None

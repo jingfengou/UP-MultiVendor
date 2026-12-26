@@ -102,9 +102,9 @@ int SigmoidFocalLossForwardLaucher(
     }
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(logits.scalar_type(), "sigmoid_focal_loss_forward", ([&] {
       SigmoidFocalLossKernel<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
-        N, logits.data_ptr<scalar_t>(),
-        targets.data_ptr<int>(),
-        weight_pos, gamma, alpha, num_classes,
+        N, logits.data_ptr<scalar_t>(), 
+        targets.data_ptr<int>(), 
+        weight_pos, gamma, alpha, num_classes, 
         losses.data_ptr<scalar_t>());
     }));
     err = cudaGetLastError();
@@ -129,9 +129,9 @@ int SigmoidFocalLossBackwardLaucher(
     cudaError_t err;
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(logits.scalar_type(), "sigmoid_focal_loss_backward", ([&] {
       SigmoidFocalLossGradientKernel<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
-          N, logits.data_ptr<scalar_t>(),
-          targets.data_ptr<int>(),
-          dX_data.data_ptr<scalar_t>(),
+          N, logits.data_ptr<scalar_t>(), 
+          targets.data_ptr<int>(), 
+          dX_data.data_ptr<scalar_t>(), 
           weight_pos, gamma, alpha, num_classes);
     }));
     err = cudaGetLastError();
@@ -144,3 +144,5 @@ int SigmoidFocalLossBackwardLaucher(
 
     return 1;
 }
+
+

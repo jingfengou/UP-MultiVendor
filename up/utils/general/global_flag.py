@@ -1,37 +1,39 @@
-class QuantFlag:
+
+
+class QuantFlag():
     def __init__(self):
         self.flag = False
 
 
-class DeployFlag:
+class DeployFlag():
     def __init__(self):
         self.flag = False
 
 
-class Aligned:
+class Aligned():
     def __init__(self):
         self.aligned = False
         self.offset = 1
 
 
-class Fp16Flag:
+class Fp16Flag():
     def __init__(self):
         self.fp16 = False
 
 
-class IterBase:
+class IterBase():
     def __init__(self):
         self.flag = False
 
 
-class Mosaic_p:
+class Mosaic_p():
     def __init__(self):
         self.flag = True
 
 
-class DistBackend:
+class DistBackend():
     def __init__(self):
-        self.backend = "dist"
+        self.backend = 'dist'
 
 
 ITER_BASE_FLAG = IterBase()

@@ -1,1 +1,1 @@
-from .cls_loss import *  # noqa
+from .cls_loss import * # noqa

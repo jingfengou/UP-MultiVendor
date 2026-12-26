@@ -1,14 +1,13 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
 from up.utils.general.registry_factory import MODULE_ZOO_REGISTRY
 from up.utils.model.initializer import trunc_normal_
 
-__all__ = ["BaseClsHead", "ConvNeXtHead", "ViTHead"]
+__all__ = ['BaseClsHead', 'ConvNeXtHead', 'ViTHead']
 
 
-@MODULE_ZOO_REGISTRY.register("norm_linear")
+@MODULE_ZOO_REGISTRY.register('norm_linear')
 class NormedLinear(nn.Module):
     def __init__(self, in_features, out_features, tempearture=30):
         super(NormedLinear, self).__init__()
@@ -21,17 +20,9 @@ class NormedLinear(nn.Module):
         return out * self.tempearture
 
 
-@MODULE_ZOO_REGISTRY.register("base_cls_head")
+@MODULE_ZOO_REGISTRY.register('base_cls_head')
 class BaseClsHead(nn.Module):
-    def __init__(
-        self,
-        num_classes,
-        in_plane,
-        input_feature_idx=-1,
-        use_pool=True,
-        dropout=None,
-        classifier_cfg=None,
-    ):
+    def __init__(self, num_classes, in_plane, input_feature_idx=-1, use_pool=True, dropout=None, classifier_cfg=None):
         super(BaseClsHead, self).__init__()
         self.num_classes = num_classes
         self.in_plane = in_plane
@@ -57,34 +48,28 @@ class BaseClsHead(nn.Module):
         if cfg is None:
             return nn.Linear(in_plane, out_plane)
         else:
-            if "in_features" not in cfg["kwargs"]:
-                cfg["kwargs"].update({"in_features": in_plane})
-            if "out_features" not in cfg["kwargs"]:
-                cfg["kwargs"].update({"out_features": out_plane})
-            if cfg["type"] == "linear":
-                return nn.Linear(**cfg["kwargs"])
+            if 'in_features' not in cfg['kwargs']:
+                cfg['kwargs'].update({'in_features': in_plane})
+            if 'out_features' not in cfg['kwargs']:
+                cfg['kwargs'].update({'out_features': out_plane})
+            if cfg['type'] == 'linear':
+                return nn.Linear(**cfg['kwargs'])
             else:
-                linear_ins = MODULE_ZOO_REGISTRY[cfg["type"]]
-                return linear_ins(**cfg["kwargs"])
+                linear_ins = MODULE_ZOO_REGISTRY[cfg['type']]
+                return linear_ins(**cfg['kwargs'])
 
     def build_classifier(self, in_plane, cfgs):
         if isinstance(self.num_classes, list) or isinstance(self.num_classes, tuple):
             self.classifier = nn.ModuleList()
             for i, cls in enumerate(self.num_classes):
                 if isinstance(cfgs, list):
-                    self.classifier.append(
-                        self.build_single_classifier(in_plane, cls, cfgs[i])
-                    )
+                    self.classifier.append(self.build_single_classifier(in_plane, cls, cfgs[i]))
                 else:
-                    self.classifier.append(
-                        self.build_single_classifier(in_plane, cls, cfgs)
-                    )
+                    self.classifier.append(self.build_single_classifier(in_plane, cls, cfgs))
             self.multicls = True
         else:
             self.multicls = False
-            self.classifier = self.build_single_classifier(
-                in_plane, self.num_classes, cfgs
-            )
+            self.classifier = self.build_single_classifier(in_plane, self.num_classes, cfgs)
 
     def get_pool_output(self, x):
         if self.use_pool:
@@ -105,28 +90,26 @@ class BaseClsHead(nn.Module):
         return x
 
     def forward_net(self, x):
-        x = x["features"][self.input_feature_idx]
+        x = x['features'][self.input_feature_idx]
         x = self.get_pool_output(x)
         x = self.get_dropout(x)
         logits = self.get_logits(x)
-        return {"logits": logits, "deploy_output_node": logits}
+        return {'logits': logits, 'deploy_output_node': logits}
 
     def forward(self, input):
         return self.forward_net(input)
 
 
-@MODULE_ZOO_REGISTRY.register("fpn_cls_head")
+@MODULE_ZOO_REGISTRY.register('fpn_cls_head')
 class FPNClsHead(BaseClsHead):
-    def __init__(
-        self,
-        inplanes,
-        feat_planes,
-        num_classes,
-        sum_feature=True,
-        input_feature_idx=-1,
-        use_pool=True,
-        dropout=None,
-    ):
+    def __init__(self,
+                 inplanes,
+                 feat_planes,
+                 num_classes,
+                 sum_feature=True,
+                 input_feature_idx=-1,
+                 use_pool=True,
+                 dropout=None):
         if isinstance(inplanes, list):
             if self.sum_feature:
                 self.classification_inplanes = inplanes[0]
@@ -134,20 +117,12 @@ class FPNClsHead(BaseClsHead):
                 self.classification_inplanes = inplanes[self.input_feature_idx]
         else:
             self.classification_inplanes = inplanes
-        super().__init__(
-            num_classes,
-            self.classification_inplanes,
-            input_feature_idx,
-            use_pool,
-            dropout,
-        )
+        super().__init__(num_classes, self.classification_inplanes, input_feature_idx, use_pool, dropout)
         self.sum_feature = sum_feature
         self.classification_pool = self.pool
         self.relu = nn.ReLU(inplace=True)
         self.build_classifier(feat_planes)
-        self.classification_fc_embeding = nn.Linear(
-            self.classification_inplanes, feat_planes
-        )
+        self.classification_fc_embeding = nn.Linear(self.classification_inplanes, feat_planes)
 
     def forward_classification_feature(self, features):
         if isinstance(features, list):
@@ -171,7 +146,7 @@ class FPNClsHead(BaseClsHead):
 
     def forward_net(self, x):
         if isinstance(x, dict):
-            x = x["features"]
+            x = x['features']
         if self.sum_feature:
             feature = self.forward_classification_sum_feature(x)
         else:
@@ -179,23 +154,19 @@ class FPNClsHead(BaseClsHead):
 
         logits = self.classifier(feature)
 
-        return {"logits": logits}
+        return {'logits': logits}
 
 
-@MODULE_ZOO_REGISTRY.register("convnext_head")
+@MODULE_ZOO_REGISTRY.register('convnext_head')
 class ConvNeXtHead(BaseClsHead):
-    def __init__(
-        self,
-        num_classes,
-        in_plane,
-        input_feature_idx=-1,
-        head_init_scale=1.0,
-        use_pool=True,
-        dropout=None,
-    ):
-        super(ConvNeXtHead, self).__init__(
-            num_classes, in_plane, input_feature_idx, use_pool, dropout
-        )
+    def __init__(self,
+                 num_classes,
+                 in_plane,
+                 input_feature_idx=-1,
+                 head_init_scale=1.,
+                 use_pool=True,
+                 dropout=None):
+        super(ConvNeXtHead, self).__init__(num_classes, in_plane, input_feature_idx, use_pool, dropout)
         if self.multicls:
             for m in self.classifier:
                 m.weight.data.mul_(head_init_scale)
@@ -207,33 +178,29 @@ class ConvNeXtHead(BaseClsHead):
 
     def forward_net(self, x):
         if isinstance(x, dict):
-            x = x["features"][self.input_feature_idx]
+            x = x['features'][self.input_feature_idx]
         x = self.get_pool_output(x)
         x = self.layer_norm(x)
         x = self.get_dropout(x)
         logits = self.get_logits(x)
-        return {"logits": logits}
+        return {'logits': logits}
 
     def forward(self, input):
         return self.forward_net(input)
 
 
-@MODULE_ZOO_REGISTRY.register("vit_head")
+@MODULE_ZOO_REGISTRY.register('vit_head')
 class ViTHead(BaseClsHead):
-    def __init__(
-        self,
-        num_classes,
-        in_plane,
-        input_feature_idx=-1,
-        use_pool=False,
-        dropout=None,
-        cls_type="token",
-        representation_size=None,
-        bn=None,
-    ):
-        super(ViTHead, self).__init__(
-            num_classes, in_plane, input_feature_idx, use_pool, dropout
-        )
+    def __init__(self,
+                 num_classes,
+                 in_plane,
+                 input_feature_idx=-1,
+                 use_pool=False,
+                 dropout=None,
+                 cls_type='token',
+                 representation_size=None,
+                 bn=None):
+        super(ViTHead, self).__init__(num_classes, in_plane, input_feature_idx, use_pool, dropout)
         self.cls_type = cls_type
         self.representation_size = representation_size
         self.bn = bn
@@ -255,8 +222,8 @@ class ViTHead(BaseClsHead):
 
     def forward_net(self, x):
         if isinstance(x, dict):
-            x = x["features"][self.input_feature_idx]
-        if self.cls_type == "token":
+            x = x['features'][self.input_feature_idx]
+        if self.cls_type == 'token':
             x = x[1]
         else:
             x = x[0]
@@ -266,7 +233,7 @@ class ViTHead(BaseClsHead):
         if self.representation_size is not None:
             x = self.tanh(self.pre_logits(x))
         logits = self.get_logits(x)
-        return {"logits": logits}
+        return {'logits': logits}
 
     def forward(self, input):
         return self.forward_net(input)

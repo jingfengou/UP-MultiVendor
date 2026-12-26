@@ -1,1 +1,1 @@
-from .pafpn import YoloxPAFPN  # noqa
+from .pafpn import YoloxPAFPN # noqa

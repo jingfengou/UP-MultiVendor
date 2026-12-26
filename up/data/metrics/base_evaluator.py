@@ -1,21 +1,21 @@
 # Standard Library
-import abc
-import copy
-import json
-import math
 from collections import OrderedDict
 from numbers import Real
-
+import abc
+import math
+import copy
 import pandas
+import json
 
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import EVALUATOR_REGISTRY
 
-__all__ = ["Metric", "Evaluator", "EvaluatorResp"]
+
+__all__ = ['Metric', 'Evaluator', 'EvaluatorResp']
 
 
 class NumMetric(Real):
-    """
+    '''
     This class inherit the Real class to make it comparable. An example implementation for Prototype
     is as follows:
 
@@ -34,8 +34,7 @@ class NumMetric(Real):
             def __repr__(self):
                 return f'top1={self.top1} top5={self.top5} loss={self.loss}'
 
-    """
-
+    '''
     def __init__(self, v):
         super(NumMetric, self).__init__()
         self.v = v
@@ -177,9 +176,9 @@ class Evaluator(object):
         raise NotImplementedError
 
 
-@EVALUATOR_REGISTRY.register("Resp")
+@EVALUATOR_REGISTRY.register('Resp')
 class EvaluatorResp(Evaluator):
-    def __init__(self, sub_cfg, gt_file, metrics_csv="metrics.csv", cmp_key=None):
+    def __init__(self, sub_cfg, gt_file, metrics_csv='metrics.csv', cmp_key=None):
         super(EvaluatorResp, self).__init__()
         if not isinstance(gt_file, list):
             gt_file = [gt_file]
@@ -187,17 +186,15 @@ class EvaluatorResp(Evaluator):
             sub_cfgs = copy.deepcopy(sub_cfg)
         else:
             sub_cfgs = [copy.deepcopy(sub_cfg) for _ in range(len(gt_file))]
-        assert len(sub_cfgs) == len(gt_file), (
-            "Number of evaluators should be equal to gt_files"
-        )
+        assert len(sub_cfgs) == len(gt_file), 'Number of evaluators should be equal to gt_files'
 
         self.evaluators = []
         # build evaluator
         for idx in range(len(sub_cfgs)):
-            if "gt_file" in sub_cfgs[idx].get("kwargs", {}):
+            if 'gt_file' in sub_cfgs[idx].get('kwargs', {}):
                 continue
-            kwargs = sub_cfgs[idx].setdefault("kwargs", {})
-            kwargs.setdefault("gt_file", gt_file[idx])
+            kwargs = sub_cfgs[idx].setdefault('kwargs', {})
+            kwargs.setdefault('gt_file', gt_file[idx])
             self.evaluators.append(build_evaluator(sub_cfgs[idx]))
         self.gt_files = gt_file
         self.metrics_csv = metrics_csv
@@ -216,12 +213,8 @@ class EvaluatorResp(Evaluator):
         csv_metrics = self.export_all(metrics)
         metric_res.update(csv_metrics)
         for key in metric_res:
-            if "AP" in key:
-                metric_name = (
-                    self.cmp_key
-                    if self.cmp_key and metric_res.get(self.cmp_key, False)
-                    else key
-                )
+            if 'AP' in key:
+                metric_name = self.cmp_key if self.cmp_key and metric_res.get(self.cmp_key, False) else key
                 metric_res.set_cmp_key(metric_name)
         return metric_res
 
@@ -232,62 +225,58 @@ class EvaluatorResp(Evaluator):
             for key in metric:
                 csv_metrics.update({"{}_{}".format(key, idx): metric[key]})
         csv_metrics_table = pandas.DataFrame(csv_metrics)
-        csv_metrics_table.to_csv(self.metrics_csv, index=False, float_format="%.4f")
+        csv_metrics_table.to_csv(self.metrics_csv, index=False, float_format='%.4f')
         return csv_metrics
 
     def load_dts(self, res_file, res=None):
         all_res = None
         if res is None:
             # load dts from res_file
-            logger.info(f"loading res from {res_file}")
+            logger.info(f'loading res from {res_file}')
             all_res = [[[]] for _ in range(len(self.gt_files))]
-            with open(res_file, "r") as f:
+            with open(res_file, 'r') as f:
                 items = [[] for _ in range(len(self.gt_files))]
                 for line in f:
                     dt = json.loads(line)
-                    image_source = dt["image_source"]
+                    image_source = dt['image_source']
                     items[image_source].append(dt)
                 for f_ix in range(len(self.gt_files)):
                     all_res[f_ix][0].append(items[f_ix])
         else:
             num_device = len(res)
-            all_res = [
-                [[] for _ in range(num_device)] for _ in range(len(self.gt_files))
-            ]
+            all_res = [[[] for _ in range(num_device)] for _ in range(len(self.gt_files))]
             for d_ix in range(num_device):
                 res_device = res[d_ix]
                 for res_batch in res_device:
                     items = [[] for _ in range(len(self.gt_files))]
                     for res_item in res_batch:
-                        items[res_item["image_source"]].append(res_item)
+                        items[res_item['image_source']].append(res_item)
                     for f_ix in range(len(self.gt_files)):
                         all_res[f_ix][d_ix].append(items[f_ix])
         return all_res
 
     @staticmethod
     def add_subparser(name, subparsers):
-        subparser = subparsers.add_parser(
-            name, help="subcommand for RespDataset of multi-datasets mAP metric"
-        )
-        subparser.add_argument("--sub_cfg", required=True, help="sub evaluator config")
-        subparser.add_argument("--gt_file", required=True, help="annotation file")
-        subparser.add_argument(
-            "--metrics_csv",
-            type=str,
-            default="metrics.csv",
-            help="file to save evaluation metrics",
-        )
+        subparser = subparsers.add_parser(name, help='subcommand for RespDataset of multi-datasets mAP metric')
+        subparser.add_argument('--sub_cfg', required=True, help='sub evaluator config')
+        subparser.add_argument('--gt_file', required=True, help='annotation file')
+        subparser.add_argument('--metrics_csv',
+                               type=str,
+                               default='metrics.csv',
+                               help='file to save evaluation metrics')
         return subparser
 
     @staticmethod
     def from_args(cls, args):
-        return cls(args.sub_cfg, args.gt_file, metrics_csv=args.metrics_csv)
+        return cls(args.sub_cfg,
+                   args.gt_file,
+                   metrics_csv=args.metrics_csv)
 
 
 class Metric(NumMetric, OrderedDict):
     def __init__(self, *args, **kwargs):
         OrderedDict.__init__(self, *args, **kwargs)
-        self.cmp_key = kwargs.get("cmp_key", "AP")
+        self.cmp_key = kwargs.get('cmp_key', 'AP')
         v = self.get(self.cmp_key, -1)
         NumMetric.__init__(self, v)
 

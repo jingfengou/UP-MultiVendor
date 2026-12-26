@@ -1,25 +1,24 @@
 # UP-MultiVendor
 
-在 NVIDIA 和沐曦上使用同一份视觉训练配方，让模型开发者能区分「换了设备」与「换了训练方法」。本项目公开固定配方、厂商接口和可复现实验记录，帮助社区复核跨硬件结果并接入新设备。项目保留[原版 UP](https://github.com/ModelTC/United-Perception/tree/52aaeb9ed27a490820696d7754d19f98cd6ecd11) 的 `BaseRunner`、注册组件和命令入口；厂商增量集中在设备、AMP、通信和专用算子，不维护两套训练循环。它是独立适配项目，不是原版 UP 的正式发布。
+**开发中。** 这是基于 UP 的独立多厂商适配项目，尚未完成全部功能和各厂商真机验证；不是原版 UP 的正式发布。
 
-**先做一次预测。** 在源码根目录，用交付包中的模型和样图运行以下命令（默认 CPU）。先装本机匹配的 Torch / TorchVision，以及 NumPy、OpenCV、Pillow。不需要训练 YAML、训练集、初始化权重或 Ultralytics。
+从 [原版 UP 52aaeb9](https://github.com/ModelTC/United-Perception/tree/52aaeb9ed27a490820696d7754d19f98cd6ecd11) 重建。用 config 选择显卡，保留原训练、验证、独立推理和 ONNX 导出入口。
 
 ```bash
-python tools/predict_image.py yolo26s-c500.ts 000000000139.jpg
-python tools/predict_image.py yolo26s-classify-c500.ts 000000000139.jpg
+git clone https://github.com/jingfengou/UP-MultiVendor.git
+cd UP-MultiVendor
 ```
 
-同一入口也接受 FAIR ResNet50、YOLOX-S 和 DETR-R50。检测返回原图像素坐标、类别和分数；分类返回 Top-5。上面两条命令在交付样图上的 CPU 参考输出分别是 **16 个检测框**（阈值 0.25）和**分类首位索引 762**。见[五个模型文件名、常驻接口与离线评分](docs/platform/RELEASE.md)。
-
-| 正式对比任务（五项） | 当前唯一维护的 benchmark 配方 |
+| 正式对比任务 | 当前唯一维护的 benchmark 配方 |
 |---|---|
 | ResNet50 · FAIR | [resnet50_fair_native.yaml](configs/benchmarks/reference_aligned/resnet50_fair_native.yaml) |
 | YOLOX-S · Megvii 配方对齐、UP BaseRunner | [yolox_s_megvii_aligned.yaml](configs/benchmarks/three_vendor/yolox_s_megvii_aligned.yaml) |
 | YOLO26s · COCO 检测 | [yolo26s_detect.yaml](configs/benchmarks/reference_aligned/yolo26s_detect.yaml) |
 | YOLO26s · ImageNet 分类 | [yolo26s_classify.yaml](configs/benchmarks/reference_aligned/yolo26s_classify.yaml) |
 | DETR-R50 | [detr_r50.yaml](configs/benchmarks/reference_aligned/detr_r50.yaml) |
+| YOLO11s | [yolo11s.yaml](configs/benchmarks/three_vendor/yolo11s.yaml) |
 
-每项训练和验证共用一份 YAML。[YOLO11s](configs/benchmarks/three_vendor/yolo11s.yaml) 是额外示例，不计入五项。五项 NVIDIA 与沐曦 C500 的历史全集结果和作者基线在[独立验证仓](https://github.com/jingfengou/up-model-verify)；MLU、NPU 仅提供接入接口，尚未真机验收。新发布包的 CPU 回归不替代跨卡全集测评。
+每项 benchmark 的训练和验证共用表中一份 YAML，不需要另拷配方片段。`configs/cls/`、`configs/det/` 下是通用模型和平台测试示例；例如 `configs/det/yolox/yolox_small.yaml` 使用原版 UP 配方，正式 YOLOX-S 精度对比请用表中的 Megvii 对齐配方。
 
 ## 架构
 
@@ -53,7 +52,7 @@ UP_BUILD_PLATFORM=nvidia python setup.py build_ext --inplace
 UP_BUILD_PLATFORM=metax_cuda MAX_JOBS=2 python setup.py build_ext --inplace
 ```
 
-沐曦 16 个专用操作已有 A100 / C500 同输入对照。15 项通过；RoIAlign 的 FP16 前向已对齐，反向部分结果超出容差。详见[算子验证及构建要求](docs/platform/ADDING_VENDOR.md#沐曦原生扩展)。
+沐曦的 16 个专用操作已接入原内核，并完成 A100 / C500 同输入对照：29 组用例、训练和推理各重复 3 次。**15 项通过；RoIAlign 的 FP32/FP64 通过，FP16 前向已对齐，反向仍有并行累加波动。** 沐曦构建仅对 RoIAlign 使用 `--fmad=false`，扩展检查的 26 组 FP16 前向均与 A100 相同；原生并行反向保留，部分结果超出 `rtol=1e-4, atol=1e-5`。操作清单、差异和构建要求见 [厂商接入指南](docs/platform/ADDING_VENDOR.md#沐曦原生扩展)。
 
 config 中只修改厂商选择，数据和配方保持相同：
 

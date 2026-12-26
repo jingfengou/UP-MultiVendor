@@ -1,95 +1,90 @@
 # Standard Library
 import json
 import os
-
 # from re import I
 import shutil
-from collections import OrderedDict
 
 # Import from third library
 import torch
-
-from up.utils.env.dist_helper import env
-from up.utils.general.petrel_helper import PetrelHelper
+from collections import OrderedDict
 
 # Import from local
 from .log_helper import default_logger as logger
 from .registry_factory import SAVER_REGISTRY
+from up.utils.general.petrel_helper import PetrelHelper
+from up.utils.env.dist_helper import env
 
-__all__ = ["Saver"]
+
+__all__ = ['Saver']
 
 
-@SAVER_REGISTRY.register("base")
+@SAVER_REGISTRY.register('base')
 class Saver(object):
-    task_type = "det"
+    task_type = 'det'
 
-    def __init__(self, save_cfg, yml_path=None, work_dir="./"):
+    def __init__(self, save_cfg, yml_path=None, work_dir='./'):
         # checkpoint dir
         self.save_cfg = self.prepend_work_dir(save_cfg, work_dir)
         self.work_dir = work_dir
-        self.save_dir = save_cfg["save_dir"]
+        self.save_dir = save_cfg['save_dir']
         if env.is_master():
             os.makedirs(self.save_dir, exist_ok=True)
-            if yml_path is not None and "s3://" not in yml_path:  # TODO, save cpeh data
+            if yml_path is not None and 's3://' not in yml_path:  # TODO, save cpeh data
                 yml_name = os.path.basename(yml_path)
                 dst_path = os.path.join(self.save_dir, yml_name)
                 if os.path.exists(dst_path):
                     os.remove(dst_path)
                 shutil.copy(yml_path, dst_path)
 
-        Saver.task_type = self.save_cfg.get("task_type", "det")
-        self.auto_resume = self.save_cfg.get("auto_resume", False)
-        self.running_config_file = os.path.join(self.save_dir, "running_config.json")
+        Saver.task_type = self.save_cfg.get('task_type', 'det')
+        self.auto_resume = self.save_cfg.get('auto_resume', False)
+        self.running_config_file = os.path.join(self.save_dir, 'running_config.json')
 
     def prepend_work_dir(self, save_cfg, work_dir):
 
         def osp(path):
             return os.path.join(work_dir, path)
 
-        save_cfg["save_dir"] = osp(save_cfg["save_dir"])
-        save_cfg["results_dir"] = osp(save_cfg["results_dir"])
+        save_cfg['save_dir'] = osp(save_cfg['save_dir'])
+        save_cfg['results_dir'] = osp(save_cfg['results_dir'])
 
         return save_cfg
 
     @staticmethod
     def get_model_from_ckpt(ckpt_path):
-        return Saver.load_checkpoint(ckpt_path)["model"]
+        return Saver.load_checkpoint(ckpt_path)['model']
 
     def load_pretrain_or_resume(self):
         if self.auto_resume:
             last_checkpoint_path = self.find_last_checkpoint()
             if last_checkpoint_path is not None:
-                logger.warning("Load checkpoint from {}".format(last_checkpoint_path))
+                logger.warning('Load checkpoint from {}'.format(last_checkpoint_path))
                 return self.load_checkpoint(last_checkpoint_path)
             else:
-                logger.warning("Not found any valid checkpoint yet")
+                logger.warning('Not found any valid checkpoint yet')
 
-        if "resume_model" in self.save_cfg:
-            logger.warning(
-                "Load checkpoint from {}".format(self.save_cfg["resume_model"])
-            )
-            state = self.load_checkpoint(self.save_cfg["resume_model"], convert=True)
+        if 'resume_model' in self.save_cfg:
+            logger.warning('Load checkpoint from {}'.format(self.save_cfg['resume_model']))
+            state = self.load_checkpoint(self.save_cfg['resume_model'], convert=True)
             return state
-        elif "pretrain_model" in self.save_cfg:
-            state = self.load_checkpoint(self.save_cfg["pretrain_model"], convert=True)
-            logger.warning(
-                "Load checkpoint from {}".format(self.save_cfg["pretrain_model"])
-            )
+        elif 'pretrain_model' in self.save_cfg:
+            state = self.load_checkpoint(self.save_cfg['pretrain_model'], convert=True)
+            logger.warning('Load checkpoint from {}'.format(self.save_cfg['pretrain_model']))
             output = {}
-            if "ema" in state:
-                if "ema_state_dict" in state["ema"]:
+            if 'ema' in state:
+                if "ema_state_dict" in state['ema']:
                     logger.info("Load ema pretrain model")
-                    st = state["ema"]["ema_state_dict"]
+                    st = state['ema']['ema_state_dict']
                 else:
-                    st = state["model"]
-                output["ema"] = state["ema"]
+                    st = state['model']
+                output['ema'] = state['ema']
             else:
-                st = state["model"]
-            output["model"] = st
+                st = state['model']
+            output['model'] = st
             return output
         else:
-            logger.warning("Load nothing! No weights provided {}")
-            return {"model": {}}
+            logger.warning('Load nothing! No weights provided {}')
+            return {'model': {}}
 
     @staticmethod
     def load_checkpoint(ckpt_path, convert=False):
@@ -97,7 +92,7 @@ class Saver(object):
         # assert os.path.exists(ckpt_path), f'No such file: {ckpt_path}'
         # UP checkpoints contain optimizer/RNG/NumPy state, not only tensor weights.
         # This restores the pre-2.6 loading behavior; use only trusted checkpoints.
-        ckpt_dict = PetrelHelper.load(ckpt_path, map_location="cpu", weights_only=False)
+        ckpt_dict = PetrelHelper.load(ckpt_path, map_location='cpu', weights_only=False)
         return Saver.process_checkpoint(ckpt_dict, convert)
 
     @staticmethod
@@ -107,15 +102,15 @@ class Saver(object):
         def cls_convert(state_dict):
             is_convert = True
             for k in state_dict.keys():
-                if "classifier" in k:
+                if 'classifier' in k:
                     is_convert = False
             if is_convert:
                 new_state_dict = OrderedDict()
                 for k, v in state_dict.items():
-                    if "fc" in k:
-                        k = k.replace("fc", "head.classifier")
+                    if 'fc' in k:
+                        k = k.replace('fc', 'head.classifier')
                     else:
-                        k = "backbone." + k
+                        k = 'backbone.' + k
                     new_state_dict[k] = v
                 return new_state_dict
             else:
@@ -189,32 +184,31 @@ class Saver(object):
 
         def remove_prefix(state_dict, prefix):
             """Old style model is stored with all names of parameters share common prefix 'module.'"""
-            return {
-                key.removeprefix(prefix): value for key, value in state_dict.items()
-            }
+            f = lambda x: x.split(prefix, 1)[-1] if x.startswith(prefix) else x
+            return {f(key): value for key, value in state_dict.items()}
 
-        if "model" in ckpt_dict:
-            state_dict = ckpt_dict["model"]
-        elif "state_dict" in ckpt_dict:
-            state_dict = ckpt_dict["state_dict"]
+        if 'model' in ckpt_dict:
+            state_dict = ckpt_dict['model']
+        elif 'state_dict' in ckpt_dict:
+            state_dict = ckpt_dict['state_dict']
         else:
             state_dict = ckpt_dict
 
-        state_dict = remove_prefix(state_dict, "module.")
+        state_dict = remove_prefix(state_dict, 'module.')
         if convert:
-            if Saver.task_type == "cls":
+            if Saver.task_type == 'cls':
                 state_dict = cls_convert(state_dict)
             state_dict = _resnet_convert(state_dict)
-        ckpt_dict["model"] = state_dict
+        ckpt_dict['model'] = state_dict
 
-        if "ema" in ckpt_dict and "ema_state_dict" in ckpt_dict["ema"]:
-            ema_state_dict = ckpt_dict["ema"]["ema_state_dict"]
-            ema_state_dict = remove_prefix(ema_state_dict, "module.")
+        if 'ema' in ckpt_dict and 'ema_state_dict' in ckpt_dict['ema']:
+            ema_state_dict = ckpt_dict['ema']['ema_state_dict']
+            ema_state_dict = remove_prefix(ema_state_dict, 'module.')
             if convert:
-                if Saver.task_type == "cls":
+                if Saver.task_type == 'cls':
                     ema_state_dict = cls_convert(ema_state_dict)
                 ema_state_dict = _resnet_convert(ema_state_dict)
-            ckpt_dict["ema"]["ema_state_dict"] = ema_state_dict
+                ckpt_dict['ema']['ema_state_dict'] = ema_state_dict
 
         return ckpt_dict
 
@@ -224,17 +218,17 @@ class Saver(object):
             absolute_ckpt_path = os.path.join(pwd, ckpt_path)
             absolute_new_path = os.path.join(pwd, new_path)
             if os.path.exists(absolute_new_path):
-                os.system(f"rm {absolute_new_path}")
+                os.system(f'rm {absolute_new_path}')
             os.system(f"ln -s {absolute_ckpt_path} {absolute_new_path}")
         except Exception as e:
-            logger.warning(f"Failed to ln -s {ckpt_path} {new_path}")
+            logger.warning(f'Failed to ln -s {ckpt_path} {new_path}')
             logger.warning(e)
 
     def rm_ckpt(self, ckpt_path):
         try:
-            os.system(f"rm {ckpt_path}")
+            os.system(f'rm {ckpt_path}')
         except Exception as e:
-            logger.warning(f"Failed to rm {ckpt_path}")
+            logger.warning(f'Failed to rm {ckpt_path}')
             logger.warning(e)
 
     def save(self, epoch, iter, **kwargs):
@@ -243,41 +237,37 @@ class Saver(object):
         # Assume we warmup for a epochs and training a+b epochs in total,
         # then our checkpoints are named of ckpt_e{-a+1}.pth ~ ckpt_e{b}.pth
         # if best in kwargs, we save the best ckpt as ckpt_best.path.auto
-        if "spacial_name" in kwargs:
-            ckpt_path = os.path.join(self.save_dir, kwargs["spacial_name"] + ".pth")
-        elif "suffix" in kwargs:
-            suffix = kwargs["suffix"]
-            ckpt_path = os.path.join(
-                self.save_dir, "ckpt_e{}-{}.pth".format(epoch, suffix)
-            )
-        elif "auto_save" in kwargs:
-            ckpt_path = os.path.join(
-                self.save_dir, "ckpt_{}.pth".format(kwargs["auto_save"])
-            )
+        if 'spacial_name' in kwargs:
+            ckpt_path = os.path.join(self.save_dir, kwargs['spacial_name'] + '.pth')
+        elif 'suffix' in kwargs:
+            suffix = kwargs['suffix']
+            ckpt_path = os.path.join(self.save_dir, 'ckpt_e{}-{}.pth'.format(epoch, suffix))
+        elif 'auto_save' in kwargs:
+            ckpt_path = os.path.join(self.save_dir, 'ckpt_{}.pth'.format(kwargs['auto_save']))
         else:
-            ckpt_path = os.path.join(self.save_dir, "ckpt_e{}.pth".format(epoch))
+            ckpt_path = os.path.join(self.save_dir, 'ckpt_e{}.pth'.format(epoch))
         # since epoch not in kwargs
-        kwargs["epoch"] = epoch
-        kwargs["iter"] = iter
-        kwargs["metric_val"] = kwargs.get("metric_val", -1)
-        lns_latest_ckpt = kwargs.pop("lns", True)
+        kwargs['epoch'] = epoch
+        kwargs['iter'] = iter
+        kwargs['metric_val'] = kwargs.get('metric_val', -1)
+        lns_latest_ckpt = kwargs.pop('lns', True)
         if os.path.exists(ckpt_path):
             self.rm_ckpt(ckpt_path)
         torch.save(kwargs, ckpt_path)
         if lns_latest_ckpt:
-            latest_path = os.path.join(self.save_dir, "ckpt_latest.pth")
+            latest_path = os.path.join(self.save_dir, 'ckpt_latest.pth')
             self.lns_latest_ckpt(ckpt_path, latest_path)
         return ckpt_path
 
     def save_model_arch(self, model):
         """Save model structure"""
         os.makedirs(self.save_dir, exist_ok=True)
-        meta_path = os.path.join(self.save_dir, "model_arch.txt")
-        with open(meta_path, "w") as fid:
+        meta_path = os.path.join(self.save_dir, 'model_arch.txt')
+        with open(meta_path, 'w') as fid:
             fid.write(str(model))
 
     def save_running_config(self, config):
-        with open(self.running_config_file, "w") as rcf:
+        with open(self.running_config_file, 'w') as rcf:
             json.dump(config, rcf, indent=2)
 
     def find_last_checkpoint(self):
@@ -288,12 +278,12 @@ class Saver(object):
             return None
 
 
-@SAVER_REGISTRY.register("ceph")
+@SAVER_REGISTRY.register('ceph')
 class CephSaver(Saver):
-    def __init__(self, save_cfg, yml_path=None, work_dir="./"):
+    def __init__(self, save_cfg, yml_path=None, work_dir='./'):
         super().__init__(save_cfg, yml_path, work_dir)
 
-        self.ceph_dir = save_cfg["ceph_dir"]
+        self.ceph_dir = save_cfg['ceph_dir']
 
     def get_ceph_ckpt_dir(self, ckpt_path):
         return os.path.join(self.ceph_dir, os.path.abspath(ckpt_path)[1:])
@@ -304,22 +294,18 @@ class CephSaver(Saver):
         # Assume we warmup for a epochs and training a+b epochs in total,
         # then our checkpoints are named of ckpt_e{-a+1}.pth ~ ckpt_e{b}.pth
         # if best in kwargs, we save the best ckpt as ckpt_best.path.auto
-        if "suffix" in kwargs:
-            suffix = kwargs["suffix"]
-            ckpt_path = os.path.join(
-                self.save_dir, "ckpt_e{}-{}.pth".format(epoch, suffix)
-            )
-        elif "auto_save" in kwargs:
-            ckpt_path = os.path.join(
-                self.save_dir, "ckpt_{}.pth".format(kwargs["auto_save"])
-            )
+        if 'suffix' in kwargs:
+            suffix = kwargs['suffix']
+            ckpt_path = os.path.join(self.save_dir, 'ckpt_e{}-{}.pth'.format(epoch, suffix))
+        elif 'auto_save' in kwargs:
+            ckpt_path = os.path.join(self.save_dir, 'ckpt_{}.pth'.format(kwargs['auto_save']))
         else:
-            ckpt_path = os.path.join(self.save_dir, "ckpt_e{}.pth".format(epoch))
+            ckpt_path = os.path.join(self.save_dir, 'ckpt_e{}.pth'.format(epoch))
         # since epoch not in kwargs
-        kwargs["epoch"] = epoch
-        kwargs["iter"] = iter
-        kwargs["metric_val"] = kwargs.get("metric_val", -1)
-        lns_latest_ckpt = kwargs.pop("lns", True)
+        kwargs['epoch'] = epoch
+        kwargs['iter'] = iter
+        kwargs['metric_val'] = kwargs.get('metric_val', -1)
+        lns_latest_ckpt = kwargs.pop('lns', True)
 
         # save
         # torch.save(kwargs, ckpt_path)
@@ -328,24 +314,24 @@ class CephSaver(Saver):
             PetrelHelper.save(kwargs, ckpt_path, ceph_ckpt_path)
         except Exception as e:  # noqa
             logger.warn(
-                "Exception found during save checkpoint.\n"
-                f"Exception info: {e}\n"
-                "checkpoint will be save to local disk."
+                'Exception found during save checkpoint.\n'
+                f'Exception info: {e}\n'
+                'checkpoint will be save to local disk.'
             )
             ceph_ckpt_path = os.path.abspath(ckpt_path)
             PetrelHelper.save(kwargs, ckpt_path, ceph_ckpt_path)
 
         if lns_latest_ckpt:
-            latest_path = os.path.join(self.save_dir, "ckpt_latest.pth")
+            latest_path = os.path.join(self.save_dir, 'ckpt_latest.pth')
             self.lns_latest_ckpt(ckpt_path, latest_path)
         return ckpt_path
 
     def lns_latest_ckpt(self, ckpt_path, new_path):
-        return super().lns_latest_ckpt(ckpt_path + ".ini", new_path + ".ini")
+        return super().lns_latest_ckpt(ckpt_path + '.ini', new_path + '.ini')
 
     def find_last_checkpoint(self):
         last_ckpt_path = os.path.join(self.save_dir, "ckpt_latest.pth")
-        if os.path.exists(last_ckpt_path) or os.path.exists(last_ckpt_path + ".ini"):
+        if os.path.exists(last_ckpt_path) or os.path.exists(last_ckpt_path + '.ini'):
             return last_ckpt_path
         else:
             return None

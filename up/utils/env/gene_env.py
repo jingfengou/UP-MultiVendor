@@ -1,16 +1,13 @@
 import random
-import re
-import uuid
-from collections.abc import Mapping
-
 import numpy as np
+import uuid
 import torch
-from torch.utils.collect_env import get_pretty_env_info
-
 from up.runtime import get_runtime
-
-from ..general.log_helper import default_logger as logger
+from torch.utils.collect_env import get_pretty_env_info
 from .dist_helper import env
+from collections.abc import Mapping
+import re
+from ..general.log_helper import default_logger as logger
 
 
 def worker_init_reset_seed(worker_id):
@@ -25,9 +22,7 @@ def get_env_info():
     try:
         logger.info("\n" + get_pretty_env_info())
     except Exception as e:
-        logger.warning(
-            "Failed to collect env info. This is probably caused by pip3 version problem"
-        )
+        logger.warning('Failed to collect env info. This is probably caused by pip3 version problem')
         logger.warning(e)
 
 
@@ -35,9 +30,9 @@ def set_random_seed(seed, rank_init=False):
     # 保留原种子与 rank 的组合规则，只把设备 RNG 入口切换到当前厂商。
     if not rank_init:
         random.seed(seed)
-        np.random.seed(seed**2)
-        torch.manual_seed(seed**3)
-        get_runtime().module.manual_seed(seed**4)
+        np.random.seed(seed ** 2)
+        torch.manual_seed(seed ** 3)
+        get_runtime().module.manual_seed(seed ** 4)
     else:
         seed_add = env.rank
         random.seed(seed + seed_add)
@@ -62,9 +57,9 @@ def to_device(input, device=None, dtype=None):
             return [transfer(_, image) for _ in x]
         elif isinstance(x, tuple):
             values = [transfer(_, image) for _ in x]
-            return type(x)(*values) if hasattr(x, "_fields") else tuple(values)
+            return type(x)(*values) if hasattr(x, '_fields') else tuple(values)
         elif isinstance(x, Mapping):
-            return type(x)({k: transfer(v, k == "image") for k, v in x.items()})
+            return type(x)({k: transfer(v, k == 'image') for k, v in x.items()})
         else:
             return x
 
@@ -79,7 +74,7 @@ def patterns_match(patterns, string):
     """
 
     def match(pattern, string):
-        if pattern.startswith("r:"):  # regex
+        if pattern.startswith('r:'):  # regex
             pattern = pattern[2:]
             if len(re.findall(pattern, string)) > 0:
                 return True
@@ -107,7 +102,7 @@ def _bold(s):
 def _describe(model, lines=None, spaces=0):
     head = " " * spaces
     for name, p in model.named_parameters():
-        if "." in name:
+        if '.' in name:
             continue
         if not p.requires_grad:
             name = _bold(name)
@@ -119,8 +114,10 @@ def _describe(model, lines=None, spaces=0):
         if not m.training:
             name = _bold(name)
         line = "{head}.{name} ({type}({extra_repr}))".format(
-            head=head, name=name, type=m.__class__.__name__, extra_repr=m.extra_repr()
-        )
+            head=head,
+            name=name,
+            type=m.__class__.__name__,
+            extra_repr=m.extra_repr())
         lines.append(line)
         _describe(m, lines, space_num)
 

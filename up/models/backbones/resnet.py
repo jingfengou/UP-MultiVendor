@@ -8,32 +8,24 @@ import torch.utils.model_zoo as model_zoo
 
 try:
     from up.extensions import DeformableConv
-except:  # noqa
+except: # noqa
     DeformableConv = None
 from up.utils.model.block_helper import RepConv
 from up.utils.model.initializer import initialize_from_cfg
 from up.utils.model.normalize import build_norm_layer
 
-__all__ = [
-    "ResNet",
-    "resnet18",
-    "resnet34",
-    "resnet50",
-    "resnet101",
-    "resnet152",
-    "resnet_custom",
-]
+__all__ = ['ResNet', 'resnet18', 'resnet34', 'resnet50', 'resnet101', 'resnet152', 'resnet_custom']
 
 model_urls = {
-    "resnet18": "https://download.pytorch.org/models/resnet18-5c106cde.pth",
-    "resnet34": "https://download.pytorch.org/models/resnet34-333f7ec4.pth",
-    "resnet50": "https://download.pytorch.org/models/resnet50-19c8e357.pth",
-    "resnet101": "https://download.pytorch.org/models/resnet101-5d3b4d8f.pth",
-    "resnet152": "https://download.pytorch.org/models/resnet152-b121ed2d.pth",
+    'resnet18': 'https://download.pytorch.org/models/resnet18-5c106cde.pth',
+    'resnet34': 'https://download.pytorch.org/models/resnet34-333f7ec4.pth',
+    'resnet50': 'https://download.pytorch.org/models/resnet50-19c8e357.pth',
+    'resnet101': 'https://download.pytorch.org/models/resnet101-5d3b4d8f.pth',
+    'resnet152': 'https://download.pytorch.org/models/resnet152-b121ed2d.pth',
 }
 
 
-def drop_path(x, drop_prob: float = 0.0, training: bool = False):
+def drop_path(x, drop_prob: float = 0., training: bool = False):
     """Drop paths (Stochastic Depth) per sample (when applied in main path of residual blocks).
     This is the same as the DropConnect impl I created for EfficientNet, etc networks, however,
     the original name is misleading as 'Drop Connect' is a different form of dropout in a separate paper...
@@ -41,12 +33,10 @@ def drop_path(x, drop_prob: float = 0.0, training: bool = False):
     changing the layer and argument names to 'drop path' rather than mix DropConnect as a layer name and use
     'survival rate' as the argument.
     """
-    if drop_prob == 0.0 or not training:
+    if drop_prob == 0. or not training:
         return x
     keep_prob = 1 - drop_prob
-    shape = (x.shape[0],) + (1,) * (
-        x.ndim - 1
-    )  # work with diff dim tensors, not just 2D ConvNets
+    shape = (x.shape[0],) + (1,) * (x.ndim - 1)  # work with diff dim tensors, not just 2D ConvNets
     random_tensor = keep_prob + torch.rand(shape, dtype=x.dtype, device=x.device)
     random_tensor.floor_()  # binarize
     output = x.div(keep_prob) * random_tensor
@@ -54,7 +44,8 @@ def drop_path(x, drop_prob: float = 0.0, training: bool = False):
 
 
 class DropPath(nn.Module):
-    """Drop paths (Stochastic Depth) per sample  (when applied in main path of residual blocks)."""
+    """Drop paths (Stochastic Depth) per sample  (when applied in main path of residual blocks).
+    """
 
     def __init__(self, drop_prob=None):
         super(DropPath, self).__init__()
@@ -67,24 +58,26 @@ class DropPath(nn.Module):
 def conv3x3(in_planes, out_planes, stride=1):
     """3x3 convolution with padding"""
     return nn.Conv2d(
-        in_planes, out_planes, kernel_size=3, stride=stride, padding=1, bias=False
-    )
+        in_planes,
+        out_planes,
+        kernel_size=3,
+        stride=stride,
+        padding=1,
+        bias=False)
 
 
 class BasicBlock(nn.Module):
     expansion = 1
 
-    def __init__(
-        self,
-        inplanes,
-        planes,
-        stride=1,
-        dilation=1,
-        downsample=None,
-        normalize={"type": "solo_bn"},
-        stride_in_1x1=False,
-        drop_path=None,
-    ):
+    def __init__(self,
+                 inplanes,
+                 planes,
+                 stride=1,
+                 dilation=1,
+                 downsample=None,
+                 normalize={'type': 'solo_bn'},
+                 stride_in_1x1=False,
+                 drop_path=None):
         super(BasicBlock, self).__init__()
 
         self.drop_path = drop_path
@@ -98,8 +91,7 @@ class BasicBlock(nn.Module):
             stride=stride,
             padding=dilation,
             dilation=dilation,
-            bias=False,
-        )
+            bias=False)
 
         self.add_module(self.norm1_name, norm1)
         self.relu = nn.ReLU(inplace=True)
@@ -142,27 +134,23 @@ class RepBasicBlock(BasicBlock):
     expansion = 1
     block_type = None
 
-    def __init__(
-        self,
-        inplanes,
-        planes,
-        stride=1,
-        dilation=1,
-        downsample=None,
-        normalize={"type": "solo_bn"},
-        stride_in_1x1=False,
-        drop_path=None,
-    ):
-        super(RepBasicBlock, self).__init__(
-            inplanes,
-            planes,
-            stride,
-            dilation,
-            downsample,
-            normalize,
-            stride_in_1x1,
-            drop_path,
-        )
+    def __init__(self,
+                 inplanes,
+                 planes,
+                 stride=1,
+                 dilation=1,
+                 downsample=None,
+                 normalize={'type': 'solo_bn'},
+                 stride_in_1x1=False,
+                 drop_path=None):
+        super(RepBasicBlock, self).__init__(inplanes,
+                                            planes,
+                                            stride,
+                                            dilation,
+                                            downsample,
+                                            normalize,
+                                            stride_in_1x1,
+                                            drop_path)
 
         self.block_type = RepBasicBlock.block_type
         assert self.block_type is not None, "block_type should not be None!"
@@ -171,13 +159,13 @@ class RepBasicBlock(BasicBlock):
 
         if "pre" in self.block_type:
             stride, padding = stride, dilation
-            self.__delattr__("conv1")
-            self.__delattr__("bn1")
+            self.__delattr__('conv1')
+            self.__delattr__('bn1')
         else:
             stride, padding = 1, 1
             inplanes = planes
-            self.__delattr__("conv2")
-            self.__delattr__("bn2")
+            self.__delattr__('conv2')
+            self.__delattr__('bn2')
 
         self.repconv = RepConv(inplanes, planes, 3, stride, padding=padding, ide=ide)
 
@@ -210,16 +198,14 @@ class RepBasicBlock(BasicBlock):
 class DeformBasicBlock(nn.Module):
     expansion = 1
 
-    def __init__(
-        self,
-        inplanes,
-        planes,
-        stride=1,
-        dilation=2,
-        downsample=None,
-        normalize={"type": "solo_bn"},
-        stride_in_1x1=False,
-    ):
+    def __init__(self,
+                 inplanes,
+                 planes,
+                 stride=1,
+                 dilation=2,
+                 downsample=None,
+                 normalize={'type': 'solo_bn'},
+                 stride_in_1x1=False):
         super(DeformBasicBlock, self).__init__()
 
         self.norm1_name, norm1 = build_norm_layer(planes, normalize, 1)
@@ -229,21 +215,9 @@ class DeformBasicBlock(nn.Module):
         padding = dilation * (kernel_size - 1) // 2
 
         self.deform_offset = nn.Conv2d(
-            inplanes,
-            18,
-            kernel_size=3,
-            stride=stride,
-            padding=padding,
-            dilation=dilation,
-        )
+            inplanes, 18, kernel_size=3, stride=stride, padding=padding, dilation=dilation)
         self.conv1 = DeformableConv(
-            inplanes,
-            planes,
-            kernel_size=3,
-            stride=stride,
-            padding=padding,
-            dilation=dilation,
-        )
+            inplanes, planes, kernel_size=3, stride=stride, padding=padding, dilation=dilation)
         self.add_module(self.norm1_name, norm1)
         self.relu = nn.ReLU(inplace=True)
         self.conv2 = conv3x3(planes, planes)
@@ -282,17 +256,14 @@ class DeformBasicBlock(nn.Module):
 class Bottleneck(nn.Module):
     expansion = 4
 
-    def __init__(
-        self,
-        inplanes,
-        planes,
-        stride=1,
-        dilation=1,
-        downsample=None,
-        normalize={"type": "solo_bn"},
-        stride_in_1x1=False,
-        drop_path=None,
-    ):
+    def __init__(self, inplanes,
+                 planes,
+                 stride=1,
+                 dilation=1,
+                 downsample=None,
+                 normalize={'type': 'solo_bn'},
+                 stride_in_1x1=False,
+                 drop_path=None):
         super(Bottleneck, self).__init__()
 
         self.drop_path = drop_path
@@ -303,7 +274,11 @@ class Bottleneck(nn.Module):
         stride_1x1, stride_3x3 = (stride, 1) if stride_in_1x1 else (1, stride)
 
         self.conv1 = nn.Conv2d(
-            inplanes, planes, kernel_size=1, stride=stride_1x1, bias=False
+            inplanes,
+            planes,
+            kernel_size=1,
+            stride=stride_1x1,
+            bias=False
         )
         self.add_module(self.norm1_name, norm1)
 
@@ -314,7 +289,7 @@ class Bottleneck(nn.Module):
             stride=stride_3x3,
             padding=dilation,
             bias=False,
-            dilation=dilation,
+            dilation=dilation
         )
 
         self.add_module(self.norm2_name, norm2)
@@ -365,16 +340,14 @@ class Bottleneck(nn.Module):
 class DeformBlock(nn.Module):
     expansion = 4
 
-    def __init__(
-        self,
-        inplanes,
-        planes,
-        stride=1,
-        dilation=2,
-        downsample=None,
-        normalize={"type": "solo_bn"},
-        stride_in_1x1=False,
-    ):
+    def __init__(self,
+                 inplanes,
+                 planes,
+                 stride=1,
+                 dilation=2,
+                 downsample=None,
+                 normalize={'type': 'solo_bn'},
+                 stride_in_1x1=False):
         super(DeformBlock, self).__init__()
 
         self.norm1_name, norm1 = build_norm_layer(planes, normalize, 1)
@@ -384,28 +357,19 @@ class DeformBlock(nn.Module):
         stride_1x1, stride_3x3 = (stride, 1) if stride_in_1x1 else (1, stride)
 
         self.conv1 = nn.Conv2d(
-            inplanes, planes, kernel_size=1, stride=stride_1x1, bias=False
-        )
+            inplanes,
+            planes,
+            kernel_size=1,
+            stride=stride_1x1,
+            bias=False)
         self.add_module(self.norm1_name, norm1)
 
         kernel_size = 3
         padding = dilation * (kernel_size - 1) // 2
         self.deform_offset = nn.Conv2d(
-            planes,
-            18,
-            kernel_size=3,
-            stride=stride_3x3,
-            padding=padding,
-            dilation=dilation,
-        )
+            planes, 18, kernel_size=3, stride=stride_3x3, padding=padding, dilation=dilation)
         self.conv2 = DeformableConv(
-            planes,
-            planes,
-            kernel_size=3,
-            stride=stride_3x3,
-            padding=padding,
-            dilation=dilation,
-        )
+            planes, planes, kernel_size=3, stride=stride_3x3, padding=padding, dilation=dilation)
 
         self.add_module(self.norm2_name, norm2)
         self.conv3 = nn.Conv2d(planes, planes * 4, kernel_size=1, bias=False)
@@ -452,16 +416,14 @@ class DeformBlock(nn.Module):
         return out
 
 
-def make_layer4(
-    inplanes,
-    block,
-    planes,
-    blocks,
-    stride=1,
-    dilation=1,
-    normalize={"type": "solo_bn"},
-    stride_in_1x1=False,
-):
+def make_layer4(inplanes,
+                block,
+                planes,
+                blocks,
+                stride=1,
+                dilation=1,
+                normalize={'type': 'solo_bn'},
+                stride_in_1x1=False):
     downsample = None
     if stride != 1 or inplanes != planes * block.expansion:
         downsample = nn.Sequential(
@@ -470,61 +432,47 @@ def make_layer4(
                 planes * block.expansion,
                 kernel_size=1,
                 stride=stride,
-                bias=False,
-            ),
-            build_norm_layer(planes * block.expansion, normalize)[1],
+                bias=False),
+            build_norm_layer(planes * block.expansion, normalize)[1]
         )
 
     layers = []
-    layers.append(
-        block(inplanes, planes, stride, dilation, downsample, normalize, stride_in_1x1)
-    )
+    layers.append(block(inplanes, planes, stride, dilation, downsample, normalize, stride_in_1x1))
     inplanes = planes * block.expansion
     for i in range(1, blocks):
-        layers.append(
-            block(
-                inplanes,
-                planes,
-                stride=1,
-                dilation=dilation,
-                downsample=None,
-                normalize=normalize,
-                stride_in_1x1=stride_in_1x1,
-            )
-        )
+        layers.append(block(inplanes, planes, stride=1, dilation=dilation,
+                            downsample=None, normalize=normalize, stride_in_1x1=stride_in_1x1))
 
     return nn.Sequential(*layers)
 
 
 class ResNet(nn.Module):
     """
-    layer0 <-> Conv1, ..., layer4 <-> Conv5
+        layer0 <-> Conv1, ..., layer4 <-> Conv5
 
-    You can configure output layer and its related strides.
+        You can configure output layer and its related strides.
     """
 
-    def __init__(
-        self,
-        block,
-        layers,
-        out_layers,
-        out_strides,
-        style="pytorch",
-        frozen_layers=[],
-        layer_deform=[0, 0, 0, 0, 0],
-        normalize={"type": "freeze_bn"},
-        multiplier=1,
-        checkpoint=False,
-        initializer=None,
-        fa=None,
-        nnie=False,
-        deep_stem=False,
-        input_channel=3,
-        drop_path_rate=0,
-        avg_down=False,
-        down_sample="pool",
-        width=[64, 64, 128, 256, 512],
-    ):
+    def __init__(self,
+                 block,
+                 layers,
+                 out_layers,
+                 out_strides,
+                 style='pytorch',
+                 frozen_layers=[],
+                 layer_deform=[0, 0, 0, 0, 0],
+                 normalize={'type': 'freeze_bn'},
+                 multiplier=1,
+                 checkpoint=False,
+                 initializer=None,
+                 fa=None,
+                 nnie=False,
+                 deep_stem=False,
+                 input_channel=3,
+                 drop_path_rate=0,
+                 avg_down=False,
+                 down_sample='pool',
+                 width=[64, 64, 128, 256, 512]):
         r"""
         Arguments:
             - frozen_layers (:obj:`list` of :obj:`int`): Index of frozen layers, [0,4]
@@ -601,14 +549,14 @@ class ResNet(nn.Module):
         """
 
         def check_range(x):
-            if x:  # Add conditional operation to avoid error when no frozen layer is provided
+            if x:             # Add conditional operation to avoid error when no frozen layer is provided
                 assert min(x) >= 0 and max(x) <= 4, x
 
         check_range(frozen_layers)
         check_range(out_layers)
         assert len(out_layers) == len(out_strides)
 
-        if style == "caffe":
+        if style == 'caffe':
             stride_in_1x1 = True
             # assert normalize['type'] == 'caffe_freeze_bn', "Caffe style pretrained only supports 'caffe_freeze_bn'"
         else:
@@ -617,15 +565,8 @@ class ResNet(nn.Module):
         self.frozen_layers = frozen_layers
         self.out_layers = out_layers
         self.out_strides = out_strides
-        layer_out_planes = [width[0] * self.multiplier] + [
-            i * block.expansion * self.multiplier for i in width[1:]
-        ]
-        layer_in_planes = list(
-            map(
-                int,
-                [width[0] * self.multiplier] + [i * self.multiplier for i in width[1:]],
-            )
-        )
+        layer_out_planes = [width[0] * self.multiplier] + [i * block.expansion * self.multiplier for i in width[1:]]
+        layer_in_planes = list(map(int, [width[0] * self.multiplier] + [i * self.multiplier for i in width[1:]]))
         layer_out_planes = list(map(int, layer_out_planes))
         self.out_planes = [layer_out_planes[i] for i in out_layers]
         self.segments = self.get_segments(checkpoint)
@@ -638,103 +579,51 @@ class ResNet(nn.Module):
 
         super(ResNet, self).__init__()
         if not deep_stem:
-            conv1 = nn.Conv2d(
-                input_channel,
-                layer_out_planes[0],
-                kernel_size=7,
-                stride=2,
-                padding=3,
-                bias=False,
-            )
+            conv1 = nn.Conv2d(input_channel, layer_out_planes[0], kernel_size=7, stride=2, padding=3, bias=False)
         else:
             inner_planes = layer_out_planes[0] // 2
             conv1 = nn.Sequential(
-                nn.Conv2d(
-                    input_channel,
-                    inner_planes,
-                    kernel_size=3,
-                    stride=2,
-                    padding=1,
-                    bias=False,
-                ),
+                nn.Conv2d(input_channel, inner_planes, kernel_size=3, stride=2, padding=1, bias=False),
                 build_norm_layer(inner_planes, normalize)[1],
                 nn.ReLU(inplace=True),
-                nn.Conv2d(
-                    inner_planes,
-                    inner_planes,
-                    kernel_size=3,
-                    stride=1,
-                    padding=1,
-                    bias=False,
-                ),
+                nn.Conv2d(inner_planes, inner_planes, kernel_size=3, stride=1, padding=1, bias=False),
                 build_norm_layer(inner_planes, normalize)[1],
                 nn.ReLU(inplace=True),
-                nn.Conv2d(
-                    inner_planes,
-                    layer_out_planes[0],
-                    kernel_size=3,
-                    stride=1,
-                    padding=1,
-                    bias=False,
-                ),
+                nn.Conv2d(inner_planes, layer_out_planes[0], kernel_size=3, stride=1, padding=1, bias=False),
             )
         # self.add_module(self.norm1_name, norm1)
         relu = nn.ReLU(inplace=True)
-        if down_sample == "pool":
+        if down_sample == 'pool':
             maxpool = nn.MaxPool2d(kernel_size=3, stride=2, padding=1)
             if nnie:
-                maxpool = nn.MaxPool2d(
-                    kernel_size=2, stride=2, padding=0, ceil_mode=True
-                )
+                maxpool = nn.MaxPool2d(kernel_size=2, stride=2, padding=0, ceil_mode=True)
             self.layer0 = nn.Sequential(conv1, norm1, relu, maxpool)
         else:
             conv2 = nn.Sequential(
-                nn.Conv2d(
-                    layer_out_planes[0],
-                    layer_out_planes[0],
-                    kernel_size=3,
-                    stride=2,
-                    padding=1,
-                    bias=True,
-                ),
+                nn.Conv2d(layer_out_planes[0], layer_out_planes[0], kernel_size=3, stride=2, padding=1, bias=True),
                 build_norm_layer(layer_out_planes[0], normalize)[1],
-                nn.ReLU(inplace=True),
-            )
+                nn.ReLU(inplace=True))
             self.layer0 = nn.Sequential(conv1, norm1, relu, conv2)
-        self.layer1 = self._make_layer(
-            block, layer_in_planes[1], layers[0], normalize=normalize, block_id=0
-        )
-        self.layer2 = self._make_layer(
-            block,
-            layer_in_planes[2],
-            layers[1],
-            stride=2,
-            normalize=normalize,
-            stride_in_1x1=stride_in_1x1,
-            block_id=layers[0],
-        )
+        self.layer1 = self._make_layer(block, layer_in_planes[1], layers[0],
+                                       normalize=normalize,
+                                       block_id=0)
+        self.layer2 = self._make_layer(block, layer_in_planes[2], layers[1], stride=2,
+                                       normalize=normalize,
+                                       stride_in_1x1=stride_in_1x1,
+                                       block_id=layers[0])
 
-        self.layer3 = self._make_layer(
-            block,
-            layer_in_planes[3],
-            layers[2],
-            stride=2,
-            normalize=normalize,
-            stride_in_1x1=stride_in_1x1,
-            block_id=sum(layers[0:2]),
-        )
+        self.layer3 = self._make_layer(block, layer_in_planes[3], layers[2], stride=2,
+                                       normalize=normalize,
+                                       stride_in_1x1=stride_in_1x1,
+                                       block_id=sum(layers[0:2]))
         if 4 in self.out_layers:
             layer4_stride = out_strides[-1] // 16
-            self.layer4 = self._make_layer(
-                block,
-                layer_in_planes[4],
-                layers[3],
-                stride=layer4_stride,
-                dilation=2 // layer4_stride,
-                normalize=normalize,
-                stride_in_1x1=stride_in_1x1,
-                block_id=sum(layers[0:3]),
-            )
+            self.layer4 = self._make_layer(block, layer_in_planes[4], layers[3],
+                                           stride=layer4_stride,
+                                           dilation=2 // layer4_stride,
+                                           normalize=normalize,
+                                           stride_in_1x1=stride_in_1x1,
+                                           block_id=sum(layers[0:3]))
         else:
             self.layer4 = None
 
@@ -762,33 +651,24 @@ class ResNet(nn.Module):
     def norm1(self):
         return getattr(self, self.norm1_name)
 
-    def _make_layer(
-        self,
-        block,
-        planes,
-        blocks,
-        stride=1,
-        dilation=1,
-        normalize={"type": "solo_bn"},
-        stride_in_1x1=False,
-        block_id=0,
-    ):
+    def _make_layer(self,
+                    block,
+                    planes,
+                    blocks,
+                    stride=1,
+                    dilation=1,
+                    normalize={'type': 'solo_bn'},
+                    stride_in_1x1=False,
+                    block_id=0):
         block_types = [block] * blocks
 
         downsample = None
         if stride != 1 or self.inplanes != planes * block.expansion:
             if self.avg_down:
                 downsample = nn.Sequential(
-                    nn.AvgPool2d(
-                        stride, stride=stride, ceil_mode=True, count_include_pad=False
-                    ),
-                    nn.Conv2d(
-                        self.inplanes,
-                        planes * block.expansion,
-                        kernel_size=1,
-                        stride=1,
-                        bias=False,
-                    ),
+                    nn.AvgPool2d(stride, stride=stride, ceil_mode=True, count_include_pad=False),
+                    nn.Conv2d(self.inplanes, planes * block.expansion,
+                              kernel_size=1, stride=1, bias=False),
                     build_norm_layer(planes * block.expansion, normalize)[1],
                 )
             else:
@@ -798,49 +678,35 @@ class ResNet(nn.Module):
                         planes * block.expansion,
                         kernel_size=1,
                         stride=stride,
-                        bias=False,
-                    ),
-                    build_norm_layer(planes * block.expansion, normalize)[1],
+                        bias=False),
+                    build_norm_layer(planes * block.expansion, normalize)[1]
                 )
-        block_drop_path_rate = self.drop_path_rate * block_id / (self.block_nums - 1.0)
+        block_drop_path_rate = self.drop_path_rate * block_id / (self.block_nums - 1.)
         block_id += 1
-        block_drop_path = (
-            DropPath(block_drop_path_rate) if block_drop_path_rate > 0 else None
-        )
+        block_drop_path = DropPath(block_drop_path_rate) if block_drop_path_rate > 0 else None
         layers = []
-        layers.append(
-            block_types[0](
-                self.inplanes,
-                planes,
-                stride,
-                dilation,
-                downsample,
-                normalize,
-                stride_in_1x1,
-                block_drop_path,
-            )
-        )
+        layers.append(block_types[0](self.inplanes,
+                                     planes,
+                                     stride,
+                                     dilation,
+                                     downsample,
+                                     normalize,
+                                     stride_in_1x1,
+                                     block_drop_path))
         self.inplanes = planes * block.expansion
         for i in range(1, blocks):
-            block_drop_path_rate = (
-                self.drop_path_rate * block_id / (self.block_nums - 1.0)
-            )
+            block_drop_path_rate = self.drop_path_rate * block_id / (self.block_nums - 1.)
             block_id += 1
-            block_drop_path = (
-                DropPath(block_drop_path_rate) if block_drop_path_rate > 0 else None
-            )
-            layers.append(
-                block_types[i](
-                    self.inplanes,
-                    planes,
-                    stride=1,
-                    dilation=dilation,
-                    downsample=None,
-                    normalize=normalize,
-                    stride_in_1x1=stride_in_1x1,
-                    drop_path=block_drop_path,
-                )
-            )
+            block_drop_path = DropPath(block_drop_path_rate) if block_drop_path_rate > 0 else None
+            layers.append(block_types[i](self.inplanes,
+                                         planes,
+                                         stride=1,
+                                         dilation=dilation,
+                                         downsample=None,
+                                         normalize=normalize,
+                                         stride_in_1x1=stride_in_1x1,
+                                         drop_path=block_drop_path
+                                         ))
         return nn.Sequential(*layers)
 
     def get_outplanes(self):
@@ -875,10 +741,10 @@ class ResNet(nn.Module):
                 'strides': []   # list of int
             }
         """
-        x = input["image"]
+        x = input['image']
         outs = []
         for layer_idx in range(0, 5):
-            layer = getattr(self, f"layer{layer_idx}", None)
+            layer = getattr(self, f'layer{layer_idx}', None)
             if layer is not None:  # layer4 is None for C4 backbone
                 # Use checkpoint for learnable layer
                 if self.segments[layer_idx] > 0 and layer_idx not in self.frozen_layers:
@@ -888,10 +754,13 @@ class ResNet(nn.Module):
                 outs.append(x)
 
         features = [outs[i] for i in self.out_layers]
-        return {"features": features, "strides": self.get_outstrides()}
+        return {'features': features, 'strides': self.get_outstrides()}
 
     def freeze_layer(self):
-        layers = [self.layer0, self.layer1, self.layer2, self.layer3, self.layer4]
+        layers = [
+            self.layer0,
+            self.layer1, self.layer2, self.layer3, self.layer4
+        ]
         for layer_idx in self.frozen_layers:
             layer = layers[layer_idx]
             layer.eval()
@@ -928,7 +797,7 @@ def resnet18(pretrained=False, **kwargs):
 
     model = ResNet(Block, [2, 2, 2, 2], **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls["resnet18"]))
+        model.load_state_dict(model_zoo.load_url(model_urls['resnet18']))
     return model
 
 
@@ -941,7 +810,7 @@ def resnet34(pretrained=False, **kwargs):
     """
     model = ResNet(BasicBlock, [3, 4, 6, 3], **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls["resnet34"]))
+        model.load_state_dict(model_zoo.load_url(model_urls['resnet34']))
     return model
 
 
@@ -954,7 +823,7 @@ def resnet50(pretrained=False, **kwargs):
     """
     model = ResNet(Bottleneck, [3, 4, 6, 3], **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls["resnet50"]))
+        model.load_state_dict(model_zoo.load_url(model_urls['resnet50']))
     return model
 
 
@@ -967,7 +836,7 @@ def resnet101(pretrained=False, **kwargs):
     """
     model = ResNet(Bottleneck, [3, 4, 23, 3], **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls["resnet101"]))
+        model.load_state_dict(model_zoo.load_url(model_urls['resnet101']))
     return model
 
 
@@ -980,19 +849,19 @@ def resnet152(pretrained=False, **kwargs):
     """
     model = ResNet(Bottleneck, [3, 8, 36, 3], **kwargs)
     if pretrained:
-        model.load_state_dict(model_zoo.load_url(model_urls["resnet152"]))
+        model.load_state_dict(model_zoo.load_url(model_urls['resnet152']))
     return model
 
 
 def resnet_custom(**kwargs):
-    assert "block" in kwargs and "layers" in kwargs, "Require block and layers"
-    block = kwargs.pop("block")
-    layers = kwargs.pop("layers")
-    if block == "basic":
+    assert 'block' in kwargs and 'layers' in kwargs, 'Require block and layers'
+    block = kwargs.pop('block')
+    layers = kwargs.pop('layers')
+    if block == 'basic':
         block = BasicBlock
-    elif block == "bottleneck":
+    elif block == 'bottleneck':
         block = Bottleneck
     else:
-        raise Exception("Unsupported block type.")
+        raise Exception('Unsupported block type.')
     model = ResNet(block, layers, **kwargs)
     return model

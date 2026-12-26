@@ -22,41 +22,29 @@ class LARS(Optimizer):
         >>> optimizer.step()
     """
 
-    def __init__(
-        self,
-        params,
-        lr=required,
-        momentum=0,
-        dampening=0,
-        weight_decay=0,
-        eta=0.001,
-        nesterov=False,
-    ):
+    def __init__(self, params, lr=required, momentum=0, dampening=0,
+                 weight_decay=0, eta=0.001, nesterov=False):
         if lr is not required and lr < 0.0:
             raise ValueError("Invalid learning rate: {}".format(lr))
         if momentum < 0.0:
             raise ValueError("Invalid momentum value: {}".format(momentum))
         if weight_decay < 0.0:
-            raise ValueError("Invalid weight_decay value: {}".format(weight_decay))
+            raise ValueError(
+                "Invalid weight_decay value: {}".format(weight_decay))
         if eta < 0.0:
             raise ValueError("Invalid LARS coefficient value: {}".format(eta))
 
-        defaults = dict(
-            lr=lr,
-            momentum=momentum,
-            dampening=dampening,
-            weight_decay=weight_decay,
-            eta=eta,
-            nesterov=nesterov,
-        )
+        defaults = dict(lr=lr, momentum=momentum, dampening=dampening,
+                        weight_decay=weight_decay, eta=eta, nesterov=nesterov)
         if nesterov and (momentum <= 0 or dampening != 0):
-            raise ValueError("Nesterov momentum requires a momentum and zero dampening")
+            raise ValueError(
+                "Nesterov momentum requires a momentum and zero dampening")
         super(LARS, self).__init__(params, defaults)
 
     def __setstate__(self, state):
         super(LARS, self).__setstate__(state)
         for group in self.param_groups:
-            group.setdefault("nesterov", False)
+            group.setdefault('nesterov', False)
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -70,13 +58,13 @@ class LARS(Optimizer):
             loss = closure()
 
         for group in self.param_groups:
-            weight_decay = group["weight_decay"]
-            momentum = group["momentum"]
-            dampening = group["dampening"]
-            nesterov = group["nesterov"]
-            eta = group["eta"]
+            weight_decay = group['weight_decay']
+            momentum = group['momentum']
+            dampening = group['dampening']
+            nesterov = group['nesterov']
+            eta = group['eta']
 
-            for p in group["params"]:
+            for p in group['params']:
                 if p.grad is None:
                     continue
                 d_p = p.grad.data
@@ -92,15 +80,16 @@ class LARS(Optimizer):
 
                 if momentum != 0:
                     param_state = self.state[p]
-                    if "momentum_buffer" not in param_state:
-                        buf = param_state["momentum_buffer"] = torch.zeros_like(p.data)
+                    if 'momentum_buffer' not in param_state:
+                        buf = param_state['momentum_buffer'] = torch.zeros_like(
+                            p.data)
                         buf.mul_(momentum).add_(d_p)
                     else:
-                        buf = param_state["momentum_buffer"]
+                        buf = param_state['momentum_buffer']
                         buf.mul_(momentum).add_(1 - dampening, d_p)
                     if nesterov:
                         d_p = d_p.add(momentum, buf)
                     else:
                         d_p = buf
-                p.data.add_(-group["lr"] * local_lr, d_p)
+                p.data.add_(-group['lr'] * local_lr, d_p)
         return loss

@@ -17,7 +17,7 @@ void gpu_iou_overlaps(Tensor bboxes1, Tensor bboxes2, Tensor output, const int m
     AT_ASSERTM(output.is_cuda(), "output must be cuda tensor");
 
     AT_ASSERTM(size_bbox1 == size_bbox2, "bbox1 dim must match bbox2");
-
+    
     IOUOverlap(bboxes1,
                bboxes2,
                size_bbox1,
@@ -26,3 +26,4 @@ void gpu_iou_overlaps(Tensor bboxes1, Tensor bboxes2, Tensor output, const int m
                output,
                mode);
 }
+

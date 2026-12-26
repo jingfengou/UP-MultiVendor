@@ -1,3 +1,4 @@
+from up.runtime import get_runtime
 # Standard Library
 import math
 
@@ -7,8 +8,6 @@ import torch.nn as nn
 from torch.autograd import Function
 from torch.nn.modules.module import Module
 from torch.nn.modules.utils import _pair
-
-from up.runtime import get_runtime
 
 # Import from up
 from up.utils.general.log_helper import default_logger as logger
@@ -23,61 +22,22 @@ class DeformableConvFunction(Function):
         # Route before Function.forward so vendor Torch retains its autograd graph.
         return get_runtime().native_ops.deform_conv(*args)
 
-    @staticmethod
-    def symbolic(
-        g,
-        input,
-        offset,
-        weight,
-        out_channels,
-        kernel_size,
-        stride,
-        pad,
-        dilations,
-        groups,
-        deformable_groups,
-    ):
-
-        assert input.type().sizes()[2] is not None, (
-            "Input Error: Only 4D input Tensors Supported"
-        )
-        assert input.type().sizes()[3] is not None, (
-            "Input Error: Only 4D input Tensors Supported"
-        )
-        return g.op(
-            "DeformConv",
-            input,
-            offset,
-            weight,
-            out_channels_i=out_channels,
-            kernel_size_i=kernel_size,
-            stride_i=stride,
-            pad_i=pad,
-            dilations_i=dilations,
-            groups_i=groups,
-            deformable_groups_i=deformable_groups,
-        )
 
     @staticmethod
-    def forward(
-        self,
-        input,
-        offset,
-        weight,
-        out_channels,
-        kernel_size,
-        stride,
-        pad,
-        dilations,
-        groups,
-        deformable_groups,
-    ):
+    def symbolic(g, input, offset, weight, out_channels,
+                 kernel_size, stride, pad, dilations, groups, deformable_groups):
+
+        assert input.type().sizes()[2] is not None, "Input Error: Only 4D input Tensors Supported"
+        assert input.type().sizes()[3] is not None, "Input Error: Only 4D input Tensors Supported"
+        return g.op("DeformConv", input, offset, weight, out_channels_i=out_channels,
+                    kernel_size_i=kernel_size, stride_i=stride, pad_i=pad, dilations_i=dilations,
+                    groups_i=groups, deformable_groups_i=deformable_groups)
+
+    @staticmethod
+    def forward(self, input, offset, weight, out_channels,
+                kernel_size, stride, pad, dilations, groups, deformable_groups):
         if input is not None and input.dim() != 4:
-            raise ValueError(
-                "Expected 4D tensor as input, got {}D tensor instead.".format(
-                    input.dim()
-                )
-            )
+            raise ValueError("Expected 4D tensor as input, got {}D tensor instead.".format(input.dim()))
 
         self.save_for_backward(input, offset, weight)
 
@@ -87,46 +47,28 @@ class DeformableConvFunction(Function):
         self.groups = groups
         self.deformable_groups = deformable_groups
 
-        output = input.new(
-            *DeformableConvFunction._output_size(
-                input, weight, self.stride, self.padding, self.dilation
-            )
-        )
+        output = input.new(*DeformableConvFunction._output_size(
+            input, weight, self.stride, self.padding, self.dilation))
 
         self.bufs_ = [
-            input.new(
-                input.size(1) * weight.size(3) * weight.size(2),
-                output.size(2),
-                output.size(3),
-            ).zero_(),
-            input.new(output.size(2), output.size(3)).fill_(1),
+            input.new(input.size(1) * weight.size(3) * weight.size(2), output.size(2), output.size(3)).zero_(),
+            input.new(output.size(2), output.size(3)).fill_(1)
         ]  # columns, ones
 
         forward_fn = deform_conv_v1.forward_cuda
         if not input.is_cuda:
             logger.warning(
-                "---CPU version of DEFORMABLE CONV V1 is a dummpy function, which is used to support tocaffe"
-            )
+                '---CPU version of DEFORMABLE CONV V1 is a dummpy function, which is used to support tocaffe')
             forward_fn = deform_conv_v1.forward_cpu
 
         forward_fn(
-            input,
-            weight,
-            offset,
-            output,
-            self.bufs_[0],
-            self.bufs_[1],
-            weight.size(2),
-            weight.size(3),
-            self.stride[0],
-            self.stride[1],
-            self.padding[0],
-            self.padding[1],
-            self.dilation[0],
-            self.dilation[1],
-            self.groups,
-            self.deformable_groups,
-        )
+            input, weight, offset, output,
+            self.bufs_[0], self.bufs_[1],
+            weight.size(2), weight.size(3),
+            self.stride[0], self.stride[1],
+            self.padding[0], self.padding[1],
+            self.dilation[0], self.dilation[1],
+            self.groups, self.deformable_groups)
         return output
 
     @staticmethod
@@ -146,58 +88,19 @@ class DeformableConvFunction(Function):
                 grad_offset = offset.new(*offset.size()).zero_()
 
                 deform_conv_v1.backward_input_cuda(
-                    input,
-                    offset,
-                    grad_output,
-                    grad_input,
-                    grad_offset,
-                    weight,
-                    self.bufs_[0],
-                    weight.size(2),
-                    weight.size(3),
-                    self.stride[0],
-                    self.stride[1],
-                    self.padding[0],
-                    self.padding[1],
-                    self.dilation[0],
-                    self.dilation[1],
-                    self.groups,
-                    self.deformable_groups,
-                )
+                    input, offset, grad_output, grad_input, grad_offset, weight, self.bufs_[0],
+                    weight.size(2), weight.size(3), self.stride[0], self.stride[1],
+                    self.padding[0], self.padding[1], self.dilation[0],
+                    self.dilation[1], self.groups, self.deformable_groups)
 
             if self.needs_input_grad[2]:
                 grad_weight = weight.new(*weight.size()).zero_()
                 deform_conv_v1.backward_parameters_cuda(
-                    input,
-                    offset,
-                    grad_output,
-                    grad_weight,
-                    self.bufs_[0],
-                    self.bufs_[1],
-                    weight.size(2),
-                    weight.size(3),
-                    self.stride[0],
-                    self.stride[1],
-                    self.padding[0],
-                    self.padding[1],
-                    self.dilation[0],
-                    self.dilation[1],
-                    self.groups,
-                    self.deformable_groups,
-                    1,
-                )
-        return (
-            grad_input,
-            grad_offset,
-            grad_weight,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
+                    input, offset, grad_output, grad_weight, self.bufs_[0], self.bufs_[1],
+                    weight.size(2), weight.size(3), self.stride[0], self.stride[1],
+                    self.padding[0], self.padding[1], self.dilation[0],
+                    self.dilation[1], self.groups, self.deformable_groups, 1)
+        return grad_input, grad_offset, grad_weight, None, None, None, None, None, None, None
 
     @staticmethod
     def _output_size(input, weight, stride, padding, dilation):
@@ -209,29 +112,24 @@ class DeformableConvFunction(Function):
             _pad = padding[d]
             _kernel = dilation[d] * (weight.size(d + 2) - 1) + 1
             _stride = stride[d]
-            output_size += ((_in_size + (2 * _pad) - _kernel) // _stride + 1,)
+            output_size += ((_in_size + (2 * _pad) - _kernel) // _stride + 1, )
 
         if not all(map(lambda s: s > 0, output_size)):
-            raise ValueError(
-                "convolution input is too small (output would be {})".format(
-                    "x".join(map(str, output_size))
-                )
-            )
+            raise ValueError("convolution input is too small (output would be {})".format(
+                'x'.join(map(str, output_size))))
         return output_size
 
 
 class DeformableConv(Module):
-    def __init__(
-        self,
-        in_channels,
-        out_channels,
-        kernel_size,
-        stride=1,
-        padding=0,
-        dilation=1,
-        groups=1,
-        num_deformable_groups=1,
-    ):
+    def __init__(self,
+                 in_channels,
+                 out_channels,
+                 kernel_size,
+                 stride=1,
+                 padding=0,
+                 dilation=1,
+                 groups=1,
+                 num_deformable_groups=1):
         super(DeformableConv, self).__init__()
 
         # logger.warning('warning! DeformableConv will be deprecated in the near future, '
@@ -249,11 +147,9 @@ class DeformableConv(Module):
 
         assert in_channels % groups == 0
         assert out_channels % groups == 0
-        assert in_channels // groups % num_deformable_groups == 0
-        assert out_channels // groups % num_deformable_groups == 0
-        self.weight = nn.Parameter(
-            torch.Tensor(out_channels, in_channels // groups, *self.kernel_size)
-        )
+        assert (in_channels // groups % num_deformable_groups == 0)
+        assert (out_channels // groups % num_deformable_groups == 0)
+        self.weight = nn.Parameter(torch.Tensor(out_channels, in_channels // groups, *self.kernel_size))
 
         self.reset_parameters()
 
@@ -261,34 +157,23 @@ class DeformableConv(Module):
         n = self.in_channels
         for k in self.kernel_size:
             n *= k
-        stdv = 1.0 / math.sqrt(n)
+        stdv = 1. / math.sqrt(n)
         self.weight.data.uniform_(-stdv, stdv)
 
     def forward(self, input, offset):
         # logger.info(self.stride)
         return DeformableConvFunction.apply(
-            input,
-            offset,
-            self.weight,
-            self.out_channels,
-            self.kernel_size,
-            self.stride,
-            self.padding,
-            self.dilation,
-            self.groups,
-            self.num_deformable_groups,
-        )
+            input, offset, self.weight, self.out_channels, self.kernel_size, self.stride, self.padding, self.dilation,
+            self.groups, self.num_deformable_groups)
 
     def __repr__(self):
-        s = (
-            "{name} ({in_channels}, {out_channels}, kernel_size={kernel_size}"
-            ", stride={stride}, num_deformable_groups={num_deformable_groups}"
-        )
+        s = ('{name} ({in_channels}, {out_channels}, kernel_size={kernel_size}'
+             ', stride={stride}, num_deformable_groups={num_deformable_groups}')
         if self.padding != (0,) * len(self.padding):
-            s += ", padding={padding}"
+            s += ', padding={padding}'
         if self.dilation != (1,) * len(self.dilation):
-            s += ", dilation={dilation}"
+            s += ', dilation={dilation}'
         if self.groups != 1:
-            s += ", groups={groups}"
-        s += ")"
+            s += ', groups={groups}'
+        s += ')'
         return s.format(name=self.__class__.__name__, **self.__dict__)

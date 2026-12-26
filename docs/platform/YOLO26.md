@@ -88,26 +88,4 @@ python -m up inference --config "$CFG" --ng 1 \
   --opts runtime.platform "$PLATFORM"
 ```
 
-归档时将实际 YAML、代码 commit、源码 revision、初始化权重 SHA256、运行日志、评估结果、最佳 checkpoint 和 SHA256 一并放入 AFS/AOSS 的 `up/` 目录。主仓只保留统一的 UP `train` / `inference` 入口；历史实验可从对应源码快照回放，不在当前仓库维护第二套官方 Trainer。
-
-检测、分类都有独立模型包；应用侧的单图、常驻进程、可视化与离线计分示例见[发布与应用接入](RELEASE.md)。
-
-## 检测模型交付：一份最终模型包和一张图
-
-在具备 PyTorch、OpenCV、NumPy、Pillow 的推理环境执行：
-
-```sh
-python tools/predict_image.py yolo26s.ts example.jpg
-```
-
-默认 CPU；`--device cuda:0` 显式选择设备。输出 JSON 包含原图尺寸、像素坐标 `xyxy`、置信度和训练时的类别索引。此命令不导入 UP、Ultralytics 或评测器，不读取训练 YAML、COCO 路径或 Objects365 初始化权重。只加载可信发布方的 TorchScript 包，分发时核对其 SHA-256。
-
-发布者在固定版本的训练环境中从已归档的最终权重一次性打包：
-
-```sh
-python tools/package_yolo26.py --task detect --checkpoint ckpt_best.pth \
-  --sha256 "$VERIFIED_CHECKPOINT_SHA256" --config running_config.json \
-  --source "$YOLO26_DETECT_SOURCE" --output yolo26s.ts
-```
-
-`--sha256` 取自独立核实的训练结果记录。构建固定 YOLO26s 检测结构，严格加载全部 EMA 张量，随后用三种输入宽高检查导出图与未导出模型的输出。检测包不带优化器、数据集和初始化权重；构建命令不会覆盖已有包。
+归档时将实际 YAML、代码 commit、源码 revision、初始化权重 SHA256、运行日志、评估结果、最佳 checkpoint 和 SHA256 一并放入 AFS/AOSS 的 `up/` 目录。旧的 `python -m up yolo26` 子命令仍保留作兼容入口；新实验不要用旧包装器任务配置或旧 runner。

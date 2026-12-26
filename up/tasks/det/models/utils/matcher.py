@@ -1,16 +1,15 @@
 # Import from third library
 import torch
-import torch.nn.functional as F
-
 from up.runtime import get_runtime
-from up.tasks.det.models.utils.bbox_helper import offset2bbox
-from up.utils.general.log_helper import default_logger as logger
-from up.utils.general.registry_factory import MATCHER_REGISTRY
 
+from up.utils.general.registry_factory import MATCHER_REGISTRY
+from up.utils.general.log_helper import default_logger as logger
+from up.tasks.det.models.utils.bbox_helper import offset2bbox
+import torch.nn.functional as F
 # Import from local
 from .bbox_helper import bbox_iof_overlaps, bbox_iou_overlaps
 
-__all_ = ["MaxIoUMatcher", "RetinaOTAMatcher"]
+__all_ = ['MaxIoUMatcher', 'RetinaOTAMatcher']
 
 
 def cuda_memory_available(device, needed_memory):
@@ -18,19 +17,17 @@ def cuda_memory_available(device, needed_memory):
     return get_runtime().memory_available(device, needed_memory)
 
 
-@MATCHER_REGISTRY.register("max_iou")
+@MATCHER_REGISTRY.register('max_iou')
 class MaxIoUMatcher(object):
     NEGATIVE_TARGET = -1
     IGNORE_TARGET = -2
 
-    def __init__(
-        self,
-        negative_iou_thresh,
-        positive_iou_thresh,
-        ignore_iou_thresh,
-        allow_low_quality_match,
-        low_quality_thresh=0,
-    ):
+    def __init__(self,
+                 negative_iou_thresh,
+                 positive_iou_thresh,
+                 ignore_iou_thresh,
+                 allow_low_quality_match,
+                 low_quality_thresh=0):
 
         self.negative_iou_thresh = negative_iou_thresh
         self.positive_iou_thresh = positive_iou_thresh
@@ -38,9 +35,7 @@ class MaxIoUMatcher(object):
         self.allow_low_quality_match = allow_low_quality_match
         self.low_quality_thresh = low_quality_thresh
 
-    def match(
-        self, candidate_boxes, gt_bboxes, gt_ignores=None, return_max_overlaps=False
-    ):
+    def match(self, candidate_boxes, gt_bboxes, gt_ignores=None, return_max_overlaps=False):
         """
         Match roi to gt
 
@@ -102,7 +97,7 @@ class MaxIoUMatcher(object):
         if self.allow_low_quality_match and M > 0:
             overlaps = overlaps.t()  # IMPORTANT, for faster caculation
             gt_to_dt_max, _ = overlaps.max(dim=1)
-            temp_mask = overlaps >= gt_to_dt_max[:, None] - 1e-3
+            temp_mask = (overlaps >= gt_to_dt_max[:, None] - 1e-3)
             if self.low_quality_thresh > 0:
                 temp_mask = temp_mask * (overlaps > self.low_quality_thresh)
             lqm_dt_inds = torch.nonzero(temp_mask.any(dim=0)).reshape(-1)
@@ -120,7 +115,7 @@ class MaxIoUMatcher(object):
             dt_to_ig_max, _ = ignore_overlaps.max(dim=1)
             ignored_dt_mask = dt_to_ig_max > self.ignore_iou_thresh
             # remove positives from ignored
-            ignored_dt_mask = ignored_dt_mask ^ (ignored_dt_mask & pos_mask)
+            ignored_dt_mask = (ignored_dt_mask ^ (ignored_dt_mask & pos_mask))
             target[ignored_dt_mask] = self.IGNORE_TARGET
 
         if return_max_overlaps:
@@ -129,17 +124,15 @@ class MaxIoUMatcher(object):
             return target.to(device)
 
 
-@MATCHER_REGISTRY.register("retina_ota")
+@MATCHER_REGISTRY.register('retina_ota')
 class RetinaOTAMatcher(object):
-    def __init__(
-        self,
-        num_classes,
-        use_SimOTA=True,
-        center_sample=True,
-        pos_radius=1,
-        candidate_k=10,
-        radius=2.5,
-    ):
+    def __init__(self,
+                 num_classes,
+                 use_SimOTA=True,
+                 center_sample=True,
+                 pos_radius=1,
+                 candidate_k=10,
+                 radius=2.5):
         self.pos_radius = pos_radius
         self.center_sample = center_sample
         self.num_classes = num_classes - 1  # 80
@@ -148,67 +141,55 @@ class RetinaOTAMatcher(object):
         self.use_SimOTA = use_SimOTA
 
     @torch.no_grad()
-    def match(
-        self,
-        gts,
-        preds,
-        points,
-        all_anchors,
-        num_points_per_level,
-        strides,
-        mode="cuda",
-        img_size=[],
-        use_centerness_score=False,
-    ):
-        """points: [A, 2] || gts: [G, 5] || preds: [A, 85]
+    def match(self, gts, preds, points, all_anchors, num_points_per_level,
+              strides, mode='cuda', img_size=[], use_centerness_score=False):
+        ''' points: [A, 2] || gts: [G, 5] || preds: [A, 85]
         num_points_per_level:  [15808, 3952, 988, 247, 70]
-        strides: [8, 16, 32, 64, 128]"""
+        strides: [8, 16, 32, 64, 128]'''
         G = len(gts)
-        if mode == "cpu":
-            logger.info("------------CPU Mode for This Batch-------------")
+        if mode == 'cpu':
+            logger.info('------------CPU Mode for This Batch-------------')
             gts = gts.cpu()
             points = points.cpu()
 
-        gt_labels = gts[:, 4]  # [G, 1]
+        gt_labels = gts[:, 4]   # [G, 1]
         gt_bboxes = gts[:, :4]  # [G, 4]
 
         if self.center_sample:
             # 59500 [12, 1232](12是这个img的gt的数量) [1,59500]
             fg_mask, is_in_boxes_and_center, _ = self.get_sample_region(
-                gt_bboxes, strides, points, num_points_per_level, img_size
-            )
+                gt_bboxes, strides, points, num_points_per_level, img_size)
         else:
             assert "Not implement"
 
         if fg_mask.sum() <= 1e-6:
-            logger.info("no gt in center")
+            logger.info('no gt in center')
             return 0, None, None, None, None
 
         masked_preds = preds[fg_mask]
         masked_all_anchors = all_anchors[fg_mask]
 
-        if mode == "cpu":
+        if mode == 'cpu':
             masked_preds = masked_preds.cpu()
             masked_all_anchors = masked_all_anchors.cpu()
 
-        preds_cls = masked_preds[:, : self.num_classes]
-        preds_box = masked_preds[:, self.num_classes : -1]  # [A', 4]
+        preds_cls = masked_preds[:, :self.num_classes]
+        preds_box = masked_preds[:, self.num_classes:-1]  # [A', 4]
         if use_centerness_score:
-            preds_box = masked_preds[:, self.num_classes : -1]
+            preds_box = masked_preds[:, self.num_classes:-1]
             preds_centerness = masked_preds[:, -1:]
         else:
-            preds_box = masked_preds[:, self.num_classes :]
+            preds_box = masked_preds[:, self.num_classes:]
 
         with get_runtime().amp.autocast(enabled=False):
             decoded_preds_box = offset2bbox(masked_all_anchors, preds_box.float())
 
-            pair_wise_ious = bbox_iou_overlaps(gt_bboxes, decoded_preds_box)
+            pair_wise_ious = bbox_iou_overlaps(
+                gt_bboxes, decoded_preds_box)
             gt_labels_ = gt_labels - 1
             gt_cls_per_image = (
-                F.one_hot(gt_labels_.to(torch.int64), self.num_classes)
-                .float()
-                .unsqueeze(1)
-                .repeat(1, masked_preds.shape[0], 1)
+                F.one_hot(gt_labels_.to(torch.int64), self.num_classes).float()
+                .unsqueeze(1).repeat(1, masked_preds.shape[0], 1)
             )
             pair_wise_ious_loss = -torch.log(pair_wise_ious + 1e-8)
             if use_centerness_score:
@@ -220,12 +201,14 @@ class RetinaOTAMatcher(object):
             else:
                 cls_preds_ = preds_cls.float().unsqueeze(0).repeat(G, 1, 1).sigmoid_()
             pair_wise_cls_loss = F.binary_cross_entropy(
-                cls_preds_, gt_cls_per_image, reduction="none"
-            ).sum(-1)
+                cls_preds_,
+                gt_cls_per_image,
+                reduction="none").sum(-1)
             if not self.use_SimOTA:
                 cls_loss_bg = F.binary_cross_entropy(
-                    cls_preds_, torch.zeros_like(cls_preds_), reduction="none"
-                ).sum(-1)
+                    cls_preds_,
+                    torch.zeros_like(cls_preds_),
+                    reduction="none").sum(-1)
 
         del cls_preds_
 
@@ -238,12 +221,10 @@ class RetinaOTAMatcher(object):
         if not self.use_SimOTA:
             cost = torch.cat([cost, cls_loss_bg.unsqueeze(0)], dim=0)
             num_fg, gt_matched_classes, matched_gt_inds = self.dynamic_k_estimation(
-                cost, pair_wise_ious, gt_labels, G, fg_mask
-            )
+                cost, pair_wise_ious, gt_labels, G, fg_mask)
         else:
             num_fg, gt_matched_classes, matched_gt_inds = self.dynamic_k_matching(
-                cost, pair_wise_ious, gt_labels, G, fg_mask
-            )
+                cost, pair_wise_ious, gt_labels, G, fg_mask)
         del pair_wise_cls_loss, cost, pair_wise_ious, pair_wise_ious_loss
 
         if mode == "cpu":
@@ -253,14 +234,10 @@ class RetinaOTAMatcher(object):
 
         return num_fg, gt_matched_classes, matched_gt_inds, fg_mask
 
-    def get_sample_region(
-        self, gt_bboxes, strides, points, num_points_per_level, img_size
-    ):
+    def get_sample_region(self, gt_bboxes, strides, points, num_points_per_level, img_size):
         G = gt_bboxes.shape[0]  # num_gts
-        A = points.shape[0]  # num_anchors
-        expanded_strides = torch.zeros(1, points.shape[0]).to(
-            dtype=points.dtype, device=points.device
-        )
+        A = points.shape[0]     # num_anchors
+        expanded_strides = torch.zeros(1, points.shape[0]).to(dtype=points.dtype, device=points.device)
 
         beg = 0
         for l_ix in range(len(num_points_per_level)):
@@ -268,12 +245,8 @@ class RetinaOTAMatcher(object):
             expanded_strides[0][beg:end] = strides[l_ix]
             beg += num_points_per_level[l_ix]
 
-        x_center = (
-            points[:, 0].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides
-        )  # [G, A]
-        y_center = (
-            points[:, 1].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides
-        )  # [G, A]
+        x_center = points[:, 0].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides  # [G, A]
+        y_center = points[:, 1].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides  # [G, A]
 
         # x1, x2, y1, y2
         gt_bboxes_l = (gt_bboxes[:, 0]).unsqueeze(1).repeat(1, A)  # [G, A]
@@ -285,9 +258,9 @@ class RetinaOTAMatcher(object):
         b_r = gt_bboxes_r - x_center  # [G, A]
         b_t = y_center - gt_bboxes_t  # [G, A]
         b_b = gt_bboxes_b - y_center  # [G, A]
-        bbox_deltas = torch.stack([b_l, b_t, b_r, b_b], 2)  # [G, A, 4]
-        is_in_boxes = bbox_deltas.min(dim=-1).values > 0.0  # [G, A]
-        is_in_boxes_all = is_in_boxes.sum(dim=0) > 0  # [A]
+        bbox_deltas = torch.stack([b_l, b_t, b_r, b_b], 2)   # [G, A, 4]
+        is_in_boxes = bbox_deltas.min(dim=-1).values > 0.0   # [G, A]
+        is_in_boxes_all = is_in_boxes.sum(dim=0) > 0         # [A]
 
         center_radius = self.radius
 
@@ -298,18 +271,10 @@ class RetinaOTAMatcher(object):
             gt_bboxes_cx = torch.clamp(gt_bboxes_cx, min=0, max=img_size[1])
             gt_bboxes_cy = torch.clamp(gt_bboxes_cy, min=0, max=img_size[0])
 
-        gt_bboxes_l = (
-            gt_bboxes_cx.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
-        )
-        gt_bboxes_r = (
-            gt_bboxes_cx.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
-        )
-        gt_bboxes_t = (
-            gt_bboxes_cy.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
-        )
-        gt_bboxes_b = (
-            gt_bboxes_cy.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
-        )
+        gt_bboxes_l = gt_bboxes_cx.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
+        gt_bboxes_r = gt_bboxes_cx.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
+        gt_bboxes_t = gt_bboxes_cy.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
+        gt_bboxes_b = gt_bboxes_cy.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
 
         c_l = x_center - gt_bboxes_l
         c_r = gt_bboxes_r - x_center
@@ -354,7 +319,7 @@ class RetinaOTAMatcher(object):
     def dynamic_k_matching(self, cost, pair_wise_ious, gt_classes, num_gt, fg_mask):
         matching_matrix = torch.zeros_like(cost)  # [G, A']
 
-        ious_in_boxes_matrix = pair_wise_ious  # [G, A']
+        ious_in_boxes_matrix = pair_wise_ious    # [G, A']
         n_candidate_k = min(self.candidate_k, ious_in_boxes_matrix.size(1))
         topk_ious, _ = torch.topk(ious_in_boxes_matrix, n_candidate_k, dim=1)
         dynamic_ks = torch.clamp(topk_ious.sum(1).int(), min=1)  # , max=A_-1)
@@ -366,7 +331,7 @@ class RetinaOTAMatcher(object):
 
         del topk_ious, dynamic_ks, pos_idx
 
-        anchor_matching_gt = matching_matrix.sum(0)  # [A']  wether matched
+        anchor_matching_gt = matching_matrix.sum(0)    # [A']  wether matched
         if (anchor_matching_gt > 1).sum() > 0:
             cost_min, cost_argmin = torch.min(cost[:, anchor_matching_gt > 1], dim=0)
             matching_matrix[:, anchor_matching_gt > 1] *= 0.0
@@ -384,22 +349,22 @@ class RetinaOTAMatcher(object):
 
 class SinkhornDistance(torch.nn.Module):
     r"""
-    Given two empirical measures each with :math:`P_1` locations
-    :math:`x\in\mathbb{R}^{D_1}` and :math:`P_2` locations :math:`y\in\mathbb{R}^{D_2}`,
-    outputs an approximation of the regularized OT cost for point clouds.
-    Args:
-    eps (float): regularization coefficient
-    max_iter (int): maximum number of Sinkhorn iterations
-    reduction (string, optional): Specifies the reduction to apply to the output:
-    'none' | 'mean' | 'sum'. 'none': no reduction will be applied,
-    'mean': the sum of the output will be divided by the number of
-    elements in the output, 'sum': the output will be summed. Default: 'none'
-    Shape:
-        - Input: :math:`(N, P_1, D_1)`, :math:`(N, P_2, D_2)`
-        - Output: :math:`(N)` or :math:`()`, depending on `reduction`
+        Given two empirical measures each with :math:`P_1` locations
+        :math:`x\in\mathbb{R}^{D_1}` and :math:`P_2` locations :math:`y\in\mathbb{R}^{D_2}`,
+        outputs an approximation of the regularized OT cost for point clouds.
+        Args:
+        eps (float): regularization coefficient
+        max_iter (int): maximum number of Sinkhorn iterations
+        reduction (string, optional): Specifies the reduction to apply to the output:
+        'none' | 'mean' | 'sum'. 'none': no reduction will be applied,
+        'mean': the sum of the output will be divided by the number of
+        elements in the output, 'sum': the output will be summed. Default: 'none'
+        Shape:
+            - Input: :math:`(N, P_1, D_1)`, :math:`(N, P_2, D_2)`
+            - Output: :math:`(N)` or :math:`()`, depending on `reduction`
     """
 
-    def __init__(self, eps=1e-3, max_iter=100, reduction="none"):
+    def __init__(self, eps=1e-3, max_iter=100, reduction='none'):
         super(SinkhornDistance, self).__init__()
         self.eps = eps
         self.max_iter = max_iter
@@ -411,32 +376,27 @@ class SinkhornDistance(torch.nn.Module):
 
         # Sinkhorn iterations
         for i in range(self.max_iter):
-            v = (
-                self.eps
-                * (
-                    torch.log(nu + 1e-8)
-                    - torch.logsumexp(self.M(C, u, v).transpose(-2, -1), dim=-1)
-                )
-                + v
-            )
-            u = (
-                self.eps
-                * (torch.log(mu + 1e-8) - torch.logsumexp(self.M(C, u, v), dim=-1))
-                + u
-            )
+            v = self.eps * \
+                (torch.log(
+                    nu + 1e-8) - torch.logsumexp(self.M(C, u, v).transpose(-2, -1), dim=-1)) + v
+            u = self.eps * \
+                (torch.log(
+                    mu + 1e-8) - torch.logsumexp(self.M(C, u, v), dim=-1)) + u
 
         U, V = u, v
         # Transport plan pi = diag(a)*K*diag(b)
-        pi = torch.exp(self.M(C, U, V)).detach()
+        pi = torch.exp(
+            self.M(C, U, V)).detach()
         # Sinkhorn distance
-        cost = torch.sum(pi * C, dim=(-2, -1))
+        cost = torch.sum(
+            pi * C, dim=(-2, -1))
         return cost, pi
 
     def M(self, C, u, v):
-        """
+        '''
         "Modified cost for logarithmic updates"
         "$M_{ij} = (-c_{ij} + u_i + v_j) / epsilon$"
-        """
+        '''
         return (-C + u.unsqueeze(-1) + v.unsqueeze(-2)) / self.eps
 
 

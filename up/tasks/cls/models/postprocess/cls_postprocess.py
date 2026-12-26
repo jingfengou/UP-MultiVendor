@@ -1,14 +1,13 @@
 import torch.nn as nn
 import torch.nn.functional as F
-
-from up.models.losses import build_loss
 from up.utils.general.registry_factory import MODULE_PROCESS_REGISTRY
 from up.utils.model import accuracy as A
+from up.models.losses import build_loss
 
-__all__ = ["BaseClsPostProcess"]
+__all__ = ['BaseClsPostProcess']
 
 
-@MODULE_PROCESS_REGISTRY.register("base_cls_postprocess")
+@MODULE_PROCESS_REGISTRY.register('base_cls_postprocess')
 class BaseClsPostProcess(nn.Module):
     def __init__(self, cls_loss, prefix=None, multilabel=False):
         super(BaseClsPostProcess, self).__init__()
@@ -39,9 +38,7 @@ class BaseClsPostProcess(nn.Module):
                 else:
                     loss = self.cls_loss(logit, targets[:, idx])
                 loss_info[f"{self.prefix}_head_{idx}.loss"] = loss
-                loss_info[f"{self.prefix}_head_{idx}.accuracy"] = self.get_acc(
-                    logit, targets[:, idx]
-                )
+                loss_info[f"{self.prefix}_head_{idx}.accuracy"] = self.get_acc(logit, targets[:, idx])
         else:
             loss = self.cls_loss(logits, targets)
             loss_info[f"{self.prefix}.loss"] = loss
@@ -67,10 +64,10 @@ class BaseClsPostProcess(nn.Module):
         return {"preds": preds, "scores": scores}
 
     def forward(self, input):
-        logits = input["logits"]
+        logits = input['logits']
         output = {}
         if self.training:
-            targets = input["gt"]
+            targets = input['gt']
             return self.get_loss(logits, targets)
         else:
             results = self.get_test_output(logits)

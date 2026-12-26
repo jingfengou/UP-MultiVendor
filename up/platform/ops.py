@@ -1,32 +1,24 @@
 """Shared detection helpers; complete native operators live behind NativeOps."""
-
 from up.runtime import get_runtime
 
 
-def box_overlap(b1, b2, mode="IoU"):
+def box_overlap(b1, b2, mode='IoU'):
     """Route the compatibility entry to C500's native overlap, preserving +1 coordinates."""
     runtime = get_runtime()
-    if runtime.platform == "metax_cuda":
+    if runtime.platform == 'metax_cuda':
         return runtime.native_ops.overlap(b1, b2, mode)
     from .torch_native import overlap
-
     return overlap(b1, b2, mode)
 
 
-def sigmoid_focal_loss(
-    preds, targets, weight_pos, gamma, alpha, num_classes, reduction
-):
+def sigmoid_focal_loss(preds, targets, weight_pos, gamma, alpha, num_classes, reduction):
     """Use C500's native forward/backward even through the compatibility entry."""
     runtime = get_runtime()
-    if runtime.platform == "metax_cuda":
+    if runtime.platform == 'metax_cuda':
         return runtime.native_ops.sigmoid_focal(
-            preds, targets, weight_pos, gamma, alpha, num_classes, reduction
-        )
+            preds, targets, weight_pos, gamma, alpha, num_classes, reduction)
     from .torch_native import sigmoid_focal
-
-    return sigmoid_focal(
-        preds, targets, weight_pos, gamma, alpha, num_classes, reduction
-    )
+    return sigmoid_focal(preds, targets, weight_pos, gamma, alpha, num_classes, reduction)
 
 
 def nms(boxes, scores, threshold):
@@ -39,15 +31,14 @@ def nms(boxes, scores, threshold):
     旧 NativeOps.naive_nms 带 offset，与此接口分开。
     """
     platform = get_runtime().platform
-    if platform == "nvidia":
+    if platform == 'nvidia':
         from torchvision.ops import nms as torchvision_nms
-
         return torchvision_nms(boxes, scores, threshold)
-    if platform == "metax_cuda":
+    if platform == 'metax_cuda':
         from .metax_cuda.nms import nms as platform_nms
-    elif platform == "ascend_npu":
+    elif platform == 'ascend_npu':
         from .ascend_npu.nms import nms as platform_nms
-    elif platform == "cambricon_mlu":
+    elif platform == 'cambricon_mlu':
         from .cambricon_mlu.nms import nms as platform_nms
     else:
         from .torch_native import continuous_nms as platform_nms

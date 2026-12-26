@@ -1,13 +1,12 @@
 import os
-
 import cv2
-import numpy as np
 from PIL import Image
-
-from up.utils.general.petrel_helper import PetrelHelper
+import numpy as np
 from up.utils.general.registry_factory import IMAGE_READER_REGISTRY
+from up.utils.general.petrel_helper import PetrelHelper
 
-__all__ = ["FileSystemCVReader", "FileSystemPILReader"]
+
+__all__ = ['FileSystemCVReader', 'FileSystemPILReader']
 
 
 def get_cur_image_dir(image_dir, idx):
@@ -20,8 +19,8 @@ def get_cur_image_dir(image_dir, idx):
 class ImageReader(object):
     def __init__(self, image_dir, color_mode, memcached=None):
         super(ImageReader, self).__init__()
-        if image_dir == "/" or image_dir == "//":
-            image_dir = ""
+        if image_dir == '/' or image_dir == '//':
+            image_dir = ''
         self.image_dir = image_dir
         self.color_mode = color_mode
 
@@ -33,9 +32,8 @@ class ImageReader(object):
 
     def hash_filename(self, filename):
         import hashlib
-
         md5 = hashlib.md5()
-        md5.update(filename.encode("utf-8"))
+        md5.update(filename.encode('utf-8'))
         hash_filename = md5.hexdigest()
         return hash_filename
 
@@ -51,15 +49,13 @@ class ImageReader(object):
         return img
 
 
-@IMAGE_READER_REGISTRY.register("fs_opencv")
+@IMAGE_READER_REGISTRY.register('fs_opencv')
 class FileSystemCVReader(ImageReader):
     def __init__(self, image_dir, color_mode, memcached=None, to_float32=False):
         super(FileSystemCVReader, self).__init__(image_dir, color_mode, memcached)
-        assert color_mode in ["RGB", "BGR", "GRAY"], "{} not supported".format(
-            color_mode
-        )
-        if color_mode == "RGB":
-            self.cvt_color = getattr(cv2, "COLOR_BGR2{}".format(color_mode))
+        assert color_mode in ['RGB', 'BGR', 'GRAY'], '{} not supported'.format(color_mode)
+        if color_mode == 'RGB':
+            self.cvt_color = getattr(cv2, 'COLOR_BGR2{}'.format(color_mode))
         else:
             self.cvt_color = None
         self.to_float32 = to_float32
@@ -71,23 +67,22 @@ class FileSystemCVReader(ImageReader):
         assert os.path.exists(filename), filename
         if self.memcached:
             import mc
-
             self._init_memcached()
             value = mc.pyvector()
-            assert len(filename) < 250, "memcached rquires length of path < 250"
+            assert len(filename) < 250, 'memcached rquires length of path < 250'
             self.mclient.Get(filename, value)
             value_buf = mc.ConvertBuffer(value)
             img_array = np.frombuffer(value_buf, np.uint8)
-            if self.color_mode == "GRAY":
+            if self.color_mode == 'GRAY':
                 img = cv2.imdecode(img_array, 0)
             else:
                 img = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
         else:
-            if self.color_mode == "GRAY":
+            if self.color_mode == 'GRAY':
                 img = cv2.imread(filename, 0)
             else:
                 img = cv2.imread(filename, cv2.IMREAD_COLOR)
-        if self.color_mode == "RGB":
+        if self.color_mode == 'RGB':
             img = cv2.cvtColor(img, self.cvt_color)
         if self.to_float32:
             img = img.astype(np.float32)
@@ -96,30 +91,25 @@ class FileSystemCVReader(ImageReader):
     def _init_memcached(self):
         if not self.initialized:
             import mc
-
-            server_list_config_file = (
-                "/mnt/lustre/share/memcached_client/server_list.conf"
-            )
+            server_list_config_file = "/mnt/lustre/share/memcached_client/server_list.conf"
             client_config_file = "/mnt/lustre/share/memcached_client/client.conf"
-            self.mclient = mc.MemcachedClient.GetInstance(
-                server_list_config_file, client_config_file
-            )
+            self.mclient = mc.MemcachedClient.GetInstance(server_list_config_file, client_config_file)
             self.initialized = True
 
     def fake_image(self, *size):
         if len(size) == 0:
-            if self.color_mode == "GRAY":
+            if self.color_mode == 'GRAY':
                 size = (512, 512, 1)
             else:
                 size = (512, 512, 3)
         return np.zeros(size, dtype=np.uint8)
 
 
-@IMAGE_READER_REGISTRY.register("fs_pillow")
+@IMAGE_READER_REGISTRY.register('fs_pillow')
 class FileSystemPILReader(ImageReader):
     def __init__(self, image_dir, color_mode, memcached=None):
         super(FileSystemPILReader, self).__init__(image_dir, color_mode, memcached)
-        assert color_mode == "RGB", "only RGB mode supported for pillow for now"
+        assert color_mode == 'RGB', 'only RGB mode supported for pillow for now'
 
     def fake_image(self, *size):
         if len(size) == 0:
@@ -132,24 +122,16 @@ class FileSystemPILReader(ImageReader):
         return img
 
 
-@IMAGE_READER_REGISTRY.register("ceph_opencv")
+@IMAGE_READER_REGISTRY.register('ceph_opencv')
 class CephSystemCVReader(ImageReader):
-    def __init__(
-        self,
-        image_dir,
-        color_mode,
-        memcached=True,
-        conf_path=PetrelHelper.default_conf_path,
-        default_cluster="",
-    ):
+    def __init__(self, image_dir, color_mode, memcached=True,
+                 conf_path=PetrelHelper.default_conf_path, default_cluster=''):
         super(CephSystemCVReader, self).__init__(image_dir, color_mode)
         self.image_dir = image_dir
         self.color_mode = color_mode
-        assert color_mode in ["RGB", "BGR", "GRAY"], "{} not supported".format(
-            color_mode
-        )
-        if color_mode != "BGR":
-            self.cvt_color = getattr(cv2, "COLOR_BGR2{}".format(color_mode))
+        assert color_mode in ['RGB', 'BGR', 'GRAY'], '{} not supported'.format(color_mode)
+        if color_mode != 'BGR':
+            self.cvt_color = getattr(cv2, 'COLOR_BGR2{}'.format(color_mode))
         else:
             self.cvt_color = None
         self.conf_path = os.path.expanduser(conf_path)
@@ -164,13 +146,13 @@ class CephSystemCVReader(ImageReader):
         return self.color_mode
 
     def ceph_join(self, root, filename):
-        if "s3://" in filename:
+        if 's3://' in filename:
             abs_filename = filename
         else:
-            abs_filename = os.path.join(root, filename.lstrip("/"))
+            abs_filename = os.path.join(root, filename.lstrip('/'))
 
-        if abs_filename.startswith("s3://") and self.default_cluster:
-            abs_filename = self.default_cluster + ":" + abs_filename
+        if abs_filename.startswith('s3://') and self.default_cluster:
+            abs_filename = self.default_cluster + ':' + abs_filename
         return abs_filename
 
     def bytes_to_img(self, value):
@@ -192,14 +174,13 @@ class CephSystemCVReader(ImageReader):
             value = self.mclient.Get(filename, update_cache=True)
             assert value is not None, filename
             img = self.bytes_to_img(value)
-        if self.color_mode != "BGR":
+        if self.color_mode != 'BGR':
             img = cv2.cvtColor(img, self.cvt_color)
         return img
 
     def _init_memcached(self):
         if not self.initialized:
             from petrel_client.client import Client
-
             # from petrel_client.mc_client import py_memcache as mc
             self.mclient = Client(enable_mc=self.memcached, conf_path=self.conf_path)
             self.initialized = True

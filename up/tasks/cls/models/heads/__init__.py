@@ -1,1 +1,1 @@
-from .cls_head import *  # noqa
+from .cls_head import * # noqa

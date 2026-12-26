@@ -1,6 +1,6 @@
 # semantic benchmark
 | model                   | backbone            | ema | crop test | bs  | epoch | general test size | mIoU                           | model |
-| ----------------------- | ------------------- | --- | --------- | --- | ----- | ----------------- | ------------------------------ | ----- |
+| ----------------------- | ------------------- | --- | --------- | --- | ----- | ----------------- | ------------------------------ | ----- | 
 | [Segfomer_b0](https://github.com/ModelTC/United-Perception/blob/main/configs/seg/segformer/segformer_b0.yaml)             | mit-b0                | no | -         | 8   | 160k(iter)   | [2048, 1024]      | 75.28                           | [ckpt](https://github.com/ModelTC/United-Perception/releases/download/0.2.0_github/Segfomer_b0.pth) |
 | [Segfomer_b1](https://github.com/ModelTC/United-Perception/blob/main/configs/seg/segformer/segformer_b1.yaml)             | mit-b1                | no | -         | 8   | 160k(iter)   | [2048, 1024]      | 77.55                           | [ckpt](https://github.com/ModelTC/United-Perception/releases/download/0.2.0_github/Segfomer_b1.pth) |
 | [Segfomer_b2](https://github.com/ModelTC/United-Perception/blob/main/configs/seg/segformer/segformer_b2.yaml)             | mit-b2                | no | -         | 8   | 160k(iter)   | [2048, 1024]      | 80.38                           | [ckpt](https://github.com/ModelTC/United-Perception/releases/download/0.2.0_github/Segfomer_b2.pth) |
@@ -13,3 +13,6 @@
 | [hrnet18_seg](https://github.com/ModelTC/United-Perception/blob/main/configs/seg/hrnet/hrnet18_small_v2_1024x1024_ema.yaml)             | hrnet18_small_v2                | yes | -         | 8   | 180   | [2048, 1024]      | 75.6                           | [ckpt](https://github.com/ModelTC/United-Perception/releases/download/0.2.0_github/hrnet18_small_v2.pth) |
 | [hrnet48_seg](https://github.com/ModelTC/United-Perception/blob/main/configs/seg/hrnet/hrnet48_1024x1024.yaml)             | hrnet48                | yes | -         | 8   | 180   | [2048, 1024]      | 82.61                           | [ckpt](https://github.com/ModelTC/United-Perception/releases/download/0.2.0_github/hrnet48_seg.pth) |
 | [hrnet48_ocr](https://github.com/ModelTC/United-Perception/blob/main/configs/seg/hrnet/hrnet48_1024x1024_ocr_ema.yaml)             | hrnet48                | yes | -         | 8   | 180   | [2048, 1024]      | 83.06                           | [ckpt](https://github.com/ModelTC/United-Perception/releases/download/0.2.0_github/hrnet48_ocr.pth) |
+
+
+

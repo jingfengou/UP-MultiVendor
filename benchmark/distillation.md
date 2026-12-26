@@ -19,3 +19,4 @@ Mimic methods performance:
 | [DeFeat](https://github.com/ModelTC/United-Perception/blob/main/configs/distiller/det/faster_rcnn/faster_rcnn_r152_50_1x_decouple_feature_mimic.yaml) | 12e | 41.0 | 61.8 | 44.8 | 24.0 | 45.4 | 53.3 |
 
 An advanced usage of the distillation is to mimic one student with multi teachers by multi methods like [link](https://github.com/ModelTC/United-Perception/blob/main/configs/distiller/det/faster_rcnn/faster_rcnn_r152_50_1x_multi_jobs_multi_teacheres.yaml)
+

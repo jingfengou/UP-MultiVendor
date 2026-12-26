@@ -1,21 +1,18 @@
 # Standard Library
-import inspect
 import os
+import inspect
 from collections import OrderedDict
 
 from up.utils.env.dist_helper import env
-
 from .log_helper import default_logger as logger
 
 _innest_error = True
 
-_REG_TRACE_IS_ON = os.environ.get("REGTRACE", "OFF").upper() == "ON"
+_REG_TRACE_IS_ON = os.environ.get('REGTRACE', 'OFF').upper() == 'ON'
 
 
 def lowercase(name):
-    return "".join(
-        [letter if letter.islower() else "_" + letter for letter in list(name)]
-    )
+    return ''.join([letter if letter.islower() else '_' + letter for letter in list(name)])
 
 
 class Registry(dict):
@@ -74,16 +71,14 @@ class Registry(dict):
 
     @staticmethod
     def _register_generic(module_dict, module_name, module):
-        logger.debug("register {}, module:{}".format(module_name, module))
+        logger.debug('register {}, module:{}'.format(module_name, module))
         assert module_name not in module_dict, module_name
         module_dict[module_name] = module
 
     def get(self, module_name):
         if module_name not in self:
             if env.is_master():
-                assert module_name in self, (
-                    "{} is not supported, avaiables are:{}".format(module_name, self)
-                )
+                assert module_name in self, '{} is not supported, avaiables are:{}'.format(module_name, self)
             else:
                 exit(1)
         return self[module_name]
@@ -93,13 +88,11 @@ class Registry(dict):
         Arguments:
             cfg: dict with ``type`` and `kwargs`
         """
-        obj_type = cfg["type"]
-        obj_kwargs = cfg.get("kwargs", {})
+        obj_type = cfg['type']
+        obj_kwargs = cfg.get('kwargs', {})
         if obj_type not in self:
             if env.is_master():
-                assert obj_type in self, "{} is not supported, avaiables are:{}".format(
-                    obj_type, self
-                )
+                assert obj_type in self, '{} is not supported, avaiables are:{}'.format(obj_type, self)
             else:
                 exit(1)
 
@@ -110,12 +103,10 @@ class Registry(dict):
             global _innest_error
             if _innest_error:
                 argspec = inspect.getfullargspec(build_fn)
-                message = "for {}(alias={})".format(build_fn, obj_type)
-                message += "\nExpected args are:{}".format(argspec)
-                message += "\nGiven args are:{}".format(obj_kwargs.keys())
-                message += "\nGiven args details are:{}".format(
-                    argspec,
-                )
+                message = 'for {}(alias={})'.format(build_fn, obj_type)
+                message += '\nExpected args are:{}'.format(argspec)
+                message += '\nGiven args are:{}'.format(argspec, obj_kwargs.keys())
+                message += '\nGiven args details are:{}'.format(argspec, obj_kwargs)
                 _innest_error = False
             raise e
 

@@ -1,17 +1,17 @@
 # Import from third library
 import torch
 import torch.nn.functional as F
-
 from up.runtime import get_runtime
-from up.tasks.det.models.utils.bbox_helper import bbox_iou_overlaps
 from up.tasks.det.models.utils.matcher import build_matcher
-from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import MATCHER_REGISTRY, ROI_SUPERVISOR_REGISTRY
+from up.tasks.det.models.utils.bbox_helper import bbox_iou_overlaps
+from up.utils.general.log_helper import default_logger as logger
 
-__all__ = ["OTASupervisor", "OTAMatcher"]
+
+__all__ = ['OTASupervisor', 'OTAMatcher']
 
 
-@ROI_SUPERVISOR_REGISTRY.register("ota")
+@ROI_SUPERVISOR_REGISTRY.register('ota')
 class OTASupervisor(object):
     def __init__(self, num_classes, matcher, norm_on_bbox=False, return_gts=False):
         self.matcher = build_matcher(matcher)
@@ -48,8 +48,8 @@ class OTASupervisor(object):
         mlvl_preds = [torch.cat(preds, dim=-1) for preds in mlvl_preds]
         mlvl_preds = torch.cat(mlvl_preds, dim=1)  # [B, A, 85]
 
-        gt_bboxes = input["gt_bboxes"]
-        strides = input["strides"]
+        gt_bboxes = input['gt_bboxes']
+        strides = input['strides']
         # center points
         num_points_per_level = [len(p) for p in locations]
         points = torch.cat(locations, dim=0)  # [A, 2]
@@ -60,27 +60,14 @@ class OTASupervisor(object):
         num_gts = 0.0
         num_fgs = 0.0
         for b_ix in range(B):
-            gts = gt_bboxes[b_ix]  # [G, 5]
+            gts = gt_bboxes[b_ix]    # [G, 5]
             num_gts += len(gts)
             preds = mlvl_preds[b_ix]  # [A, 85]
             if gts.shape[0] > 0:
                 try:
-                    img_size = input["image_info"][b_ix][:2]
-                    (
-                        num_fg,
-                        gt_matched_classes,
-                        pred_ious_this_matching,
-                        matched_gt_inds,
-                        fg_mask,
-                        expanded_strides,
-                    ) = self.matcher.match(
-                        gts,
-                        preds,
-                        points,
-                        num_points_per_level,
-                        strides,
-                        img_size=img_size,
-                    )
+                    img_size = input['image_info'][b_ix][:2]
+                    num_fg, gt_matched_classes, pred_ious_this_matching, matched_gt_inds, fg_mask, expanded_strides = \
+                        self.matcher.match(gts, preds, points, num_points_per_level, strides, img_size=img_size)
                 except torch.OutOfMemoryError:
                     logger.info(
                         "OOM RuntimeError is raised due to the huge memory cost during label assignment. \
@@ -90,22 +77,9 @@ class OTASupervisor(object):
                     # Retain the original, logged OOM path; other SDK failures
                     # must propagate instead of silently running on CPU.
                     get_runtime().module.empty_cache()
-                    (
-                        num_fg,
-                        gt_matched_classes,
-                        pred_ious_this_matching,
-                        matched_gt_inds,
-                        fg_mask,
-                        expanded_strides,
-                    ) = self.matcher.match(
-                        gts,
-                        preds,
-                        points,
-                        num_points_per_level,
-                        strides,
-                        img_size=img_size,
-                        mode="cpu",
-                    )
+                    num_fg, gt_matched_classes, pred_ious_this_matching, matched_gt_inds, fg_mask, expanded_strides = \
+                        self.matcher.match(gts, preds, points, num_points_per_level, strides,
+                                           img_size=img_size, mode='cpu')
                 if num_fg == 0:
                     fg_mask = preds.new_zeros(preds.shape[0], dtype=torch.bool)
                     cls_target = preds.new_zeros((0, self.num_classes))
@@ -118,11 +92,7 @@ class OTASupervisor(object):
                     ) * pred_ious_this_matching.unsqueeze(-1)
                     reg_target = gts[matched_gt_inds, :4]
                     obj_target = fg_mask.unsqueeze(-1)
-                    l1_target = self.get_l1_target(
-                        gts[matched_gt_inds, :4],
-                        points[fg_mask],
-                        expanded_strides[0][fg_mask],
-                    )  # noqa
+                    l1_target = self.get_l1_target(gts[matched_gt_inds, :4], points[fg_mask], expanded_strides[0][fg_mask])  # noqa
                 num_fgs += num_fg
             else:
                 fg_mask = preds.new_zeros(preds.shape[0], dtype=torch.bool)
@@ -140,11 +110,9 @@ class OTASupervisor(object):
         return cls_targets, reg_targets, obj_targets, ori_reg_targets, fg_masks, num_fgs
 
 
-@MATCHER_REGISTRY.register("ota")
+@MATCHER_REGISTRY.register('ota')
 class OTAMatcher(object):
-    def __init__(
-        self, num_classes, center_sample=True, pos_radius=1, candidate_k=10, radius=2.5
-    ):
+    def __init__(self, num_classes, center_sample=True, pos_radius=1, candidate_k=10, radius=2.5):
         self.pos_radius = pos_radius
         self.center_sample = center_sample
         self.num_classes = num_classes - 1  # 80
@@ -152,45 +120,35 @@ class OTAMatcher(object):
         self.radius = radius
 
     @torch.no_grad()
-    def match(
-        self,
-        gts,
-        preds,
-        points,
-        num_points_per_level,
-        strides,
-        mode="cuda",
-        img_size=[],
-    ):
-        """points: [A, 2] || gts: [G, 5] || preds: [A, 85]
+    def match(self, gts, preds, points, num_points_per_level, strides, mode='cuda', img_size=[]):
+        ''' points: [A, 2] || gts: [G, 5] || preds: [A, 85]
         num_points_per_level:  [15808, 3952, 988, 247, 70]
-        strides: [8, 16, 32, 64, 128]"""
+        strides: [8, 16, 32, 64, 128]'''
         G = len(gts)
-        if mode == "cpu":
-            logger.info("------------CPU Mode for This Batch-------------")
+        if mode == 'cpu':
+            logger.info('------------CPU Mode for This Batch-------------')
             gts = gts.cpu()
             points = points.cpu()
 
-        gt_labels = gts[:, 4]  # [G, 1]
+        gt_labels = gts[:, 4]   # [G, 1]
         gt_bboxes = gts[:, :4]  # [G, 4]
 
         if self.center_sample:
             fg_mask, is_in_boxes_and_center, expanded_strides = self.get_sample_region(
-                gt_bboxes, strides, points, num_points_per_level, img_size
-            )
+                gt_bboxes, strides, points, num_points_per_level, img_size)
         else:
             assert "Not implement"
 
         if fg_mask.sum() <= 1e-6:
-            logger.info("no gt in center")
+            logger.info('no gt in center')
             return 0, None, None, None, None, None
 
         masked_preds = preds[fg_mask]
-        if mode == "cpu":
+        if mode == 'cpu':
             masked_preds = masked_preds.cpu()
 
-        preds_cls = masked_preds[:, : self.num_classes]
-        preds_box = masked_preds[:, self.num_classes : -1]  # [A', 4]
+        preds_cls = masked_preds[:, :self.num_classes]
+        preds_box = masked_preds[:, self.num_classes:-1]  # [A', 4]
         preds_obj = masked_preds[:, -1:]
 
         def decode_ota_box(preds):
@@ -203,13 +161,12 @@ class OTAMatcher(object):
         with get_runtime().amp.autocast(enabled=False):
             decoded_preds_box = decode_ota_box(preds_box.float())
 
-            pair_wise_ious = bbox_iou_overlaps(gt_bboxes, decoded_preds_box)
+            pair_wise_ious = bbox_iou_overlaps(
+                gt_bboxes, decoded_preds_box)
             gt_labels_ = gt_labels - 1
             gt_cls_per_image = (
-                F.one_hot(gt_labels_.to(torch.int64), self.num_classes)
-                .float()
-                .unsqueeze(1)
-                .repeat(1, masked_preds.shape[0], 1)
+                F.one_hot(gt_labels_.to(torch.int64), self.num_classes).float()
+                .unsqueeze(1).repeat(1, masked_preds.shape[0], 1)
             )
             pair_wise_ious_loss = -torch.log(pair_wise_ious + 1e-8)
             cls_preds_ = (
@@ -217,8 +174,9 @@ class OTAMatcher(object):
                 * preds_obj.float().unsqueeze(0).repeat(G, 1, 1).sigmoid_()
             )
             pair_wise_cls_loss = F.binary_cross_entropy(
-                cls_preds_.sqrt_(), gt_cls_per_image, reduction="none"
-            ).sum(-1)
+                cls_preds_.sqrt_(),
+                gt_cls_per_image,
+                reduction="none").sum(-1)
         del cls_preds_
 
         cost = (
@@ -227,9 +185,8 @@ class OTAMatcher(object):
             + 100000.0 * (~is_in_boxes_and_center)
         )
 
-        (num_fg, gt_matched_classes, pred_ious_this_matching, matched_gt_inds) = (
-            self.dynamic_k_matching(cost, pair_wise_ious, gt_labels, G, fg_mask)
-        )
+        (num_fg, gt_matched_classes, pred_ious_this_matching, matched_gt_inds
+         ) = self.dynamic_k_matching(cost, pair_wise_ious, gt_labels, G, fg_mask)
         del pair_wise_cls_loss, cost, pair_wise_ious, pair_wise_ious_loss
 
         if mode == "cpu":
@@ -240,23 +197,12 @@ class OTAMatcher(object):
             matched_gt_inds = matched_gt_inds.to(preds.device)
             expanded_strides = expanded_strides.to(preds.device)
 
-        return (
-            num_fg,
-            gt_matched_classes,
-            pred_ious_this_matching,
-            matched_gt_inds,
-            fg_mask,
-            expanded_strides,
-        )
+        return num_fg, gt_matched_classes, pred_ious_this_matching, matched_gt_inds, fg_mask, expanded_strides
 
-    def get_sample_region(
-        self, gt_bboxes, strides, points, num_points_per_level, img_size
-    ):
+    def get_sample_region(self, gt_bboxes, strides, points, num_points_per_level, img_size):
         G = gt_bboxes.shape[0]  # num_gts
-        A = points.shape[0]  # num_anchors
-        expanded_strides = torch.zeros(1, points.shape[0]).to(
-            dtype=points.dtype, device=points.device
-        )
+        A = points.shape[0]     # num_anchors
+        expanded_strides = torch.zeros(1, points.shape[0]).to(dtype=points.dtype, device=points.device)
 
         beg = 0
         for l_ix in range(len(num_points_per_level)):
@@ -264,12 +210,8 @@ class OTAMatcher(object):
             expanded_strides[0][beg:end] = strides[l_ix]
             beg += num_points_per_level[l_ix]
 
-        x_center = (
-            points[:, 0].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides
-        )  # [G, A]
-        y_center = (
-            points[:, 1].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides
-        )  # [G, A]
+        x_center = points[:, 0].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides  # [G, A]
+        y_center = points[:, 1].unsqueeze(0).repeat(G, 1) + 0.5 * expanded_strides  # [G, A]
 
         # x1, x2, y1, y2
         gt_bboxes_l = (gt_bboxes[:, 0]).unsqueeze(1).repeat(1, A)  # [G, A]
@@ -281,9 +223,9 @@ class OTAMatcher(object):
         b_r = gt_bboxes_r - x_center  # [G, A]
         b_t = y_center - gt_bboxes_t  # [G, A]
         b_b = gt_bboxes_b - y_center  # [G, A]
-        bbox_deltas = torch.stack([b_l, b_t, b_r, b_b], 2)  # [G, A, 4]
-        is_in_boxes = bbox_deltas.min(dim=-1).values > 0.0  # [G, A]
-        is_in_boxes_all = is_in_boxes.sum(dim=0) > 0  # [A]
+        bbox_deltas = torch.stack([b_l, b_t, b_r, b_b], 2)   # [G, A, 4]
+        is_in_boxes = bbox_deltas.min(dim=-1).values > 0.0   # [G, A]
+        is_in_boxes_all = is_in_boxes.sum(dim=0) > 0         # [A]
 
         center_radius = self.radius
 
@@ -294,18 +236,10 @@ class OTAMatcher(object):
             gt_bboxes_cx = torch.clamp(gt_bboxes_cx, min=0, max=img_size[1])
             gt_bboxes_cy = torch.clamp(gt_bboxes_cy, min=0, max=img_size[0])
 
-        gt_bboxes_l = (
-            gt_bboxes_cx.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
-        )
-        gt_bboxes_r = (
-            gt_bboxes_cx.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
-        )
-        gt_bboxes_t = (
-            gt_bboxes_cy.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
-        )
-        gt_bboxes_b = (
-            gt_bboxes_cy.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
-        )
+        gt_bboxes_l = gt_bboxes_cx.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
+        gt_bboxes_r = gt_bboxes_cx.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
+        gt_bboxes_t = gt_bboxes_cy.unsqueeze(1).repeat(1, A) - center_radius * expanded_strides
+        gt_bboxes_b = gt_bboxes_cy.unsqueeze(1).repeat(1, A) + center_radius * expanded_strides
 
         c_l = x_center - gt_bboxes_l
         c_r = gt_bboxes_r - x_center
@@ -326,7 +260,7 @@ class OTAMatcher(object):
     def dynamic_k_matching(self, cost, pair_wise_ious, gt_classes, num_gt, fg_mask):
         matching_matrix = torch.zeros_like(cost)  # [G, A']
 
-        ious_in_boxes_matrix = pair_wise_ious  # [G, A']
+        ious_in_boxes_matrix = pair_wise_ious    # [G, A']
         n_candidate_k = min(self.candidate_k, ious_in_boxes_matrix.size(1))
         topk_ious, _ = torch.topk(ious_in_boxes_matrix, n_candidate_k, dim=1)
         dynamic_ks = torch.clamp(topk_ious.sum(1).int(), min=1)  # , max=A_-1)
@@ -338,7 +272,7 @@ class OTAMatcher(object):
 
         del topk_ious, dynamic_ks, pos_idx
 
-        anchor_matching_gt = matching_matrix.sum(0)  # [A']  wether matched
+        anchor_matching_gt = matching_matrix.sum(0)    # [A']  wether matched
         if (anchor_matching_gt > 1).sum() > 0:
             cost_min, cost_argmin = torch.min(cost[:, anchor_matching_gt > 1], dim=0)
             matching_matrix[:, anchor_matching_gt > 1] *= 0.0
@@ -351,8 +285,6 @@ class OTAMatcher(object):
         matched_gt_inds = matching_matrix[:, fg_mask_inboxes].argmax(0)
         gt_matched_classes = gt_classes[matched_gt_inds]
 
-        pred_ious_this_matching = (matching_matrix * pair_wise_ious).sum(0)[
-            fg_mask_inboxes
-        ]
+        pred_ious_this_matching = (matching_matrix * pair_wise_ious).sum(0)[fg_mask_inboxes]
 
         return num_fg, gt_matched_classes, pred_ious_this_matching, matched_gt_inds

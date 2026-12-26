@@ -1,1 +1,1 @@
-from .multiscale import Multiscale  # noqa
+from .multiscale import Multiscale # noqa

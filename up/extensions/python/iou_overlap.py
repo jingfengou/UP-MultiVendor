@@ -1,10 +1,9 @@
 from up.runtime import get_runtime
-
 # Import from local
 from ..ext import overlaps
 
 
-def _nvidia_gpu_iou_overlap(b1, b2, mode="IoU"):
+def _nvidia_gpu_iou_overlap(b1, b2, mode='IoU'):
     """compute IoU/IoF/IoS between b1 and b2
     Args:
         b1: Tensor, [N, >=4]
@@ -14,7 +13,7 @@ def _nvidia_gpu_iou_overlap(b1, b2, mode="IoU"):
     if b1.numel() == 0 or b2.numel() == 0:
         return b1.new_zeros((0,))
 
-    flag = {"IoU": 0, "IoF": 1, "IoS": 2}[mode]
+    flag = {'IoU': 0, 'IoF': 1, 'IoS': 2}[mode]
 
     assert b1.shape[1] >= 4 and b2.shape[1] >= 4
     assert b1.is_cuda and b2.is_cuda
@@ -26,5 +25,5 @@ def _nvidia_gpu_iou_overlap(b1, b2, mode="IoU"):
     return ious
 
 
-def gpu_iou_overlap(b1, b2, mode="IoU"):
+def gpu_iou_overlap(b1, b2, mode='IoU'):
     return get_runtime().native_ops.overlap(b1, b2, mode)

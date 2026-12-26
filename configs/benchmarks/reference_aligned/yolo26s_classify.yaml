@@ -1,5 +1,5 @@
-num_classes: &classes 1000
-official: &official
+num_classes: 1000
+official:
   source: ${YOLO26_CLASSIFY_SOURCE}
   package_sha256: b7444b23b5d81991896543deb6f30751a91d18f65bf83048b28cf37229a0d60e
 runtime:
@@ -20,24 +20,17 @@ runtime:
     find_unused_parameters: true
 dataset:
   builder_type: official_yolo26
-  <<: *official
-  recipe: &recipe
-    <<: &schedule
-      epochs: &epochs 200
-      batch: 256
-      nbs: 256
-      warmup_epochs: 0
-      warmup_bias_lr: 0.0
-      warmup_momentum: 0.8
-      momentum: 0.9
-      lrf: 0.01
-      cos_lr: true
+  source: ${YOLO26_CLASSIFY_SOURCE}
+  package_sha256: b7444b23b5d81991896543deb6f30751a91d18f65bf83048b28cf37229a0d60e
+  recipe: &id001
     task: classify
     mode: train
     model: yolo26s-cls.yaml
-    data: &data ${IMAGENET_ROOT}
+    data: ${IMAGENET_ROOT}
+    epochs: 200
     time: null
     patience: 100
+    batch: 256
     imgsz: 224
     save: true
     save_period: -1
@@ -54,6 +47,7 @@ dataset:
     deterministic: true
     single_cls: false
     rect: false
+    cos_lr: true
     close_mosaic: 15
     resume: false
     amp: true
@@ -102,12 +96,18 @@ dataset:
     nms: false
     # This explicit selection preserves the paper's optimizer and the release LR of 0.1.
     lr0: 0.1
+    lrf: 0.01
+    momentum: 0.9
     weight_decay: 0.0001
+    warmup_epochs: 0
+    warmup_momentum: 0.8
+    warmup_bias_lr: 0.0
     box: 7.5
     cls: 0.5
     dfl: 1.5
     pose: 12.0
     kobj: 1.0
+    nbs: 256
     hsv_h: 0.015
     hsv_s: 0.4
     hsv_v: 0.4
@@ -127,7 +127,7 @@ dataset:
     erasing: 0.4
     cfg: null
     tracker: botsort.yaml
-  data: *data
+  data: ${IMAGENET_ROOT}
   train:
     batch_size: 64
   test:
@@ -136,10 +136,11 @@ net:
 - name: official
   type: official_yolo26
   kwargs:
-    <<: *official
+    source: ${YOLO26_CLASSIFY_SOURCE}
+    package_sha256: b7444b23b5d81991896543deb6f30751a91d18f65bf83048b28cf37229a0d60e
     task: classify
-    recipe: *recipe
-    classes: *classes
+    recipe: *id001
+    classes: 1000
     names:
     - '0'
     - '1'
@@ -1142,7 +1143,7 @@ net:
     - '998'
     - '999'
 trainer:
-  max_epoch: *epochs
+  max_epoch: 200
   test_freq: 1
   save_freq: 1
   execution:
@@ -1159,7 +1160,16 @@ trainer:
     kwargs: {}
   lr_scheduler:
     lr_register_type: official_yolo26
-    kwargs: *schedule
+    kwargs:
+      batch: 256
+      epochs: 200
+      nbs: 256
+      warmup_epochs: 0
+      warmup_bias_lr: 0.0
+      warmup_momentum: 0.8
+      momentum: 0.9
+      lrf: 0.01
+      cos_lr: true
 ema:
   enable: true
   ema_type: official_yolo26

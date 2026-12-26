@@ -62,7 +62,7 @@ int cpu_softer_nms(Tensor boxes, Tensor inds, float sigma, float iou_thresh,
       }
       // Update score (soft-nms)
       boxes_p[j].score *= ws;
-      if (iou <= 0) {
+      if (iou <= 0) { 
 	    continue;
       }
       float p = 1.;
@@ -104,3 +104,4 @@ int cpu_softer_nms(Tensor boxes, Tensor inds, float sigma, float iou_thresh,
   }
   return 1;
 }
+

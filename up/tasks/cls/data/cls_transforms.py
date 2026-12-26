@@ -1,53 +1,45 @@
-import copy
+import torch
 import math
 import random
-
 import numpy as np
-import torch
 import torchvision.transforms as transforms
 import torchvision.transforms.functional as TF
-
 from up.data.datasets.transforms import Augmentation
-from up.tasks.cls.data.auto_augmentation import ImageNetPolicy
-from up.tasks.cls.data.data_utils import cutmix, mixup
-from up.tasks.cls.data.rand_augmentation import augment_increasing, augment_list
 from up.utils.general.registry_factory import AUGMENTATION_REGISTRY, BATCHING_REGISTRY
+from up.tasks.cls.data.rand_augmentation import *
+from up.tasks.cls.data.auto_augmentation import *
+from up.tasks.cls.data.data_utils import *
+import copy
 
 try:
     from torchvision.transforms.functional import InterpolationMode
-
-    _torch_interpolation_to_str = {
-        InterpolationMode.NEAREST: "nearest",
-        InterpolationMode.BILINEAR: "bilinear",
-        InterpolationMode.BICUBIC: "bicubic",
-        InterpolationMode.BOX: "box",
-        InterpolationMode.HAMMING: "hamming",
-        InterpolationMode.LANCZOS: "lanczos",
-    }
-except:  # noqa
-    _torch_interpolation_to_str = {
-        0: "nearest",
-        1: "lanczos",
-        2: "bilinear",
-        3: "bicubic",
-        4: "box",
-        5: "hamming",
-    }
+    _torch_interpolation_to_str = {InterpolationMode.NEAREST: 'nearest',
+                                   InterpolationMode.BILINEAR: 'bilinear',
+                                   InterpolationMode.BICUBIC: 'bicubic',
+                                   InterpolationMode.BOX: 'box',
+                                   InterpolationMode.HAMMING: 'hamming',
+                                   InterpolationMode.LANCZOS: 'lanczos'}
+except: # noqa
+    _torch_interpolation_to_str = {0: 'nearest',
+                                   1: 'lanczos',
+                                   2: 'bilinear',
+                                   3: 'bicubic',
+                                   4: 'box',
+                                   5: 'hamming'}
 _str_to_torch_interpolation = {b: a for a, b in _torch_interpolation_to_str.items()}
 
 
 __all__ = [
-    "TorchAugmentation",
-    "RandomResizedCrop",
-    "RandomHorizontalFlip",
-    "PILColorJitter",
-    "TorchResize",
-    "TorchCenterCrop",
-    "RandomErasing",
-    "RandAugment",
-    "RandAugIncre",
-    "AutoAugment",
-]
+    'TorchAugmentation',
+    'RandomResizedCrop',
+    'RandomHorizontalFlip',
+    'PILColorJitter',
+    'TorchResize',
+    'TorchCenterCrop',
+    'RandomErasing',
+    'RandAugment',
+    'RandAugIncre',
+    'AutoAugment']
 
 
 class TorchAugmentation(Augmentation):
@@ -60,17 +52,15 @@ class TorchAugmentation(Augmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("torch_random_resized_crop")
+@AUGMENTATION_REGISTRY.register('torch_random_resized_crop')
 class RandomResizedCrop(TorchAugmentation):
     def __init__(self, size, **kwargs):
-        if "interpolation" in kwargs:
-            kwargs["interpolation"] = _str_to_torch_interpolation[
-                kwargs["interpolation"]
-            ]
+        if 'interpolation' in kwargs:
+            kwargs['interpolation'] = _str_to_torch_interpolation[kwargs['interpolation']]
         self.op = transforms.RandomResizedCrop(size, **kwargs)
 
 
-@AUGMENTATION_REGISTRY.register("torch_random_horizontal_flip")
+@AUGMENTATION_REGISTRY.register('torch_random_horizontal_flip')
 class RandomHorizontalFlip(TorchAugmentation):
     def __init__(self, p=0.5):
         self.p = p
@@ -82,54 +72,48 @@ class RandomHorizontalFlip(TorchAugmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("torch_color_jitter")
+@AUGMENTATION_REGISTRY.register('torch_color_jitter')
 class PILColorJitter(TorchAugmentation):
-    def __init__(self, brightness, contrast, saturation, hue=0.0):
+    def __init__(self, brightness, contrast, saturation, hue=0.):
         self.op = transforms.ColorJitter(brightness, contrast, saturation, hue)
 
 
-@AUGMENTATION_REGISTRY.register("imagenet_pca_lighting")
+@AUGMENTATION_REGISTRY.register('imagenet_pca_lighting')
 class ImageNetPCALighting(TorchAugmentation):
     def __init__(self, std=0.1):
         self.std = std
         self.op = self.lighting
 
     def lighting(self, image):
-        eigvec = image.new_tensor(
-            [
-                [-0.5675, 0.7192, 0.4009],
-                [-0.5808, -0.0045, -0.8140],
-                [-0.5836, -0.6948, 0.4203],
-            ]
-        )
+        eigvec = image.new_tensor([[-0.5675, 0.7192, 0.4009],
+                                   [-0.5808, -0.0045, -0.8140],
+                                   [-0.5836, -0.6948, 0.4203]])
         eigval = image.new_tensor([0.2175, 0.0188, 0.0045])
         alpha = image.new_empty(3).normal_(std=self.std)
         return image + (eigvec @ (eigval * alpha)).view(3, 1, 1)
 
 
-@AUGMENTATION_REGISTRY.register("torch_resize")
+@AUGMENTATION_REGISTRY.register('torch_resize')
 class TorchResize(TorchAugmentation):
     def __init__(self, size, **kwargs):
-        if "interpolation" in kwargs:
-            kwargs["interpolation"] = _str_to_torch_interpolation[
-                kwargs["interpolation"]
-            ]
+        if 'interpolation' in kwargs:
+            kwargs['interpolation'] = _str_to_torch_interpolation[kwargs['interpolation']]
         self.op = transforms.Resize(size, **kwargs)
 
 
-@AUGMENTATION_REGISTRY.register("torch_center_crop")
+@AUGMENTATION_REGISTRY.register('torch_center_crop')
 class TorchCenterCrop(TorchAugmentation):
     def __init__(self, size, **kwargs):
         self.op = transforms.CenterCrop(size, **kwargs)
 
 
-@AUGMENTATION_REGISTRY.register("torch_auto_augmentation")
+@AUGMENTATION_REGISTRY.register('torch_auto_augmentation')
 class AutoAugment(TorchAugmentation):
     def __init__(self, size, **kwargs):
         self.op = ImageNetPolicy()
 
 
-@AUGMENTATION_REGISTRY.register("torch_random_augmentation")
+@AUGMENTATION_REGISTRY.register('torch_random_augmentation')
 class RandAugment(TorchAugmentation):
     def __init__(self, n, m, magnitude_std=0.0):
         self.n = n
@@ -151,7 +135,7 @@ class RandAugment(TorchAugmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("torch_random_augmentationIncre")
+@AUGMENTATION_REGISTRY.register('torch_random_augmentationIncre')
 class RandAugIncre(TorchAugmentation):
     def __init__(self, n, m, magnitude_std=0.0):
         self.n = n
@@ -173,9 +157,9 @@ class RandAugIncre(TorchAugmentation):
         return output
 
 
-@AUGMENTATION_REGISTRY.register("torch_randerase")
+@AUGMENTATION_REGISTRY.register('torch_randerase')
 class RandomErasing(TorchAugmentation):
-    """Randomly selects a rectangle region in an image and erases its pixels.
+    """ Randomly selects a rectangle region in an image and erases its pixels.
         'Random Erasing Data Augmentation' by Zhong et al.
         See https://arxiv.org/pdf/1708.04896.pdf
         This variant of RandomErasing is intended to be applied to either a batch
@@ -194,18 +178,9 @@ class RandomErasing(TorchAugmentation):
     """
 
     def __init__(
-        self,
-        probability=0.5,
-        min_area=0.02,
-        max_area=1 / 3,
-        min_aspect=0.3,
-        max_aspect=None,
-        mode="pixel",
-        min_count=1,
-        max_count=None,
-        num_splits=0,
-        device="cpu",
-    ):
+            self,
+            probability=0.5, min_area=0.02, max_area=1 / 3, min_aspect=0.3, max_aspect=None,
+            mode='pixel', min_count=1, max_count=None, num_splits=0, device='cpu'):
         self.probability = probability
         self.min_area = min_area
         self.max_area = max_area
@@ -217,41 +192,32 @@ class RandomErasing(TorchAugmentation):
         self.mode = mode.lower()
         self.rand_color = False
         self.per_pixel = False
-        if self.mode == "rand":
+        if self.mode == 'rand':
             self.rand_color = True  # per block random normal
-        elif self.mode == "pixel":
+        elif self.mode == 'pixel':
             self.per_pixel = True  # per pixel random normal
         else:
-            assert not self.mode or self.mode == "const"
+            assert not self.mode or self.mode == 'const'
         self.device = device
 
     def _erase(self, img, chan, img_h, img_w, dtype):
         if random.random() > self.probability:
             return
         area = img_h * img_w
-        count = (
-            self.min_count
-            if self.min_count == self.max_count
-            else random.randint(self.min_count, self.max_count)
-        )
+        count = self.min_count if self.min_count == self.max_count else \
+            random.randint(self.min_count, self.max_count)
         for _ in range(count):
             for attempt in range(10):
-                target_area = (
-                    random.uniform(self.min_area, self.max_area) * area / count
-                )
+                target_area = random.uniform(self.min_area, self.max_area) * area / count
                 aspect_ratio = math.exp(random.uniform(*self.log_aspect_ratio))
                 h = int(round(math.sqrt(target_area * aspect_ratio)))
                 w = int(round(math.sqrt(target_area / aspect_ratio)))
                 if w < img_w and h < img_h:
                     top = random.randint(0, img_h - h)
                     left = random.randint(0, img_w - w)
-                    img[:, top : top + h, left : left + w] = self._get_pixels(
-                        self.per_pixel,
-                        self.rand_color,
-                        (chan, h, w),
-                        dtype=dtype,
-                        device=self.device,
-                    )
+                    img[:, top:top + h, left:left + w] = self._get_pixels(
+                        self.per_pixel, self.rand_color, (chan, h, w),
+                        dtype=dtype, device=self.device)
                     break
 
     def augment(self, data):
@@ -260,25 +226,21 @@ class RandomErasing(TorchAugmentation):
         data.image = image
         return data
 
-    def _get_pixels(
-        self, per_pixel, rand_color, patch_size, dtype=torch.float32, device="cuda"
-    ):
+    def _get_pixels(self, per_pixel, rand_color, patch_size, dtype=torch.float32, device='cuda'):
         if per_pixel:
             return torch.empty(patch_size, dtype=dtype, device=device).normal_()
         elif rand_color:
-            return torch.empty(
-                (patch_size[0], 1, 1), dtype=dtype, device=device
-            ).normal_()
+            return torch.empty((patch_size[0], 1, 1), dtype=dtype, device=device).normal_()
         else:
             return torch.zeros((patch_size[0], 1, 1), dtype=dtype, device=device)
 
     def __repr__(self):
-        fs = self.__class__.__name__ + f"(p={self.probability}, mode={self.mode}"
-        fs += f", count=({self.min_count}, {self.max_count}))"
+        fs = self.__class__.__name__ + f'(p={self.probability}, mode={self.mode}'
+        fs += f', count=({self.min_count}, {self.max_count}))'
         return fs
 
 
-@BATCHING_REGISTRY.register("batch_mixup")
+@BATCHING_REGISTRY.register('batch_mixup')
 class BatchMixup(object):
     def __init__(self, alpha=1.0, num_classes=1000):
         self.alpha = alpha
@@ -292,7 +254,7 @@ class BatchMixup(object):
         return mixup(data, self.alpha, self.num_classes)
 
 
-@BATCHING_REGISTRY.register("batch_cutmix")
+@BATCHING_REGISTRY.register('batch_cutmix')
 class BatchCutMix(object):
     def __init__(self, alpha=1.0, num_classes=1000):
         self.alpha = alpha
@@ -306,11 +268,9 @@ class BatchCutMix(object):
         return cutmix(data, self.alpha, self.num_classes)
 
 
-@BATCHING_REGISTRY.register("batch_cutmixup")
+@BATCHING_REGISTRY.register('batch_cutmixup')
 class BatchCutMixup(object):
-    def __init__(
-        self, mixup_alpha=1.0, cutmix_alpha=1.0, switch_prob=0.5, num_classes=1000
-    ):
+    def __init__(self, mixup_alpha=1.0, cutmix_alpha=1.0, switch_prob=0.5, num_classes=1000):
         self.switch_prob = switch_prob
         self.num_classes = num_classes
         self.mixup_alpha = mixup_alpha

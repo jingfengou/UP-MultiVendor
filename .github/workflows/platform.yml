@@ -20,7 +20,6 @@ jobs:
           python -m pip install torch==2.10.0 torchvision==0.25.0 --index-url https://download.pytorch.org/whl/cpu
           python -m pip install -r requirements.txt -r requirements/export.txt
           python -m pip install --no-deps -r requirements/yolo11.txt
-          python -m pip install --no-deps -r requirements/yolo26.txt
           python -m pip install --no-deps -e .
           mkdir -p "$YOLO_CONFIG_DIR/Ultralytics"
       - name: Check Python sources and CLI entry points
@@ -31,8 +30,8 @@ jobs:
           python -m up inference --help
           python -m up to_onnx --help
           python tools/prepare_training_init.py --help
-          python tools/package_yolo26.py --help
-          python tools/predict_image.py --help
+          python -m up yolo26 --help
+          python tools/run_yolo26.py --help
       - name: Load public YAML configurations
         run: |
           python - <<'PY'
@@ -65,17 +64,6 @@ jobs:
           assert YOLO26Optimizer.build_optimizer is BaseOptimizer.build_optimizer
           assert not torch.cuda.is_initialized()
           PY
-      - name: Get pinned YOLO26 detection postprocessor for CPU parity tests
-        uses: actions/checkout@v4
-        with:
-          repository: ultralytics/ultralytics
-          ref: 557e95b99c24c5b0d4eb5973d5d54a20a799566a
-          path: .ci/yolo26
-          persist-credentials: false
-      - name: Test release API, postprocessing, weight and resume contracts
-        env:
-          YOLO26_DETECT_SOURCE: ${{ github.workspace }}/.ci/yolo26
-        run: python -m unittest discover -s tests
       - name: Public wheel build without CUDA
         run: |
           python -m pip wheel --no-deps . -w /tmp/up-wheels

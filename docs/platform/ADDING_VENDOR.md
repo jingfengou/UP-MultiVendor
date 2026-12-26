@@ -48,13 +48,13 @@ NPU / MLU 的显式 DNN 选项目前需要厂商映射；不支持的选项直�
 
 契约位于 `up/platform/native.py::NativeOps`；实现位于 `up/platform/<vendor>/native_ops.py`。方法 docstring 列出参数、dtype、布局、坐标、空输入和梯度要求。NVIDIA 参考位于 `up/platform/nvidia/native_ops.py` 与 `up/extensions/csrc/`。
 
-| 操作 | 沐曦 C500 | 昇腾 / 寒武纪 |
-|---|---|---|
-| `naive_nms`、`overlap`、`sigmoid_focal` | cuBridge 编译原内核 | 显式复用共享 Torch |
-| `roi_align`、`psroi_align`、`psroi_pool`、`deform_conv` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
-| `softmax_focal`、`cross_focal` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
-| `bev_iou`、`iou3d`、`nms3d`、`nms3d_normal` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
-| `points_in_boxes`、`roiaware`、`roipoint` | cuBridge 编译原内核 | 未绑定，调用时报未实现 |
+| 操作 | 沐曦 C500 | 昇腾 | 寒武纪 MLU590 |
+|---|---|---|---|
+| `naive_nms`、`overlap`、`sigmoid_focal` | cuBridge 编译原内核 | 共享 Torch | 共享 Torch |
+| `roi_align`、`deform_conv` | cuBridge 编译原内核 | 未绑定 | TorchVision 的 MLU 前反向算子 |
+| `psroi_align`、`psroi_pool`、`softmax_focal`、`cross_focal` | cuBridge 编译原内核 | 未绑定 | 设备端 Torch 实现 |
+| `bev_iou`、`iou3d`、`nms3d`、`nms3d_normal` | cuBridge 编译原内核 | 未绑定 | 设备端 Torch 实现 |
+| `points_in_boxes`、`roiaware`、`roipoint` | cuBridge 编译原内核 | 未绑定 | 设备端 Torch 实现 |
 
 只为实际使用的操作补适配；接口存在不等于当前模型会调用它。完整签名及源码位置可在 [接口浏览页](HANDOFF.html) 展开。
 

@@ -154,7 +154,7 @@ int PSROIPoolForwardLaucher(
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(bottom_data.scalar_type(), "psroi_pooling_forward_cuda", ([&] {
       PSROIPoolingForward<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
         output_size, bottom_data.data_ptr<scalar_t>(), spatial_scale, channels, height, width, pooled_height,
-        pooled_width, bottom_rois.data_ptr<scalar_t>(), output_dim, pooled_height,
+        pooled_width, bottom_rois.data_ptr<scalar_t>(), output_dim, pooled_height, 
         top_data.data_ptr<scalar_t>(), mapping_channel.data_ptr<int>(), size_rois);
     }));
     // pooled_height == pooled_width == group_size
@@ -248,7 +248,7 @@ int PSROIPoolBackwardLaucher(Tensor top_diff, const float spatial_scale, const i
 
     AT_DISPATCH_FLOATING_TYPES_AND_HALF(top_diff.scalar_type(), "psroi_pooling_backward_cuda", ([&] {
       PSROIPoolingBackward<scalar_t><<<(output_size + kThreadsPerBlock - 1) / kThreadsPerBlock, kThreadsPerBlock>>>(
-        output_size, top_diff.data_ptr<scalar_t>(), mapping_channel.data_ptr<int>(),
+        output_size, top_diff.data_ptr<scalar_t>(), mapping_channel.data_ptr<int>(), 
         num_rois, spatial_scale, channels, height, width, pooled_height,
         pooled_width, output_dim, bottom_diff.data_ptr<scalar_t>(), bottom_rois.data_ptr<scalar_t>(), size_rois);
     }));
@@ -262,3 +262,5 @@ int PSROIPoolBackwardLaucher(Tensor top_diff, const float spatial_scale, const i
 
     return 1;
 }
+
+

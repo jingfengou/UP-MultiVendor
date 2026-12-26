@@ -1,47 +1,45 @@
 import copy
-
 import torch
-import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
-
-from up.models.losses import build_loss
-from up.tasks.det.models.postprocess.roi_predictor import build_roi_predictor
-from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
-from up.tasks.det.models.utils.anchor_generator import build_anchor_generator
-from up.utils.env.dist_helper import allreduce, env
-from up.utils.general.registry_factory import MODULE_PROCESS_REGISTRY
+import torch.distributed as dist
 from up.utils.model import accuracy as A  # noqa F401
+from up.tasks.det.models.utils.anchor_generator import build_anchor_generator
+from up.models.losses import build_loss
+from up.utils.general.registry_factory import MODULE_PROCESS_REGISTRY
 
-__all__ = ["YoloxPostProcess"]
+from up.utils.env.dist_helper import allreduce, env
+from up.tasks.det.models.postprocess.roi_supervisor import build_roi_supervisor
+from up.tasks.det.models.postprocess.roi_predictor import build_roi_predictor
 
 
-@MODULE_PROCESS_REGISTRY.register("yolox_post")
+__all__ = ['YoloxPostProcess']
+
+
+@MODULE_PROCESS_REGISTRY.register('yolox_post')
 class YoloxPostProcess(nn.Module):
-    def __init__(
-        self,
-        num_classes,
-        cfg,
-        norm_on_bbox=False,
-        all_reduce_norm=True,
-        use_l1=False,
-        prefix=None,
-    ):
+    def __init__(self,
+                 num_classes,
+                 cfg,
+                 norm_on_bbox=False,
+                 all_reduce_norm=True,
+                 use_l1=False,
+                 prefix=None):
         super(YoloxPostProcess, self).__init__()
         self.prefix = prefix if prefix is not None else self.__class__.__name__
         self.num_classes = num_classes
         self.norm_on_bbox = norm_on_bbox
         test_cfg = copy.deepcopy(cfg)
-        test_cfg.update(test_cfg.get("test", {}))
+        test_cfg.update(test_cfg.get('test', {}))
         train_cfg = copy.deepcopy(cfg)
-        train_cfg.update(train_cfg.get("train", {}))
-        self.supervisor = build_roi_supervisor(train_cfg["roi_supervisor"])
-        self.predictor = build_roi_predictor(test_cfg["roi_predictor"])
-        self.point_generator = build_anchor_generator(cfg["anchor_generator"])
+        train_cfg.update(train_cfg.get('train', {}))
+        self.supervisor = build_roi_supervisor(train_cfg['roi_supervisor'])
+        self.predictor = build_roi_predictor(test_cfg['roi_predictor'])
+        self.point_generator = build_anchor_generator(cfg['anchor_generator'])
         self.dense_points = self.point_generator.dense_points
-        self.cls_loss = build_loss(cfg["cls_loss"])
-        self.loc_loss = build_loss(cfg["loc_loss"])
-        self.obj_loss = build_loss(cfg["obj_loss"])
+        self.cls_loss = build_loss(cfg['cls_loss'])
+        self.loc_loss = build_loss(cfg['loc_loss'])
+        self.obj_loss = build_loss(cfg['obj_loss'])
         self.l1_loss = nn.L1Loss(reduction="none")
         self.use_l1 = use_l1
 
@@ -68,7 +66,7 @@ class YoloxPostProcess(nn.Module):
         return mlvl_activated_preds
 
     def permute_preds(self, mlvl_preds):
-        """Permute preds from [B, A*C, H, W] to [B, H*W*A, C]"""
+        """Permute preds from [B, A*C, H, W] to [B, H*W*A, C] """
         mlvl_permuted_preds, mlvl_shapes = [], []
         for lvl_idx, preds in enumerate(mlvl_preds):
             b, _, h, w = preds[0].shape
@@ -79,26 +77,22 @@ class YoloxPostProcess(nn.Module):
         return mlvl_permuted_preds, mlvl_shapes
 
     def forward(self, input):
-        if getattr(self, "deploy", False):
+        if getattr(self, 'deploy', False):
             # Export the original head's three raw tensors per pyramid level.
             # Decoding and NMS remain outside ONNX, as in the original exporter.
-            return {
-                f"blobs_{level}_{kind}": value
-                for level, preds in enumerate(input["preds"])
-                for kind, value in zip(("cls", "box", "obj"), preds)
-            }
-        features = input["features"]
-        strides = input["strides"]
-        mlvl_preds = input["preds"]
+            return {f'blobs_{level}_{kind}': value
+                    for level, preds in enumerate(input['preds'])
+                    for kind, value in zip(('cls', 'box', 'obj'), preds)}
+        features = input['features']
+        strides = input['strides']
+        mlvl_preds = input['preds']
 
         # [B, hi*wi*A, :]
         mlvl_preds, mlvl_shapes = self.permute_preds(mlvl_preds)
         mlvl_shapes = [(*shp, s) for shp, s in zip(mlvl_shapes, strides)]
 
         # [hi*wi*A, 2], for C4 there is only one layer, for FPN generate anchors for each layer
-        mlvl_locations = self.point_generator.get_anchors(
-            mlvl_shapes, device=features[0].device
-        )
+        mlvl_locations = self.point_generator.get_anchors(mlvl_shapes, device=features[0].device)
 
         mlvl_ori_loc_preds = None
         if self.use_l1:
@@ -110,14 +104,10 @@ class YoloxPostProcess(nn.Module):
             mlvl_preds[l_ix][1][..., :2] *= strides[l_ix]
             mlvl_preds[l_ix][1][..., :2] += mlvl_locations[l_ix]
             if self.norm_on_bbox:
-                mlvl_preds[l_ix][1][..., 2:4] = F.relu(
-                    mlvl_preds[l_ix][1][..., 2:4]
-                )  # , inplace=True)
+                mlvl_preds[l_ix][1][..., 2:4] = F.relu(mlvl_preds[l_ix][1][..., 2:4])  # , inplace=True)
                 mlvl_preds[l_ix][1][..., 2:4] *= strides[l_ix]
             else:
-                mlvl_preds[l_ix][1][..., 2:4] = (
-                    torch.exp(mlvl_preds[l_ix][1][..., 2:4]) * strides[l_ix]
-                )
+                mlvl_preds[l_ix][1][..., 2:4] = torch.exp(mlvl_preds[l_ix][1][..., 2:4]) * strides[l_ix]
 
         if self.training:
             targets = self.supervisor.get_targets(mlvl_locations, input, mlvl_preds)
@@ -136,7 +126,7 @@ class YoloxPostProcess(nn.Module):
         max_value, cls_targets_acc = cls_targets.topk(1, 1, True, True)
         cls_targets_acc += 1
         cls_targets_acc[max_value == 0] = 0
-        acc = A.accuracy_v2(cls_pred, cls_targets_acc, activation_type="qfl")
+        acc = A.accuracy_v2(cls_pred, cls_targets_acc, activation_type='qfl')
         return acc
 
     def get_loss(self, targets, mlvl_preds, mlvl_ori_loc_preds=None):
@@ -149,9 +139,7 @@ class YoloxPostProcess(nn.Module):
             del mlvl_ori_loc_preds
         del mlvl_cls_pred, mlvl_loc_pred, mlvl_obj_pred
 
-        cls_targets, reg_targets, obj_targets, ori_reg_targets, fg_masks, num_fgs = (
-            targets
-        )
+        cls_targets, reg_targets, obj_targets, ori_reg_targets, fg_masks, num_fgs = targets
         cls_targets = torch.cat(cls_targets, 0)
         reg_targets = torch.cat(reg_targets, 0)
         obj_targets = torch.cat(obj_targets, 0)
@@ -165,9 +153,7 @@ class YoloxPostProcess(nn.Module):
         num_fgs = max(num_fgs, 1)
 
         cls_pred = cls_pred.reshape(-1, self.num_classes - 1)
-        cls_loss = self.cls_loss(
-            cls_pred[fg_masks], cls_targets, normalizer_override=num_fgs
-        )
+        cls_loss = self.cls_loss(cls_pred[fg_masks], cls_targets, normalizer_override=num_fgs)
 
         acc = self.get_acc(cls_pred[fg_masks], cls_targets)
 
@@ -178,34 +164,28 @@ class YoloxPostProcess(nn.Module):
         loc_pred_y1 = loc_pred[:, 1] - loc_pred[:, 3] / 2
         loc_pred_x2 = loc_pred[:, 0] + loc_pred[:, 2] / 2
         loc_pred_y2 = loc_pred[:, 1] + loc_pred[:, 3] / 2
-        loc_pred = torch.stack(
-            [loc_pred_x1, loc_pred_y1, loc_pred_x2, loc_pred_y2], dim=-1
-        )
+        loc_pred = torch.stack([loc_pred_x1, loc_pred_y1, loc_pred_x2, loc_pred_y2], dim=-1)
         obj_pred = obj_pred.reshape(-1)
         if loc_pred[fg_masks].numel() > 0:
-            loc_loss = self.loc_loss(
-                loc_pred[fg_masks], loc_target, normalizer_override=num_fgs
-            )
+            loc_loss = self.loc_loss(loc_pred[fg_masks], loc_target, normalizer_override=num_fgs)
         else:
             loc_loss = loc_pred[fg_masks].sum()
         obj_loss = self.obj_loss(obj_pred, obj_targets, normalizer_override=num_fgs)
         # add l1 loss
         if self.use_l1:
             if ori_loc_preds.numel() > 0:
-                l1_loss = (
-                    self.l1_loss(ori_loc_preds.view(-1, 4)[fg_masks], ori_reg_targets)
-                ).sum() / num_fgs
+                l1_loss = (self.l1_loss(ori_loc_preds.view(-1, 4)[fg_masks], ori_reg_targets)).sum() / num_fgs
             else:
                 l1_loss = ori_loc_preds.sum()
         else:
             # Preserve the original FP32 zero, but allocate on the model device.
             l1_loss = torch.zeros((), dtype=torch.float32, device=loc_pred.device)
         return {
-            self.prefix + ".cls_loss": cls_loss,
-            self.prefix + ".loc_loss": loc_loss,
-            self.prefix + ".obj_loss": obj_loss,
-            self.prefix + ".l1_loss": l1_loss,
-            self.prefix + ".accuracy": acc,
+            self.prefix + '.cls_loss': cls_loss,
+            self.prefix + '.loc_loss': loc_loss,
+            self.prefix + '.obj_loss': obj_loss,
+            self.prefix + '.l1_loss': l1_loss,
+            self.prefix + '.accuracy': acc
         }
 
     def get_ave_normalizer(self, _mask):

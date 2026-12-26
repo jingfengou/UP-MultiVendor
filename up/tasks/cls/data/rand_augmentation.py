@@ -1,10 +1,7 @@
 import random
 
+import PIL, PIL.ImageOps, PIL.ImageEnhance, PIL.ImageDraw  # noqa
 import numpy as np
-import PIL  # noqa
-import PIL.ImageDraw
-import PIL.ImageEnhance
-import PIL.ImageOps
 from PIL import Image
 
 
@@ -170,7 +167,7 @@ def SharpnessIncreasing(img, v):  # [0.1,1.9]
 
 def Cutout(img, v):  # [0, 60] => percentage: [0, 0.2]
     assert 0.0 <= v <= 0.2
-    if v <= 0.0:
+    if v <= 0.:
         return img
 
     v = v * img.size[0]
@@ -185,8 +182,8 @@ def CutoutAbs(img, v):  # [0, 60] => percentage: [0, 0.2]
     x0 = np.random.uniform(w)
     y0 = np.random.uniform(h)
 
-    x0 = int(max(0, x0 - v / 2.0))
-    y0 = int(max(0, y0 - v / 2.0))
+    x0 = int(max(0, x0 - v / 2.))
+    y0 = int(max(0, y0 - v / 2.))
     x1 = min(w, x0 + v)
     y1 = min(h, y0 + v)
 
@@ -226,10 +223,10 @@ def augment_list():  # 16 oeprations and their ranges
         (Contrast, 0.1, 1.9),
         (Brightness, 0.1, 1.9),
         (Sharpness, 0.1, 1.9),
-        (ShearX, 0.0, 0.3),
-        (ShearY, 0.0, 0.3),
-        (TranslateXabs, 0.0, 100),
-        (TranslateYabs, 0.0, 100),
+        (ShearX, 0., 0.3),
+        (ShearY, 0., 0.3),
+        (TranslateXabs, 0., 100),
+        (TranslateYabs, 0., 100),
     ]
 
     return _list
@@ -250,10 +247,10 @@ def augment_increasing():  # 16 oeprations and their ranges
         (ContrastIncreasing, 0.1, 1.9),
         (BrightnessIncreasing, 0.1, 1.9),
         (SharpnessIncreasing, 0.1, 1.9),
-        (ShearX, 0.0, 0.3),
-        (ShearY, 0.0, 0.3),
-        (TranslateXabs, 0.0, 100),
-        (TranslateYabs, 0.0, 100),
+        (ShearX, 0., 0.3),
+        (ShearY, 0., 0.3),
+        (TranslateXabs, 0., 100),
+        (TranslateYabs, 0., 100),
     ]
 
     return _list

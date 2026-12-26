@@ -1,14 +1,15 @@
 # Standard Library
+from up.utils.general.fp16_helper import to_float32
 import time
 
 # Import from third library
 import numpy as np
 import torch
-
-from up.extensions import gpu_iou_overlap
 from up.runtime import get_runtime
-from up.utils.general.fp16_helper import to_float32
+
 from up.utils.general.global_flag import ALIGNED_FLAG
+from up.extensions import gpu_iou_overlap
+
 
 
 def allow_empty_tensor(num=1, empty_shape=(0, 4)):
@@ -39,25 +40,18 @@ def filter_by_size(boxes, min_size, start_index=0):
 @allow_empty_tensor(2)
 @to_float32
 def bbox_iou_overlaps(b1, b2, aligned=False):
-    if b1.device.type == "cpu" or aligned:
+    if b1.device.type == 'cpu' or aligned:
         return vanilla_bbox_iou_overlaps(b1, b2, aligned)
     runtime = get_runtime()
     size = b1.shape[0] * b2.shape[0]
     if runtime.memory_available(b1.device, 2 * size * 4):
-        return gpu_iou_overlap(b1, b2, mode="IoU")
+        return gpu_iou_overlap(b1, b2, mode='IoU')
     # Preserve UP's existing low-memory branch, rather than using missing SDKs
     # as a reason to move model computation to CPU. This branch is explicit.
     import warnings
-
-    warnings.warn(
-        "UP bbox overlap uses its legacy CPU low-memory branch", RuntimeWarning
-    )
+    warnings.warn('UP bbox overlap uses its legacy CPU low-memory branch', RuntimeWarning)
     result = vanilla_bbox_iou_overlaps(b1.cpu(), b2.cpu())
-    return (
-        result.to(b1.device)
-        if runtime.memory_available(b1.device, size * 4)
-        else result
-    )
+    return result.to(b1.device) if runtime.memory_available(b1.device, size * 4) else result
 
 
 @allow_empty_tensor(2)
@@ -71,12 +65,8 @@ def vanilla_bbox_iou_overlaps(b1, b2, aligned=False, return_union=False):
     Returns:
         intersection-over-union pair-wise.
     """
-    area1 = (b1[:, 2] - b1[:, 0] + ALIGNED_FLAG.offset) * (
-        b1[:, 3] - b1[:, 1] + ALIGNED_FLAG.offset
-    )
-    area2 = (b2[:, 2] - b2[:, 0] + ALIGNED_FLAG.offset) * (
-        b2[:, 3] - b2[:, 1] + ALIGNED_FLAG.offset
-    )
+    area1 = (b1[:, 2] - b1[:, 0] + ALIGNED_FLAG.offset) * (b1[:, 3] - b1[:, 1] + ALIGNED_FLAG.offset)
+    area2 = (b2[:, 2] - b2[:, 0] + ALIGNED_FLAG.offset) * (b2[:, 3] - b2[:, 1] + ALIGNED_FLAG.offset)
     if aligned:
         assert b1.size(0) == b2.size(0)
         if b1.size(0) * b2.size(0) == 0:
@@ -105,7 +95,6 @@ def generalized_box_iou(boxes1, boxes2):
     assert (boxes2[:, 2:] >= boxes2[:, :2]).all()
 
     from torchvision.ops.boxes import box_area
-
     area1 = box_area(boxes1)
     area2 = box_area(boxes2)
 
@@ -130,25 +119,18 @@ def generalized_box_iou(boxes1, boxes2):
 
 @allow_empty_tensor(2)
 def bbox_iof_overlaps(b1, b2):
-    if b1.device.type == "cpu":
+    if b1.device.type == 'cpu':
         return vanilla_bbox_iof_overlaps(b1, b2)
     runtime = get_runtime()
     size = b1.shape[0] * b2.shape[0]
     if runtime.memory_available(b1.device, 2 * size * 4):
-        return gpu_iou_overlap(b1, b2, mode="IoF")
+        return gpu_iou_overlap(b1, b2, mode='IoF')
     # Preserve UP's existing low-memory branch, rather than using missing SDKs
     # as a reason to move model computation to CPU. This branch is explicit.
     import warnings
-
-    warnings.warn(
-        "UP bbox overlap uses its legacy CPU low-memory branch", RuntimeWarning
-    )
+    warnings.warn('UP bbox overlap uses its legacy CPU low-memory branch', RuntimeWarning)
     result = vanilla_bbox_iof_overlaps(b1.cpu(), b2.cpu())
-    return (
-        result.to(b1.device)
-        if runtime.memory_available(b1.device, size * 4)
-        else result
-    )
+    return result.to(b1.device) if runtime.memory_available(b1.device, size * 4) else result
 
 
 @allow_empty_tensor(2)
@@ -161,9 +143,7 @@ def vanilla_bbox_iof_overlaps(b1, b2):
     Returns:
         intersection-over-former-box pair-wise
     """
-    area1 = (b1[:, 2] - b1[:, 0] + ALIGNED_FLAG.offset) * (
-        b1[:, 3] - b1[:, 1] + ALIGNED_FLAG.offset
-    )
+    area1 = (b1[:, 2] - b1[:, 0] + ALIGNED_FLAG.offset) * (b1[:, 3] - b1[:, 1] + ALIGNED_FLAG.offset)
     lt = torch.max(b1[:, None, :2], b2[:, :2])
     rb = torch.min(b1[:, None, 2:4], b2[:, 2:4])
     wh = (rb - lt + ALIGNED_FLAG.offset).clamp(min=0)
@@ -228,14 +208,7 @@ def bbox2offset(boxes, gt_boxes, weights=(1.0, 1.0, 1.0, 1.0)):
 
 
 @allow_empty_tensor(2)
-def offset2bbox(
-    boxes,
-    offset,
-    weights=(1.0, 1.0, 1.0, 1.0),
-    max_shape=None,
-    means=[0, 0, 0, 0],
-    stds=[1, 1, 1, 1],
-):
+def offset2bbox(boxes, offset, weights=(1.0, 1.0, 1.0, 1.0), max_shape=None, means=[0, 0, 0, 0], stds=[1, 1, 1, 1]):
     """
     Forward transform that maps proposal boxes to predicted ground-truth
     boxes using bounding-box regression deltas(offset). See bbox_transform_inv
@@ -253,8 +226,8 @@ def offset2bbox(
     dh = offset[:, 3::4] / wh
 
     # Prevent sending too large values into np.exp()
-    dw = torch.clamp(dw, max=np.log(1000.0 / 16.0))
-    dh = torch.clamp(dh, max=np.log(1000.0 / 16.0))
+    dw = torch.clamp(dw, max=np.log(1000. / 16.))
+    dh = torch.clamp(dh, max=np.log(1000. / 16.))
 
     pred_ctr_x = dx * widths[:, None] + ctr_x[:, None]
     pred_ctr_y = dy * heights[:, None] + ctr_y[:, None]
@@ -275,11 +248,7 @@ def offset2bbox(
             max_shape_p = pred_boxes.new_tensor(max_shape_p)
         max_shape_p = max_shape_p[:2].type_as(pred_boxes)
         min_xy = pred_boxes.new_tensor(0)
-        max_xy = (
-            torch.cat([max_shape_p] * (offset.size(-1) // 2), dim=-1)
-            .flip(-1)
-            .unsqueeze(0)
-        )
+        max_xy = torch.cat([max_shape_p] * (offset.size(-1) // 2), dim=-1).flip(-1).unsqueeze(0)
 
         pred_boxes = torch.where(pred_boxes < min_xy, min_xy, pred_boxes)
         pred_boxes = torch.where(pred_boxes > max_xy, max_xy, pred_boxes)
@@ -299,12 +268,7 @@ def bbox2xyxyoffset(boxes, gt_boxes, weights=(1.0, 1.0, 1.0, 1.0)):
     """
     assert boxes.shape[0] == gt_boxes.shape[0]
     ex_ctr_x, ex_ctr_y, ex_widths, ex_heights = xyxy2xywh(boxes)
-    gt_x1, gt_y1, gt_x2, gt_y2 = (
-        gt_boxes[:, 0],
-        gt_boxes[:, 1],
-        gt_boxes[:, 2],
-        gt_boxes[:, 3],
-    )
+    gt_x1, gt_y1, gt_x2, gt_y2 = gt_boxes[:, 0], gt_boxes[:, 1], gt_boxes[:, 2], gt_boxes[:, 3]
     ex_x1, ex_y1, ex_x2, ex_y2 = boxes[:, 0], boxes[:, 1], boxes[:, 2], boxes[:, 3]
     wx1, wy1, wx2, wy2 = weights
     offset_dx1 = wx1 * (gt_x1 - ex_x1) / ex_widths
@@ -371,8 +335,8 @@ def offset2tiled_bbox(boxes, offset, weights=(1.0, 1.0, 1.0, 1.0)):
     dh = offset[:, 3::4] / wh
 
     # Prevent sending too large values into np.exp()
-    dw = torch.clamp(dw, max=np.log(1000.0 / 16.0))
-    dh = torch.clamp(dh, max=np.log(1000.0 / 16.0))
+    dw = torch.clamp(dw, max=np.log(1000. / 16.))
+    dh = torch.clamp(dh, max=np.log(1000. / 16.))
 
     pred_ctr_x = dx * widths[:, None] + ctr_x[:, None]
     pred_ctr_y = dy * heights[:, None] + ctr_y[:, None]
@@ -421,9 +385,8 @@ def clip_bbox(bbox, img_size):
 
 @allow_empty_tensor(1)
 def clip_tiled_boxes(bbox, img_size):
-    assert bbox.shape[1] % 4 == 0, (
-        "bbox.shape[1] is {}, but must be divisible by 4".format(bbox.shape[1])
-    )
+    assert bbox.shape[1] % 4 == 0, \
+        'bbox.shape[1] is {}, but must be divisible by 4'.format(bbox.shape[1])
     h, w = img_size[:2]
     bbox[:, 0::4] = torch.clamp(bbox[:, 0::4], min=0, max=w - ALIGNED_FLAG.offset)
     bbox[:, 1::4] = torch.clamp(bbox[:, 1::4], min=0, max=h - ALIGNED_FLAG.offset)
@@ -442,18 +405,14 @@ def flip_tiled_bboxes(boxes, width):
 
 def test_bbox_iou_overlaps():
     b1 = torch.FloatTensor([[0, 0, 4, 4], [1, 2, 3, 5], [5, 5, 5, 5]])
-    b2 = torch.FloatTensor(
-        [[0, 0, 4, 4], [1, 2, 3, 5], [5, 5, 5, 5], [100, 100, 200, 200]]
-    )
+    b2 = torch.FloatTensor([[0, 0, 4, 4], [1, 2, 3, 5], [5, 5, 5, 5], [100, 100, 200, 200]])
     overlaps = bbox_iou_overlaps(b1, b2)
     print(overlaps)
 
 
 def test_bbox_iof_overlaps():
     b1 = torch.FloatTensor([[0, 0, 4, 4], [1, 2, 3, 5], [5, 5, 5, 5]])
-    b2 = torch.FloatTensor(
-        [[0, 0, 4, 4], [1, 2, 3, 5], [5, 5, 5, 5], [100, 100, 200, 200]]
-    )
+    b2 = torch.FloatTensor([[0, 0, 4, 4], [1, 2, 3, 5], [5, 5, 5, 5], [100, 100, 200, 200]])
     overlaps = bbox_iof_overlaps(b1, b2)
     print(overlaps)
 
@@ -507,7 +466,7 @@ def rand_bbox(n):
     return torch.stack([x1, y1, x2, y2], dim=1)
 
 
-def box_voting(top_dets, all_dets, thresh, scoring_method="id", beta=1.0):
+def box_voting(top_dets, all_dets, thresh, scoring_method='id', beta=1.0):
     """Apply bounding-box voting to refine `top_dets` by voting with `all_dets`.
     See: https://arxiv.org/abs/1505.01749. Optional score averaging (not in the
     referenced  paper) can be applied by setting `scoring_method` appropriately.
@@ -527,10 +486,10 @@ def box_voting(top_dets, all_dets, thresh, scoring_method="id", beta=1.0):
         boxes_to_vote = all_boxes[inds_to_vote, :]
         ws = all_scores[inds_to_vote]
         top_dets_out[k, :4] = np.average(boxes_to_vote, axis=0, weights=ws)
-        if scoring_method == "id":
+        if scoring_method == 'id':
             # Identity, nothing to do
             pass
-        elif scoring_method == "temp_avg":
+        elif scoring_method == 'temp_avg':
             # Average probabilities (considered as P(detected class) vs.
             # P(not the detected class)) after smoothing with a temperature
             # hyperparameter.
@@ -541,31 +500,28 @@ def box_voting(top_dets, all_dets, thresh, scoring_method="id", beta=1.0):
             P_temp = X_exp / np.sum(X_exp, axis=0)
             P_avg = P_temp[0].mean()
             top_dets_out[k, 4] = P_avg
-        elif scoring_method == "avg":
+        elif scoring_method == 'avg':
             # Combine new probs from overlapping boxes
             top_dets_out[k, 4] = ws.mean()
-        elif scoring_method == "iou_avg":
+        elif scoring_method == 'iou_avg':
             P = ws
             ws = top_to_all_overlaps[k, inds_to_vote]
             P_avg = np.average(P, weights=ws)
             top_dets_out[k, 4] = P_avg
-        elif scoring_method == "generalized_avg":
-            P_avg = np.mean(ws**beta) ** (1.0 / beta)
+        elif scoring_method == 'generalized_avg':
+            P_avg = np.mean(ws**beta)**(1.0 / beta)
             top_dets_out[k, 4] = P_avg
-        elif scoring_method == "quasi_sum":
-            top_dets_out[k, 4] = ws.sum() / float(len(ws)) ** beta
+        elif scoring_method == 'quasi_sum':
+            top_dets_out[k, 4] = ws.sum() / float(len(ws))**beta
         else:
-            raise NotImplementedError(
-                "Unknown scoring method {}".format(scoring_method)
-            )
+            raise NotImplementedError('Unknown scoring method {}'.format(scoring_method))
     top_dets_out = torch.from_numpy(top_dets_out).to(top_dets)
     return top_dets_out
 
-
 # if __name__ == '__main__':
-# test_bbox_iou_overlaps()
-# test_bbox_iof_overlaps()
-# test_xyxy_xywh()
-# test_offset()
-# test_clip_bbox()
-# test_box_voting()
+    # test_bbox_iou_overlaps()
+    # test_bbox_iof_overlaps()
+    # test_xyxy_xywh()
+    # test_offset()
+    # test_clip_bbox()
+    # test_box_voting()

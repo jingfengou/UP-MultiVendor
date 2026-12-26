@@ -1,12 +1,9 @@
+from up.runtime import get_runtime
 import torch.nn as nn
 from torch.autograd import Function
-
-from up.runtime import get_runtime
-
-from ..ext import roipoint_pool3d as roipoint_pool3d_cuda
-
 # 原点云扩展仍保留，几何辅助函数改为本地导入以解除对已裁剪任务的依赖。
 from .box_utils import enlarge_box3d
+from ..ext import roipoint_pool3d as roipoint_pool3d_cuda
 
 
 class RoIPointPool3d(nn.Module):
@@ -27,11 +24,7 @@ class RoIPointPool3d(nn.Module):
             pooled_empty_flag: (B, M)
         """
         return RoIPointPool3dFunction.apply(
-            points,
-            point_features,
-            boxes3d,
-            self.pool_extra_width,
-            self.num_sampled_points,
+            points, point_features, boxes3d, self.pool_extra_width, self.num_sampled_points
         )
 
 
@@ -42,9 +35,7 @@ class RoIPointPool3dFunction(Function):
         return get_runtime().native_ops.roipoint(*args)
 
     @staticmethod
-    def forward(
-        ctx, points, point_features, boxes3d, pool_extra_width, num_sampled_points=512
-    ):
+    def forward(ctx, points, point_features, boxes3d, pool_extra_width, num_sampled_points=512):
         """
         Args:
             ctx:
@@ -59,26 +50,15 @@ class RoIPointPool3dFunction(Function):
             pooled_empty_flag: (B, num_boxes)
         """
         assert points.shape.__len__() == 3 and points.shape[2] == 3
-        batch_size, boxes_num, feature_len = (
-            points.shape[0],
-            boxes3d.shape[1],
-            point_features.shape[2],
-        )
-        pooled_boxes3d = enlarge_box3d(boxes3d.view(-1, 7), pool_extra_width).view(
-            batch_size, -1, 7
-        )
+        batch_size, boxes_num, feature_len = points.shape[0], boxes3d.shape[1], point_features.shape[2]
+        pooled_boxes3d = enlarge_box3d(boxes3d.view(-1, 7), pool_extra_width).view(batch_size, -1, 7)
 
-        pooled_features = point_features.new_zeros(
-            (batch_size, boxes_num, num_sampled_points, 3 + feature_len)
-        )
+        pooled_features = point_features.new_zeros((batch_size, boxes_num, num_sampled_points, 3 + feature_len))
         pooled_empty_flag = point_features.new_zeros((batch_size, boxes_num)).int()
 
         roipoint_pool3d_cuda.forward(
-            points.contiguous(),
-            pooled_boxes3d.contiguous(),
-            point_features.contiguous(),
-            pooled_features,
-            pooled_empty_flag,
+            points.contiguous(), pooled_boxes3d.contiguous(),
+            point_features.contiguous(), pooled_features, pooled_empty_flag
         )
 
         return pooled_features, pooled_empty_flag
@@ -88,5 +68,5 @@ class RoIPointPool3dFunction(Function):
         raise NotImplementedError
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     pass

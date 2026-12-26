@@ -2,8 +2,9 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-
 from up.utils.general.global_flag import DIST_BACKEND
+from up.utils.general.log_helper import default_logger as logger
+
 from up.utils.model.bn_helper import (
     CaffeFrozenBatchNorm2d,
     FrozenBatchNorm2d,
@@ -15,16 +16,16 @@ from up.utils.model.bn_helper import (
 
 # 保留配置中的 sync_bn 名称，实际实现明确映射到 PyTorch SyncBatchNorm。
 _norm_cfg = {
-    "solo_bn": ("bn", torch.nn.BatchNorm2d),
-    "freeze_bn": ("bn", FrozenBatchNorm2d),
-    "caffe_freeze_bn": ("bn", CaffeFrozenBatchNorm2d),
-    "gn": ("gn", GroupNorm),
-    "pt_sync_bn": ("bn", PyTorchSyncBN),
-    "task_solo_bn": ("bn", TaskBatchNorm2d),
-    "sync_bn": ("bn", PyTorchSyncBN),
-    "task_sync_bn": ("bn", TorchSyncTaskBatchNorm2d),
-    "torch_task_sync_bn": ("bn", TorchSyncTaskBatchNorm2d),
-    "ln": ("ln", torch.nn.LayerNorm),
+    'solo_bn': ('bn', torch.nn.BatchNorm2d),
+    'freeze_bn': ('bn', FrozenBatchNorm2d),
+    'caffe_freeze_bn': ('bn', CaffeFrozenBatchNorm2d),
+    'gn': ('gn', GroupNorm),
+    'pt_sync_bn': ('bn', PyTorchSyncBN),
+    'task_solo_bn': ('bn', TaskBatchNorm2d),
+    'sync_bn': ('bn', PyTorchSyncBN),
+    'task_sync_bn': ('bn', TorchSyncTaskBatchNorm2d),
+    'torch_task_sync_bn': ('bn', TorchSyncTaskBatchNorm2d),
+    'ln': ('ln', torch.nn.LayerNorm)
 }
 
 
@@ -44,23 +45,23 @@ def is_bn(m):
     return False
 
 
-def build_norm_layer(num_features, cfg, postfix="", layer_instance=True):
-    assert isinstance(cfg, dict) and "type" in cfg
+def build_norm_layer(num_features, cfg, postfix='', layer_instance=True):
+    assert isinstance(cfg, dict) and 'type' in cfg
     cfg = cfg.copy()
-    layer_type = cfg.pop("type")
-    kwargs = cfg.get("kwargs", {})
+    layer_type = cfg.pop('type')
+    kwargs = cfg.get('kwargs', {})
 
     if layer_type not in _norm_cfg:
-        raise KeyError("Unrecognized norm type {}".format(layer_type))
+        raise KeyError('Unrecognized norm type {}'.format(layer_type))
     else:
-        if "task_sync_bn" in layer_type:
-            if DIST_BACKEND.backend == "dist":
-                layer_type = "torch_task_sync_bn"
+        if 'task_sync_bn' in layer_type:
+            if DIST_BACKEND.backend == 'dist':
+                layer_type = 'torch_task_sync_bn'
             else:
                 raise NotImplementedError
-        elif "sync_bn" in layer_type:
-            if DIST_BACKEND.backend == "dist":
-                layer_type = "pt_sync_bn"
+        elif 'sync_bn' in layer_type:
+            if DIST_BACKEND.backend == 'dist':
+                layer_type = 'pt_sync_bn'
             else:
                 raise NotImplementedError
         abbr, norm_layer = _norm_cfg[layer_type]
@@ -77,29 +78,21 @@ def build_norm_layer(num_features, cfg, postfix="", layer_instance=True):
     return name, layer
 
 
-def build_conv_norm(
-    in_channels,
-    out_channels,
-    kernel_size,
-    stride=1,
-    padding=0,
-    dilation=1,
-    groups=1,
-    normalize=None,
-    activation=False,
-    relu_first=False,
-):
+def build_conv_norm(in_channels,
+                    out_channels,
+                    kernel_size,
+                    stride=1,
+                    padding=0,
+                    dilation=1,
+                    groups=1,
+                    normalize=None,
+                    activation=False,
+                    relu_first=False):
 
     conv = nn.Conv2d(
-        in_channels,
-        out_channels,
-        kernel_size=kernel_size,
-        stride=stride,
-        padding=padding,
-        dilation=dilation,
-        groups=groups,
-        bias=(normalize is None),
-    )
+        in_channels, out_channels, kernel_size=kernel_size,
+        stride=stride, padding=padding, dilation=dilation,
+        groups=groups, bias=(normalize is None))
 
     # for compability
     if (normalize is None) and (not activation):
@@ -107,19 +100,19 @@ def build_conv_norm(
 
     seq = nn.Sequential()
     if relu_first and activation:
-        seq.add_module("relu", nn.ReLU(inplace=True))
-    seq.add_module("conv", conv)
+        seq.add_module('relu', nn.ReLU(inplace=True))
+    seq.add_module('conv', conv)
     if normalize is not None:
         norm_name, norm = build_norm_layer(out_channels, normalize)
         seq.add_module(norm_name, norm)
     if activation:
         if not relu_first:
-            seq.add_module("relu", nn.ReLU(inplace=True))
+            seq.add_module('relu', nn.ReLU(inplace=True))
     return seq
 
 
 class LayerNorm(nn.Module):
-    r"""LayerNorm that supports two data formats: channels_last (default) or channels_first.
+    r""" LayerNorm that supports two data formats: channels_last (default) or channels_first.
     The ordering of the dimensions in the inputs. channels_last corresponds to inputs with
     shape (batch_size, height, width, channels) while channels_first corresponds to inputs
     with shape (batch_size, channels, height, width).
@@ -137,9 +130,7 @@ class LayerNorm(nn.Module):
 
     def forward(self, x):
         if self.data_format == "channels_last":
-            return F.layer_norm(
-                x, self.normalized_shape, self.weight, self.bias, self.eps
-            )
+            return F.layer_norm(x, self.normalized_shape, self.weight, self.bias, self.eps)
         elif self.data_format == "channels_first":
             u = x.mean(1, keepdim=True)
             s = (x - u).pow(2).mean(1, keepdim=True)
