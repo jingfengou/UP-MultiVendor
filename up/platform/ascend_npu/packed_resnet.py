@@ -10,7 +10,83 @@ from up.models.backbones.resnet import Bottleneck
 from up.utils.general.log_helper import default_logger as logger
 
 from .compiler import active_stream, compile_kernel
-from .packed_conv import bake, build_conv, pack, unpack
+from .packed_conv import bake, build_conv
+
+_LAYOUT = r"""
+#include "kernel_operator.h"
+using namespace AscendC;
+namespace {
+template<HardEvent E>
+__aicore__ inline void fence(){SetFlag<E>(EVENT_ID0);WaitFlag<E>(EVENT_ID0);}
+}
+template<bool rgb>
+__global__ __aicore__ void res_layout(GM_ADDR X,GM_ADDR LUT,GM_ADDR Y){
+    // The classifier takes 224-square RGB and returns 2048 planes of 7x7.
+    constexpr unsigned pixels=224*224,T=896,L=rgb?T*8:16*49*8;
+    constexpr unsigned NT=rgb?8*pixels/T:8*256/16;
+    GlobalTensor<float> x,y;
+    GlobalTensor<uint32_t> index;
+    x.SetGlobalBuffer((__gm__ float*)X);
+    y.SetGlobalBuffer((__gm__ float*)Y);
+    index.SetGlobalBuffer((__gm__ uint32_t*)LUT);
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> buf;
+    pipe.InitBuffer(buf,L*3*4);
+    auto a=buf.Get<float>();auto b=a[L];auto ix=buf.Get<uint32_t>()[2*L];
+    DataCopy(ix,index,L);
+    if constexpr(rgb)Duplicate(a[T*3],0.f,8);
+    for(unsigned t=GetBlockIdx();t<NT;t+=GetBlockNum()) {
+        if constexpr(rgb) {
+           unsigned base=(t/(pixels/T))*3*pixels+t%(pixels/T)*T;
+           DataCopyParams cp{3,T/8,(pixels-T)/8,0};
+           DataCopy(a,x[base],cp);
+        } else {
+           DataCopy(a,x[t*L],L);
+        }
+        fence<HardEvent::MTE2_V>();
+        Gather(b,a,ix,0,L);
+        fence<HardEvent::V_MTE3>();
+        DataCopy(y[t*L],b,L);
+        fence<HardEvent::MTE3_V>();
+        fence<HardEvent::V_MTE2>();
+    }
+}
+extern "C" void convert_image(void* stream,unsigned char*x,unsigned char*idx,unsigned char*y,int rgb) {
+    if(rgb) res_layout<true><<<48,nullptr,stream>>>(x,idx,y);
+    else res_layout<false><<<48,nullptr,stream>>>(x,idx,y);
+}
+"""
+
+
+def _layout(device):
+    convert = compile_kernel(
+        _LAYOUT, "convert_image", [ctypes.c_void_p] * 4 + [ctypes.c_int]
+    )
+    if not convert:
+        return None
+    # Gather uses byte offsets. RGB lanes 3..7 point at the shared zero.
+    i = torch.arange(896 * 8, device="cpu")
+    rgb = (4 * torch.where(i % 8 < 3, i % 8 * 896 + i // 8, 3 * 896)).to(
+        device=device, dtype=torch.int32
+    )
+    positions = torch.arange(16 * 49 * 8, device="cpu").view(16, 49, 8)
+    final = (positions.transpose(1, 2).contiguous().flatten() * 4).to(
+        device=device, dtype=torch.int32
+    )
+
+    def reorder(x, image):
+        if image:
+            index, shape = rgb, (8, 1, 224, 224, 8)
+        else:
+            index, shape = final, (8, 2048, 7, 7)
+        y = x.new_empty(shape)
+        convert(
+            active_stream(), x.data_ptr(), index.data_ptr(), y.data_ptr(), int(image)
+        )
+        return y
+
+    return reorder
+
 
 _ADD_RELU = r"""
 #include "kernel_operator.h"
@@ -161,6 +237,9 @@ def prepare_classifier(net, fallback):
     add, pool = _kernels()
     if not add or not pool:
         return fallback
+    reorder = _layout(net.layer0[0].weight.device)
+    if reorder is None:
+        return fallback
     blocks = []
     try:
         stem = bake(net.layer0[0])
@@ -175,6 +254,8 @@ def prepare_classifier(net, fallback):
 
     def features(image):
         nonlocal disabled
+        import torch_npu
+
         if (
             disabled
             or net.training
@@ -185,11 +266,15 @@ def prepare_classifier(net, fallback):
             or torch.npu.conv.allow_hf32
             or torch.is_autocast_enabled("npu")
             or image.device != net.layer0[0].weight.device
+            or not image.is_contiguous()
+            or torch_npu.get_npu_format(image) not in (0, 2)
         ):
             return fallback(image)
         try:
             with torch.npu.device(image.device):
-                first = stem(pack(image))
+                first = stem(reorder(image, True))
+                if first.shape != (8, 8, 112, 112, 8):
+                    raise ValueError("Unexpected stem shape")
                 z = image.new_empty((len(image), 8, 56, 56, 8))
                 pool(active_stream(), first.data_ptr(), z.data_ptr(), len(image) * 8)
                 for a, b, c, proj in blocks:
@@ -205,7 +290,9 @@ def prepare_classifier(net, fallback):
                         z.data_ptr(),
                         z.numel(),
                     )
-                return unpack(z)
+                if z.shape != (8, 256, 7, 7, 8):
+                    raise ValueError("Unexpected classifier output shape")
+                return reorder(z, False)
         except (RuntimeError, ValueError) as error:
             disabled = True
             logger.warning(
