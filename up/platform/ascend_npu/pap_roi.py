@@ -224,8 +224,9 @@ def roi_align(
         and 128 <= len(rois) <= 65535
         and spatial_scale in (1 / 4, 1 / 8, 1 / 16, 1 / 32)
         and not torch.are_deterministic_algorithms_enabled()
-        and not torch.npu.config.allow_internal_format
     ):
+        import torch_npu
+
         boxes = rois.detach().to(features).contiguous()
         # CANN uses a separate boundary path for degenerate or unclipped boxes.
         batch, left, top, right, bottom = boxes.unbind(1)
@@ -240,7 +241,7 @@ def roi_align(
             & (right * spatial_scale <= features.size(3))
             & (bottom * spatial_scale <= features.size(2))
         )
-        if valid.all():
+        if torch_npu.get_npu_format(features) in (0, 2) and valid.all():
             return _Pool.apply(features, boxes, spatial_scale)
     return NativeOps.roi_align(
         features,

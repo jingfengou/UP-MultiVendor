@@ -156,7 +156,6 @@ def _attention(
         or attn_mask is not None
         or is_causal
         or torch.is_autocast_enabled("npu")
-        or torch.npu.config.allow_internal_format
         or torch.jit.is_tracing()
     ):
         return nn.MultiheadAttention.forward(

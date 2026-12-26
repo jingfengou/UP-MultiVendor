@@ -117,10 +117,13 @@ def sample(x):
         or not x.is_contiguous()
         or not 0 < x.numel() < 2**31
         or w > 8192
-        or torch.npu.config.allow_internal_format
         or torch.npu.get_device_name(x.device) != "Ascend910B2C"
         or _kernel() is None
     ):
+        return None
+    import torch_npu
+
+    if torch_npu.get_npu_format(x) not in (0, 2):
         return None
     y = x.new_empty((x.size(0), x.size(1), (h + 1) // 2, (w + 1) // 2))
     return _launch(x, y, h, w, 0)
