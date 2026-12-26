@@ -1,18 +1,14 @@
 """AscendC group-wise NMS for the FP32 Faster R-CNN proposal and PAP heads."""
 
 import ctypes
-import shutil
-import subprocess
 from functools import lru_cache
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import torch
 from torch.nn import functional as F
 
 from up.utils.general.global_flag import ALIGNED_FLAG
-from up.utils.general.log_helper import default_logger as logger
 
+from .compiler import compile_kernel
 from .nms import naive_nms
 
 # Keep the source in the Ascend Python package, including in wheel installations.
@@ -112,38 +108,8 @@ extern "C" void suppress(void* stream, unsigned char* boxes, unsigned char* rank
 @lru_cache(maxsize=1)
 def build_suppression():
     """Compile only when the 910B2C PAP path is selected, before the first batch."""
-    compiler = shutil.which("bisheng")
-    if compiler is None:
-        return None
-    try:
-        with TemporaryDirectory(prefix="up-ascend-") as directory:
-            src = Path(directory) / "grouped_nms.asc"
-            src.write_text(_SOURCE, encoding="utf8")
-            library = src.with_suffix(".so")
-            subprocess.run(
-                [
-                    compiler,
-                    "-O3",
-                    "-std=c++17",
-                    "-fPIC",
-                    "-shared",
-                    "--npu-arch=dav-2201",
-                    str(src),
-                    "-o",
-                    str(library),
-                ],
-                check=True,
-                cwd=directory,
-                capture_output=True,
-                timeout=120,
-            )
-            launch = ctypes.CDLL(str(library)).suppress
-    except (OSError, subprocess.SubprocessError) as error:
-        logger.warning("AscendC NMS unavailable, using per-class NMS: %s", error)
-        return None
-    launch.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_uint32] * 5 + [ctypes.c_float]
-    launch.restype = None
-    return launch
+    args = [ctypes.c_void_p] * 4 + [ctypes.c_uint32] * 5 + [ctypes.c_float]
+    return compile_kernel(_SOURCE, "suppress", args)
 
 
 def _large_groups(boxes, ranks, threshold, limit):
