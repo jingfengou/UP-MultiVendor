@@ -128,8 +128,8 @@ def assign(criterion, scores, boxes, anchors, labels, targets, valid):
         or any(
             t.device != scores.device for t in (boxes, anchors, labels, targets, valid)
         )
-        or criterion.topk != 10
-        or criterion.final_topk not in (1, 10)
+        or criterion.topk not in (5, 10)
+        or criterion.final_topk not in (1, criterion.topk)
         or torch.are_deterministic_algorithms_enabled()
         or torch.npu.get_device_name(scores.device) != "Ascend910B2C"
         or _kernel() is None
