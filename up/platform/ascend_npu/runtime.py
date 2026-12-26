@@ -133,8 +133,11 @@ class Backend(RuntimeBackend):
             for m in model.modules()
         ):
             from .grouped_nms import build_suppression, grouped_nms
+            from .pap_roi import build_roi, roi_align
             from .proposals import rpn_proposals_aligned
 
+            if not self._allow_internal_format and build_roi() is not None:
+                self.native_ops.roi_align = roi_align
             if build_suppression() is not None:
                 self.native_ops.grouped_nms = grouped_nms
                 self.native_ops.rpn_proposals_aligned = rpn_proposals_aligned
