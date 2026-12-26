@@ -107,9 +107,13 @@ def _forward(bn, input):
         or input.numel() == 0
         or input.numel() // input.shape[1] <= 1
         or torch.is_autocast_enabled("npu")
-        or torch.npu.config.allow_internal_format
         or torch.are_deterministic_algorithms_enabled()
     ):
+        return nn.BatchNorm2d.forward(bn, input)
+    # The CANN setting is write-only. Guard the tensor layout itself.
+    import torch_npu
+
+    if torch_npu.get_npu_format(input) not in (0, 2):  # NCHW or ND
         return nn.BatchNorm2d.forward(bn, input)
     bn.num_batches_tracked.add_(1)
     return _BatchNorm.apply(

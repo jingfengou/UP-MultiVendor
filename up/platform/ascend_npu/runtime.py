@@ -113,7 +113,8 @@ class Backend(RuntimeBackend):
             from .detr_train import optimize_detr_training
             from .resnet_train import optimize_resnet_training
 
-            optimize_resnet_training(model)
+            if not self._allow_internal_format:
+                optimize_resnet_training(model)
             optimize_detr_training(model)
         if any(
             type(m).__module__ == "up.tasks.det.plugins.pap.postprocess"
