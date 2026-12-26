@@ -15,6 +15,14 @@ from up.tasks.det.plugins.yolo26.models.model import YOLO26ForUP
 class _FlatAssign(TaskAlignedAssigner):
     """Use one ordered list of offsets for both the confidence and IoU tables."""
 
+    def assign(self, scores, boxes, anchors, labels, targets, valid):
+        from .yolo_owner import assign
+
+        result = assign(self, scores, boxes, anchors, labels, targets, valid)
+        if result is not None:
+            return result
+        return super().assign(scores, boxes, anchors, labels, targets, valid)
+
     def _sparse_metrics(
         self, scores, boxes, anchors, class_ids, targets, valid, expanded, kernels=None
     ):
