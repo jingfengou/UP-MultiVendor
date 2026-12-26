@@ -9,8 +9,10 @@ from torchvision.models.resnet import Bottleneck
 
 from up.tasks.det.plugins.detr.models.detr import OfficialDetr
 from up.tasks.det.plugins.detr.official.backbone import FrozenBatchNorm2d
+from up.tasks.det.plugins.detr.official.matcher import HungarianMatcher
 
 from .compiler import compile_kernel
+from .detr_matcher import DecoderMatcher
 
 _SOURCE = r"""
 #include "kernel_operator.h"
@@ -194,7 +196,14 @@ class _FrozenBlock(Bottleneck):
 
 def optimize_detr_training(model):
     for module in model.modules():
-        if not isinstance(module, OfficialDetr) or build_affine() is None:
+        if not isinstance(module, OfficialDetr):
+            continue
+        matcher = module.criterion.matcher
+        if type(matcher) is HungarianMatcher:
+            module.criterion.matcher = DecoderMatcher(
+                matcher.cost_class, matcher.cost_bbox, matcher.cost_giou
+            ).train(matcher.training)
+        if build_affine() is None:
             continue
         body = module.detector.backbone[0].body
         for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
