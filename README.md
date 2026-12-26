@@ -12,14 +12,14 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 | 模型 | 验证指标 | NVIDIA 源码 | 沐曦 C500 | 寒武纪 MLU590 | 昇腾 910B2C |
 | --- | --- | ---: | ---: | ---: | ---: |
-| ResNet50（FAIR） | ImageNet-1K Top-1 | [75.746%](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73)（A800） | [75.432%](https://github.com/jingfengou/UP-MultiVendor/tree/5326832f9f66b8b94bf1edbabf0d30eb9a6d5e01) | 75.382%† | 75.524%† |
-| YOLO26s | COCO AP | [47.308](https://github.com/ultralytics/ultralytics/tree/557e95b99c24c5b0d4eb5973d5d54a20a799566a)（A100） | [47.189](https://github.com/jingfengou/UP-MultiVendor/tree/275e6cb6c90e2b09cb6a4a97378ef90581716dc8) | 47.180† | 47.432† |
-| DETR-R50 | COCO AP | [39.819](https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0)（A800） | [39.628](https://github.com/jingfengou/UP-MultiVendor/tree/d29b41148bd84f356cb792563d35891332221569) | 39.188† | 39.511† |
+| ResNet50（FAIR） | ImageNet-1K Top-1 | [75.746%](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73)（A800） | [75.432%](https://github.com/jingfengou/UP-MultiVendor/tree/5326832f9f66b8b94bf1edbabf0d30eb9a6d5e01) | [75.382%](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/7835d4fafdd19a6ce130118ed9ab8a6c101c80db) | 75.524%† |
+| YOLO26s | COCO AP | [47.308](https://github.com/ultralytics/ultralytics/tree/557e95b99c24c5b0d4eb5973d5d54a20a799566a)（A100） | [47.189](https://github.com/jingfengou/UP-MultiVendor/tree/275e6cb6c90e2b09cb6a4a97378ef90581716dc8) | [47.230](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/6ffb496fdaf6c6d48e399000ea6f89390d519518) | 47.432† |
+| DETR-R50 | COCO AP | [39.819](https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0)（A800） | [39.628](https://github.com/jingfengou/UP-MultiVendor/tree/d29b41148bd84f356cb792563d35891332221569) | [39.188](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/7835d4fafdd19a6ce130118ed9ab8a6c101c80db) | 39.511† |
 | Faster R-CNN R50-FPN + [PAP](#用-pap-训练-faster-r-cnn) | COCO AP | [41.2](https://github.com/fundamentalvision/Parameterized-AP-Loss/tree/e0ab2ff12d1e15809b1f9334e8025cac2d0651a2)（A100） | [40.302](https://github.com/jingfengou/UP-MultiVendor/tree/a05befe1c6b9fe096f95543a7bccc4f0c9263b35) | [40.144](https://github.com/jingfengou/UP-MultiVendor/tree/d0744713e4e7ad9b5ed6ad0f7d545ec7179f16e7) | — |
 
 COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用[作者固定参数](configs/det/pap/author_parameters.json)，取第 100 轮在全部 5,000 张图上的结果，未使用 PPO 搜索。
 
-带链接的精度值可跳转到对应的整仓源码。† 表示历史验证结果，未纳入本次性能复测。— 表示暂无结果。
+精度链接指向整仓源码。寒武纪前三个模型附[验收源码快照](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/7835d4fafdd19a6ce130118ed9ab8a6c101c80db)，其中 YOLO26s 用第 69 轮权重[独立评测](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/6ffb496fdaf6c6d48e399000ea6f89390d519518)。† 表示历史验证结果，— 表示暂无结果。
 
 ### 训练与推理性能
 
@@ -38,68 +38,68 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
     <tr>
       <th scope="rowgroup" rowspan="4" align="center" valign="middle">ResNet50（FAIR）</th>
       <td>训练效率</td>
-      <td align="right">100%（A800）</td><td align="right">93.99%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A800）</td><td align="right">93.96%</td><td align="right">83.19%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">93.03%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">92.93%</td><td align="right">80.76%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">83.78%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">83.78%</td><td align="right">—</td>
     </tr>
   </tbody>
   <tbody>
     <tr>
       <th scope="rowgroup" rowspan="4" align="center" valign="middle">YOLO26s</th>
       <td>训练效率</td>
-      <td align="right">100%（A800）</td><td align="right">92.29%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A800）</td><td align="right">92.28%</td><td align="right">62.48%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">323.12%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">317.34%</td><td align="right">206.01%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">67.88%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">67.88%</td><td align="right">63.34%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">110.20%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">110.20%</td><td align="right">138.87%</td><td align="right">—</td>
     </tr>
   </tbody>
   <tbody>
     <tr>
       <th scope="rowgroup" rowspan="4" align="center" valign="middle">DETR-R50</th>
       <td>训练效率</td>
-      <td align="right">100%（A800）</td><td align="right">95.53%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A800）</td><td align="right">95.41%</td><td align="right">62.51%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">118.45%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">117.69%</td><td align="right">91.68%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">117.46%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">117.46%</td><td align="right">85.94%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">136.29%</td><td align="right">—</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">136.29%</td><td align="right">124.29%</td><td align="right">—</td>
     </tr>
   </tbody>
   <tbody>
     <tr>
       <th scope="rowgroup" rowspan="4" align="center" valign="middle">Faster R-CNN <br>R50-FPN + <a href="#用-pap-训练-faster-r-cnn">PAP</a></th>
       <td>训练效率</td>
-      <td align="right">100%（A100）</td><td align="right">88.93%</td><td align="right">80.90%</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">88.42%</td><td align="right">80.67%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">93.39%</td><td align="right">90.78%</td><td align="right">—</td>
+      <td align="right">100%（A100）</td><td align="right">93.17%</td><td align="right">90.18%</td><td align="right">—</td>
     </tr>
     <tr>
       <td>推理效率</td>
@@ -112,25 +112,29 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
   </tbody>
 </table>
 
-国产平台性能在 [`733eaf1`](https://github.com/jingfengou/UP-MultiVendor/commit/733eaf127de35023182b60edc09037befcdc8688) 上实测。每行以同模型的 NVIDIA 源码结果为 100%，数值越高越好。相对 MFU 为本平台模型算力利用率与 NVIDIA 基准之比，可超过 100%。
+每行以同模型的 NVIDIA 源码为 100%。相对 MFU 为本平台与 NVIDIA 的模型算力利用率之比，可超过 100%。
 
 <details>
 <summary>测量方法与代码版本</summary>
 
-**训练**使用 4 卡，从第一步开始测完整两轮。**推理**使用单卡，每批 8 张，预热 10 批后从头测完整验证集。
+**实测版本**　沐曦四个模型和寒武纪 PAP 使用 [`733eaf1`](https://github.com/jingfengou/UP-MultiVendor/commit/733eaf127de35023182b60edc09037befcdc8688)，寒武纪 ResNet50、YOLO26s、DETR-R50 使用 [`00f5e12`](https://github.com/jingfengou/UP-MultiVendor/commit/00f5e12b4f03f2550fbc503a2fa42220993819f4)。
 
-| 模型 | 训练每卡批量 | 两轮每卡步数 | 推理批数 | 推理设置 |
+**训练**用四卡，每卡从第 1 步测到首轮结束，计入尾批及跳过参数更新的步。
+
+**推理**使用单卡，每批 8 张，预热 10 批后从验证集首批测到末批。寒武纪 ResNet50 和 YOLO26s 在图捕获前后各预热 10 批。
+
+| 模型 | 每卡批量 | 首轮步数 | 推理批数 | 推理设置 |
 | --- | ---: | ---: | ---: | --- |
-| ResNet50（FAIR） | 64 | 10,010 | 6,250 | 同一份第 90 轮权重，224 中心裁剪，关闭 TF32 |
-| YOLO26s | 32 | 1,850 | 625 | 仅 `one2one` 分支，启用 TF32，计入设备端归一化 |
-| DETR-R50 | 8 | 7,392 | 625 | 计入检测框后处理 |
-| Faster R-CNN R50-FPN + PAP | 16 | 3,666 | 625 | FP32，计入提议框、RoI、解码与 NMS |
+| ResNet50（FAIR） | 64 | 5,005 | 6,250 | 第 90 轮权重，224 中心裁剪，关闭 TF32 |
+| YOLO26s | 32 | 925 | 625 | 仅 `one2one` 分支，允许 TF32，计入设备端归一化 |
+| DETR-R50 | 8 | 3,696 | 625 | 卷积允许 TF32，矩乘用 FP32，计入检测框后处理 |
+| Faster R-CNN R50-FPN + PAP | 16 | 1,833 | 625 | FP32，计入提议框、RoI、解码与 NMS |
 
-- **训练效率**按卡合并重叠的计算内核时间，排除通信、独立拷贝和内核间空档。
-- **训练 MFU** 在相同配置下单独测量，从输入上卡后、前向开始前计至优化器更新及已启用的 EMA 完成，保留区间内的通信、拷贝和等待。
+- **训练效率**按卡合并重叠的计算内核时间，排除通信、独立拷贝、填充事件和内核间空档。
+- **训练 MFU** 在相同训练配置下单独测量，从输入上卡后、前向开始前计至优化器更新及已启用的 EMA 完成，保留区间内的通信、拷贝和等待。
 - **推理效率与 MFU** 均从输入上卡后、前向开始前计至模型返回，包含模型内后处理，排除取数、上卡和结果导出。
 - **效率**为 NVIDIA 实测用时除以本平台按各计算精度峰值折算的等效用时。训练效率中，前三个模型对照 A800，PAP 对照 A100。推理效率和两项相对 MFU 均对照 A100。**MFU** 为模型算量按各精度峰值换算的理论时间除以实测时间，训练算量只计前向和反向。
-- **精度版本**可在 [`v0.1.0`](https://github.com/jingfengou/UP-MultiVendor/releases/tag/v0.1.0) 的标签说明中查看各模型提交。沐曦与寒武纪的 PAP 均从 [`7e5ee21`](https://github.com/jingfengou/UP-MultiVendor/tree/7e5ee21263a6f45f2623bc0ffc766f6b09e96405) 起训，精度链接指向各自的续训版本。A100 复现采用作者的 MMDetection 实现，适配了训练入口、NMS 和 RoIAlign。
+- **精度版本**可查阅 [`v0.1.0`](https://github.com/jingfengou/UP-MultiVendor/releases/tag/v0.1.0) 的标签说明和上表中的源码链接。沐曦与寒武纪的 PAP 均从 [`7e5ee21`](https://github.com/jingfengou/UP-MultiVendor/tree/7e5ee21263a6f45f2623bc0ffc766f6b09e96405) 起训，精度链接指向各自的续训版本。A100 复现采用作者的 MMDetection 实现，适配了训练入口、NMS 和 RoIAlign。
 
 </details>
 
