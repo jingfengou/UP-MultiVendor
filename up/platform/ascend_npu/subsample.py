@@ -205,6 +205,19 @@ def _packed_kernel():
     )
 
 
+def _plain_grid(x):
+    import torch_npu
+
+    # A contiguous five-dimensional feature can carry the native NCDHW tag.
+    # Its final eight lanes are explicit dimensions, not storage padding.
+    return (
+        torch_npu.get_npu_format(x) in (0, 2, 30)  # NCHW, ND, NCDHW
+        and not x.storage_offset()
+        and hasattr(torch_npu, "get_storage_size")
+        and torch_npu.get_storage_size(x) == x.numel()
+    )
+
+
 class _EvenPixels(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x):
@@ -216,14 +229,15 @@ class _EvenPixels(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         h, w = ctx.hw
-        if torch.is_grad_enabled():
+        grad = grad.contiguous()
+        if torch.is_grad_enabled() or not _plain_grid(grad):
             # Preserve the differentiable slicing adjoint for higher-order gradients.
             zero = torch.zeros_like(grad)
             full = torch.stack((grad, zero), dim=4).flatten(3, 4)
             full = torch.stack((full, torch.zeros_like(full)), dim=3).flatten(2, 3)
             return full[:, :, :h, :w]
         dx = grad.new_empty((grad.size(0), grad.size(1), h, w, 8))
-        return _launch(grad.contiguous(), dx, h, w, True, _packed_kernel)
+        return _launch(grad, dx, h, w, True, _packed_kernel)
 
 
 def subsample_packed(x):
@@ -238,8 +252,6 @@ def subsample_packed(x):
         and max(x.shape[2:4]) <= 512
         and torch.npu.get_device_name(x.device) == "Ascend910B2C"
     ):
-        import torch_npu
-
-        if torch_npu.get_npu_format(x) in (0, 2) and _packed_kernel() is not None:
+        if _plain_grid(x) and _packed_kernel() is not None:
             return _EvenPixels.apply(x)
     return x[:, :, ::2, ::2].contiguous()
