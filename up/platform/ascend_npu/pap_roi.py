@@ -227,6 +227,7 @@ class _Pool(torch.autograd.Function):
         table = F.pad(boxes, (0, 3))
         ctx.save_for_backward(table)
         ctx.shape = x.shape
+        ctx.channels_last = features.is_contiguous(memory_format=torch.channels_last)
         ctx.scale = scale
         if features.requires_grad:
             y = x.new_empty((len(table), 256, 7, 7))
@@ -242,7 +243,8 @@ class _Pool(torch.autograd.Function):
         (table,) = ctx.saved_tensors
         dx = grad.new_zeros(ctx.shape)
         _run(dx, table, grad.contiguous(), ctx.scale, 1)
-        return dx.permute(0, 3, 1, 2).contiguous(), None, None
+        grad_input = dx.permute(0, 3, 1, 2)
+        return grad_input if ctx.channels_last else grad_input.contiguous(), None, None
 
 
 def roi_align(
