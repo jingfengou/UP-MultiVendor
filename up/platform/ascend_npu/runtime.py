@@ -152,8 +152,10 @@ class Backend(RuntimeBackend):
 
                 if not self._allow_internal_format:
                     from .pap_backbone import optimize_pap_backbone
+                    from .pap_rpn import optimize_pap_rpn
 
                     optimize_pap_backbone(model)
+                    optimize_pap_rpn(model)
                 optimize_pap_loss(model)
                 if build_iou() is not None:
                     self.native_ops.rpn_targets = rpn_targets

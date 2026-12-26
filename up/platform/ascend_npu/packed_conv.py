@@ -214,9 +214,10 @@ def _launch(
     relu=False,
     residual=None,
     right=None,
+    native=False,
 ):
     if dx is None and dw is None:
-        if convolve(
+        if not native and convolve(
             x,
             weight,
             bias,
@@ -327,7 +328,7 @@ class Packed(torch.autograd.Function):
     """C8 activations, original OIHW parameters, and FP32 gradient accumulation."""
 
     @staticmethod
-    def forward(ctx, x, weight, stride, padding):
+    def forward(ctx, x, weight, stride, padding, bias=None):
         o, c, k, _ = weight.shape
         if (
             weight.dtype != torch.float32
@@ -338,7 +339,22 @@ class Packed(torch.autograd.Function):
         ctx.shape = (len(x), c, x.size(2), x.size(3), o, k, stride, padding)
         blocked = pack_weight(weight)
         ctx.save_for_backward(x, weight, blocked)
-        return _conv(x, blocked, None, (c, o, k, stride, padding))
+        if bias is not None:
+            if (
+                bias.shape != (o,)
+                or bias.device != x.device
+                or bias.dtype != x.dtype
+                or not bias.is_contiguous()
+            ):
+                raise ValueError("Expected a contiguous FP32 bias")
+            if k == 3:
+                # CANN has a faster large-area spatial filter for the 256-channel RPN.
+                if (c, o, stride, padding) != (256, 256, 1, 1):
+                    raise ValueError("Unexpected RPN filter")
+                out = torch.empty_like(x)
+                _launch(x, blocked, bias, out, ctx.shape, native=True)
+                return out
+        return _conv(x, blocked, bias, (c, o, k, stride, padding))
 
     @staticmethod
     def backward(ctx, grad):
@@ -360,4 +376,7 @@ class Packed(torch.autograd.Function):
                 .permute(3, 4, 0, 5, 1, 2)
                 .reshape_as(weight)
             )
+        if len(ctx.needs_input_grad) == 5:
+            db = g.sum((0, 2, 3)).flatten() if ctx.needs_input_grad[4] else None
+            return dx, dw, None, None, db
         return dx, dw, None, None
