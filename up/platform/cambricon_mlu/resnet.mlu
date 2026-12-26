@@ -1,9 +1,12 @@
 #include <bang.h>
 #include <cnrt.h>
 namespace {
-constexpr int kWidth = 16384;
-__mlu_global__ void add_relu(float* out, const float* src, const float* skip, int n) {
+template <bool backward>
+__mlu_global__ void add_relu(float* out, const float* src, const float* skip,
+                             const float* activation, int n) {
+    constexpr int kWidth = backward ? 8192 : 16384;
     __nram__ float a[3][kWidth], b[3][kWidth], zero[kWidth];
+    __nram__ float y[3][backward ? kWidth : 1];
     __bang_write_value(zero, kWidth, 0.f);
     // Rotate three buffers so that reads, compute and writes overlap.
     int pos[3], len[3];
@@ -18,11 +21,22 @@ __mlu_global__ void add_relu(float* out, const float* src, const float* skip, in
             len[load] = w;
             __memcpy_async(a[load], src + p, w * 4, GDRAM2NRAM);
             __memcpy_async(b[load], skip + p, w * 4, GDRAM2NRAM);
+            if (backward) __memcpy_async(y[load], activation + p, w * 4, GDRAM2NRAM);
         }
         if (i >= taskDim && i < chunks + taskDim) {
             const int w = (len[calc] + 63) / 64 * 64;
             __bang_add(a[calc], a[calc], b[calc], w);
-            __bang_maximum(a[calc], a[calc], zero, w);
+            if (backward) {
+                // Mask the bits instead of multiplying by zero (which would turn Inf into NaN).
+                auto* mask = reinterpret_cast<int32_t*>(b[calc]);
+                auto* grad = reinterpret_cast<int32_t*>(a[calc]);
+                __bang_le(b[calc], y[calc], zero, w);
+                __bang_float2int32(mask, b[calc], w, 0);
+                __bang_add_scalar(mask, mask, -1, w);
+                __bang_band(grad, grad, mask, w);
+            } else {
+                __bang_maximum(a[calc], a[calc], zero, w);
+            }
         }
         __sync();
         int t = save;
@@ -32,8 +46,12 @@ __mlu_global__ void add_relu(float* out, const float* src, const float* skip, in
     }
 }
 } // namespace
-extern "C" void residual_f32(float* out, const float* a, const float* b, int n,
+extern "C" void residual_f32(float* out, const float* a, const float* b, const float* y, int n,
                              cnrtQueue_t stream) {
     cnrtDim3_t dim = {32, 1, 1};
-    add_relu<<<dim, cnrtFuncTypeBlock, stream>>>(out, a, b, n);
+    if (y) {
+        add_relu<true><<<dim, cnrtFuncTypeBlock, stream>>>(out, a, b, y, n);
+    } else {
+        add_relu<false><<<dim, cnrtFuncTypeBlock, stream>>>(out, a, b, nullptr, n);
+    }
 }

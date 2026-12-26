@@ -25,6 +25,27 @@ class _ResidualReLU(torch.autograd.Function):
         return dy, dy
 
 
+class _ForkReLU(torch.autograd.Function):
+    """Pass the same activation to both paths, keeping their gradients separate."""
+
+    @staticmethod
+    def forward(ctx, path, skip):
+        y = _resnet.residual_relu(path, skip)
+        ctx.save_for_backward(y)
+        return y, y.view_as(y)
+
+    @staticmethod
+    def backward(ctx, path, skip):
+        (y,) = ctx.saved_tensors
+        if not torch.is_grad_enabled() and all(
+            z.is_contiguous(memory_format=torch.channels_last) for z in (path, skip)
+        ):
+            dy = _resnet.residual_relu(path, skip, y)
+        else:
+            dy = torch.ops.aten.threshold_backward(path + skip, y, 0)
+        return dy, dy
+
+
 class _TrainBNReLU(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, weight, bias, mean, var, eps, momentum):
@@ -62,33 +83,38 @@ def _activate(x, norm):
     )
 
 
-def _plain_bn(norm):
-    return (
-        type(norm) is nn.BatchNorm2d
-        and norm.training
-        and norm.affine
-        and norm.track_running_stats
-        and norm.momentum is not None
-        and norm.weight.dtype == torch.float32
-        and not norm._forward_hooks
-        and not norm._forward_pre_hooks
-        and not norm._backward_hooks
-        and not norm._backward_pre_hooks
+def _no_hooks(module):
+    return not (
+        module._forward_hooks
+        or module._forward_pre_hooks
+        or module._backward_hooks
+        or module._backward_pre_hooks
     )
 
 
-class _TrainingBlock(Bottleneck):
-    def __init__(self, block):
-        nn.Module.__init__(self)
-        for name, child in block.named_children():
-            self.add_module(name, child)
-        self.norm1_name = block.norm1_name
-        self.norm2_name = block.norm2_name
-        self.norm3_name = block.norm3_name
-        self.stride = block.stride
-        self.downsample = block.downsample
-        self.drop_path = None
-        self.training = block.training
+def _eligible(block):
+    return (
+        type(block) is Bottleneck
+        and block.training
+        and block.drop_path is None
+        and _no_hooks(block)
+        and type(block.relu) is nn.ReLU
+        and _no_hooks(block.relu)
+        and all(
+            type(bn) is nn.BatchNorm2d
+            and bn.training
+            and bn.affine
+            and bn.track_running_stats
+            and bn.momentum is not None
+            and bn.weight.dtype == torch.float32
+            and _no_hooks(bn)
+            for bn in (block.norm1, block.norm2, block.norm3)
+        )
+    )
+
+
+class _TrainingStage(nn.Sequential):
+    """Retain ordinary bottlenecks for evaluation, hooks and individual block calls."""
 
     def forward(self, x):
         if (
@@ -97,25 +123,29 @@ class _TrainingBlock(Bottleneck):
             or x.dtype != torch.float32
             or x.size(0) < 2
             or torch.is_autocast_enabled("mlu")
-            or self.relu._forward_hooks
-            or self.relu._forward_pre_hooks
-            or self.relu._backward_hooks
-            or self.relu._backward_pre_hooks
-            or not all(map(_plain_bn, (self.norm1, self.norm2, self.norm3)))
+            or torch.jit.is_tracing()
+            or not all(map(_eligible, self))
         ):
             return super().forward(x)
-        y = _activate(self.conv1(x), self.norm1)
-        y = _activate(self.conv2(y), self.norm2)
-        y = self.norm3(self.conv3(y))
-        skip = self.downsample(x) if self.downsample is not None else x
-        if (
-            y.shape == skip.shape
-            and y.is_contiguous(memory_format=torch.channels_last)
-            and skip.is_contiguous(memory_format=torch.channels_last)
-            and 0 < y.numel() < 2**31 - 16385
-        ):
-            return _ResidualReLU.apply(y, skip)
-        return self.relu(y.add_(skip))
+        skip = x
+        for i, block in enumerate(self):
+            y = _activate(block.conv1(x), block.norm1)
+            y = _activate(block.conv2(y), block.norm2)
+            y = block.norm3(block.conv3(y))
+            if block.downsample is not None:
+                skip = block.downsample(skip)
+            if (
+                y.shape != skip.shape
+                or not y.is_contiguous(memory_format=torch.channels_last)
+                or not skip.is_contiguous(memory_format=torch.channels_last)
+                or not 0 < y.numel() < 2**31 - 16385
+            ):
+                x = skip = block.relu(y.add_(skip))
+            elif i + 1 == len(self):
+                x = _ResidualReLU.apply(y, skip)
+            else:
+                x, skip = _ForkReLU.apply(y, skip)
+        return x
 
 
 def optimize_resnet_training(model):
@@ -131,19 +161,12 @@ def optimize_resnet_training(model):
         if [len(stage) for stage in stages] != [3, 4, 6, 3]:
             continue
         if not all(
-            type(block) is Bottleneck
-            and block.drop_path is None
-            and type(block.relu) is nn.ReLU
-            and not block._forward_hooks
-            and not block._forward_pre_hooks
-            and not block._backward_hooks
-            and not block._backward_pre_hooks
-            and all(map(_plain_bn, (block.norm1, block.norm2, block.norm3)))
+            type(stage) is nn.Sequential
+            and _no_hooks(stage)
+            and all(map(_eligible, stage))
             for stage in stages
-            for block in stage
         ):
             continue
         net.to(memory_format=torch.channels_last)
-        for stage in stages:
-            for index, block in enumerate(stage):
-                stage[index] = _TrainingBlock(block)
+        for i, stage in enumerate(stages, 1):
+            setattr(net, f"layer{i}", _TrainingStage(*stage))
