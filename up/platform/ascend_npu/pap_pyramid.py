@@ -12,6 +12,7 @@ from up.utils.general.log_helper import default_logger as logger
 
 from . import pap_backbone, pap_rpn
 from .packed_conv import Packed
+from .pap_pool import optimize_pool
 from .pap_upsample import upsample_add
 from .subsample import subsample_packed
 
@@ -131,3 +132,4 @@ def optimize_pap_pyramid(model):
             and _supported(net.neck)
         ):
             net.forward = partial(_forward, net)
+            optimize_pool(net)
