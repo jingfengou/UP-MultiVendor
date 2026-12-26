@@ -11,7 +11,7 @@ from up.runtime import get_runtime
 from up.tasks.det.models.utils.bbox_helper import bbox2offset, normalize_offset
 from up.utils.general.global_flag import ALIGNED_FLAG
 
-from .compiler import compile_kernel
+from .compiler import active_stream, compile_kernel
 from .overlap import overlap
 
 _SOURCE = r"""
@@ -149,8 +149,7 @@ def _ious(boxes, gt, valid):
     packed = F.pad(torch.cat((gt[..., :4], valid[..., None].float()), -1), (0, 3))
     result = boxes.new_empty(batch, count, width)
     with torch.npu.device(boxes.device):
-        stream = torch.npu.current_stream()
-        stream.synchronize()
+        stream = active_stream()
         build_iou()(
             stream,
             coords.data_ptr(),

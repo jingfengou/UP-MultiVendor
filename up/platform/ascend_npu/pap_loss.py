@@ -13,7 +13,7 @@ from up.tasks.det.models.losses.parameterized_ap import (
     _RankCurves,
 )
 
-from .compiler import compile_kernel
+from .compiler import active_stream, compile_kernel
 
 _SOURCE = r"""
 #include "kernel_operator.h"
@@ -133,8 +133,7 @@ def paired_curves(x, coefficients):
     # Keep the saved derivative independent of the two short-lived outputs.
     outputs = [torch.empty_like(values) for _ in range(3)]
     with torch.npu.device(x.device):
-        stream = torch.npu.current_stream()
-        stream.synchronize()
+        stream = active_stream()
         build_curves()(
             stream,
             values.data_ptr(),

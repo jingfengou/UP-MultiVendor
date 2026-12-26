@@ -11,7 +11,7 @@ from up.tasks.det.plugins.detr.models.detr import OfficialDetr
 from up.tasks.det.plugins.detr.official.backbone import FrozenBatchNorm2d
 from up.tasks.det.plugins.detr.official.matcher import HungarianMatcher
 
-from .compiler import compile_kernel
+from .compiler import active_stream, compile_kernel
 from .detr_matcher import DecoderMatcher
 
 _SOURCE = r"""
@@ -109,8 +109,7 @@ def _run(x, coeff, extra, mode):
     out = torch.empty_like(x)
     skip = torch.empty_like(x) if mode == 3 else None
     with torch.npu.device(x.device):
-        stream = torch.npu.current_stream()
-        stream.synchronize()
+        stream = active_stream()
         build_affine()(
             stream,
             x.data_ptr(),

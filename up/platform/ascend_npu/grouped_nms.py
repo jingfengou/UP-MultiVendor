@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from up.utils.general.global_flag import ALIGNED_FLAG
 
-from .compiler import compile_kernel
+from .compiler import active_stream, compile_kernel
 from .nms import naive_nms
 
 # Keep the source in the Ascend Python package, including in wheel installations.
@@ -162,9 +162,7 @@ def grouped_nms(boxes, ranks, threshold, limit):
     scores = F.pad(ranks.contiguous(), (0, width - count))
     keep = torch.empty_like(scores)
     with torch.npu.device(boxes.device):
-        stream = torch.npu.current_stream()
-        # Native launches must follow all pending PyTorch queue submissions.
-        stream.synchronize()
+        stream = active_stream()
         launch(
             stream,
             coords.data_ptr(),
