@@ -44,8 +44,9 @@ __aicore__ inline int point(float& v,int hi) {
 }
 // One block owns a region. Keep all 49 output vectors local and
 // accumulate overlapping feature gradients with device atomics.
+// Alternate pixel buffers so the next row can load during interpolation.
 template<bool Back>
-__global__ __aicore__ void pap_roi_tile(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int batch,
+__global__ __aicore__ void pap_roi_pipe(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int batch,
                                              int h,int w,float scale) {
     const int box=GetBlockIdx();
     GlobalTensor<float> input,table,result;
@@ -54,10 +55,10 @@ __global__ __aicore__ void pap_roi_tile(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
     result.SetGlobalBuffer((__gm__ float*)yy+box*U*R);
     TPipe pipe;
     TBuf<TPosition::VECCALC> storage;
-    pipe.InitBuffer(storage,(U*R+4*R+8)*4);
+    pipe.InitBuffer(storage,(U*R+8*R+8)*4);
     auto row=storage.Get<float>();
-    auto pix=row[U*R];
-    auto roi=pix[4*R];
+    auto both=row[U*R];
+    auto roi=both[8*R];
     DataCopy(roi,table,8);
     if constexpr(Back)DataCopy(row,result,U*R);
     else Duplicate(row,0.0f,U*R);
@@ -81,6 +82,11 @@ __global__ __aicore__ void pap_roi_tile(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
         fence<HardEvent::MTE2_V>();
         SetAtomicAdd<float>();
     }
+    for(int i=0;i<2;++i){
+        if constexpr(Back)SetFlag<HardEvent::MTE3_V>(i);
+        else SetFlag<HardEvent::V_MTE2>(i);
+    }
+    unsigned round=0;
     for(int ix=0;ix<gw;++ix){
         int lx[U];float fx[U];
         for (int x=0;x<U;++x) {
@@ -93,13 +99,18 @@ __global__ __aicore__ void pap_roi_tile(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
             int lo=point(yy0,h);
             float fy=yy0-float(lo);
             int start=(image*h+lo)*w;
-            if constexpr(!Back){
+            int id=round++%2;
+            auto pix=both[id*4*R];
+            if constexpr(Back)WaitFlag<HardEvent::MTE3_V>(id);
+            else {
+                WaitFlag<HardEvent::V_MTE2>(id);
                 for(int q=0;q<U;++q) {
                     const auto pos=start+lx[q];
                     DataCopy(pix[q*2*C],input[pos*C],2*C);
                     DataCopy(pix[2*R+q*2*C],input[(pos+w)*C],2*C);
                 }
-                fence<HardEvent::MTE2_V>();
+                SetFlag<HardEvent::MTE2_V>(id);
+                WaitFlag<HardEvent::MTE2_V>(id);
             }
             for(int q=0;q<U;++q){
                 const float l=1.0f-fx[q],r=fx[q],t=1.0f-fy;
@@ -112,28 +123,29 @@ __global__ __aicore__ void pap_roi_tile(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
                     Muls(b,dst,l*fy*inv,C);
                     Muls(b[C],dst,r*fy*inv,C);
                 } else {
-                    Muls(a,a,l*t,C);
-                    Muls(a[C],a[C],r*t,C);
-                    Muls(b,b,l*fy,C);
-                    Muls(b[C],b[C],r*fy,C);
-                    Add(a,a,a[C],C);
-                    Add(a,a,b,C);
-                    Add(a,a,b[C],C);
-                    Add(dst,dst,a,C);
+                    Axpy(dst,a,l*t,C);
+                    Axpy(dst,a[C],r*t,C);
+                    Axpy(dst,b,l*fy,C);
+                    Axpy(dst,b[C],r*fy,C);
                 }
             }
             if constexpr(Back){
-                fence<HardEvent::V_MTE3>();
+                SetFlag<HardEvent::V_MTE3>(id);
+                WaitFlag<HardEvent::V_MTE3>(id);
                 for(int q=0;q<U;++q){
                     const auto pos=start+lx[q];
                     DataCopy(input[pos*C],pix[q*2*C],2*C);
                     DataCopy(input[(pos+w)*C],pix[2*R+q*2*C],2*C);
                 }
-                fence<HardEvent::MTE3_V>();
+                SetFlag<HardEvent::MTE3_V>(id);
             }else{
-                fence<HardEvent::V_MTE2>();
+                SetFlag<HardEvent::V_MTE2>(id);
             }
         }
+    }
+    for(int i=0;i<2;++i){
+        if constexpr(Back)WaitFlag<HardEvent::MTE3_V>(i);
+        else WaitFlag<HardEvent::V_MTE2>(i);
     }
     if constexpr(Back){
         SetAtomicNone();
@@ -145,8 +157,8 @@ __global__ __aicore__ void pap_roi_tile(GM_ADDR xx,GM_ADDR rr,GM_ADDR yy,int bat
 }
 extern "C" void roi_tile(void* st,unsigned char* x,unsigned char* boxes,unsigned char* out,
                          int batch,int height,int width,int n,float scale,int backward) {
-    if(backward)pap_roi_tile<true><<<n,nullptr,st>>>(x,boxes,out,batch,height,width,scale);
-    else pap_roi_tile<false><<<n,nullptr,st>>>(x,boxes,out,batch,height,width,scale);
+    if(backward)pap_roi_pipe<true><<<n,nullptr,st>>>(x,boxes,out,batch,height,width,scale);
+    else pap_roi_pipe<false><<<n,nullptr,st>>>(x,boxes,out,batch,height,width,scale);
 }
 """
 
