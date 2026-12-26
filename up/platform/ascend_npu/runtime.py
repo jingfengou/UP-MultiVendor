@@ -136,6 +136,10 @@ class Backend(RuntimeBackend):
                     self.native_ops.roi_targets = roi_targets
 
     @property
+    def use_sparse_yolo_targets(self):
+        return self.purpose == "training" and self.is_910b2c
+
+    @property
     def yolo_kernels(self):
         if self.purpose == "training" and self.is_910b2c:
             from . import yolo_train
