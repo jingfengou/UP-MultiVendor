@@ -12,8 +12,8 @@ from up.utils.model.bn_helper import FrozenBatchNorm2d
 
 from .compiler import active_stream, compile_kernel
 from .cube_conv import build_cube
-from .packed_conv import Packed, build_conv, build_stats, pack, unpack
-from .packed_resnet import build_residual
+from .packed_affine import affine, build_affine
+from .packed_conv import Packed, build_conv, pack, unpack
 from .subsample import subsample_packed
 
 # A tile contains 512 spatial positions from one eight-channel group.
@@ -35,13 +35,14 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
     constexpr unsigned Count=Rows*8, L=Count+64;
     TPipe pipe;
     TBuf<TPosition::VECCALC> mem;
-    pipe.InitBuffer(mem,(8*L+2*c)*4+Count/8);
+    pipe.InitBuffer(mem,(8*L+2*c)*4+2*(Count/8));
     auto buf=mem.Get<float>();
-    auto ab=buf[8*L];auto bits=ab[2*c].ReinterpretCast<uint8_t>();
-    GlobalTensor<float> x,dy,out,coeff,dx,skip,part;
+    auto ab=buf[8*L];auto flags=ab[2*c].ReinterpretCast<uint8_t>();
+    GlobalTensor<float> x,dy,coeff,dx,skip,part;
+    GlobalTensor<uint8_t> mask;
     x.SetGlobalBuffer((__gm__ float*)X);
     dy.SetGlobalBuffer((__gm__ float*)DY);
-    out.SetGlobalBuffer((__gm__ float*)Output);
+    mask.SetGlobalBuffer((__gm__ uint8_t*)Output);
     coeff.SetGlobalBuffer((__gm__ float*)AB);
     dx.SetGlobalBuffer((__gm__ float*)DX);
     skip.SetGlobalBuffer((__gm__ float*)SK);
@@ -53,23 +54,29 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
     DataCopyExtParams read{packets,take*32,(c-8)*area*4,0,0};
     DataCopyExtParams write{packets,take*32,0,(c-8)*area*4,0};
     DataCopyPadExtParams<float> pad{false,0,0,0.f};
+    // The mask stores one byte per pixel, padded to whole affine tiles.
+    unsigned pitch=(area+767)/768*768;
+    DataCopyExtParams masks{packets,take,(c/8)*pitch-take,0,0};
+    DataCopyPadExtParams<uint8_t> maskPad{false,0,0,0};
     BinaryRepeatParams broad(1,1,0,8,8,0);
     for(int i=0;i<2;++i)SetFlag<HardEvent::MTE3_MTE2>(i);
     unsigned turn=0;
     for(unsigned t=GetBlockIdx();t<parts*c/8;t+=GetBlockNum()){
         int id=turn++&1;
-        auto a=buf[4*L*id];
+        auto a=buf[4*L*id];auto bits=flags[id*(Count/8)];
         auto g=a[L],y=a[2*L],z=a[3*L];
         unsigned section=t/(c/8),ch=t*8-section*c;
         unsigned offset=(section/cols)*packets*c*area+ch*area+(section%cols)*Count;
         WaitFlag<HardEvent::MTE3_MTE2>(id);
         DataCopyPad(a,x[offset],read,pad);
         DataCopyPad(g,dy[offset],read,pad);
-        if constexpr(Mode)DataCopyPad(y,out[offset],read,pad);
+        if constexpr(Mode){
+            unsigned pos=(offset/(area*8))*pitch+(offset%(area*8))/8;
+            DataCopyPad(bits,mask[pos],masks,maskPad);
+        }
         SetFlag<HardEvent::MTE2_V>(id);WaitFlag<HardEvent::MTE2_V>(id);
         Sub(a,a,ab[ch],64,Count/64,broad);
         if constexpr (Mode){
-            CompareScalar(bits,y,0.f,CMPMODE::GT,Count);
             Select(z,bits,g,0.f,SELMODE::VSEL_TENSOR_SCALAR_MODE,Count);
             Mul(y,z,ab[c+ch],64,Count/64,broad);
             Mul(a,a,z,Count);
@@ -123,49 +130,20 @@ class _FixedStats(torch.autograd.Function):
             raise ValueError(
                 "Expected one FP32 vector for each normalization parameter"
             )
-        y = torch.empty_like(x)
-        args = [
-            active_stream(),
-            *(t.data_ptr() for t in (x, y, weight, bias, mean, var)),
-        ]
-        shape = (n, groups * 8, h, w, eps)
-        launch = build_stats()
-        status = launch(*args, None, 0, *shape)
-        if status > 0:
-            workspace = x.new_empty((status,), dtype=torch.uint8)
-            status = launch(*args, workspace.data_ptr(), status, *shape)
-        if status:
-            raise RuntimeError(f"CANN BNInfer failed ({status})")
-        if skip is not None:
-            if (
-                skip.shape != y.shape
-                or not skip.is_contiguous()
-                or skip.device != y.device
-                or skip.dtype != y.dtype
-            ):
-                raise ValueError("Unexpected PAP residual")
-            if any(ctx.needs_input_grad):
-                y = torch.relu_(y + skip)
-            else:
-                result = torch.empty_like(y)
-                build_residual()(
-                    active_stream(),
-                    y.data_ptr(),
-                    skip.data_ptr(),
-                    result.data_ptr(),
-                    result.numel(),
-                )
-                return result
-        elif activate:
-            y.relu_()
-        ctx.save_for_backward(x, weight, mean, var, y)
+        # Match BNInfer's FP32 division and bias correction. A reciprocal
+        # multiply here can move the zero crossing of the following ReLU.
+        scale = weight / torch.sqrt(var + eps)
+        coeff = torch.cat((scale, bias - mean * scale))
+        mode = 1 if skip is not None else (0 if activate else 4)
+        y, mask = affine(x, coeff, skip, mode)
+        ctx.save_for_backward(x, weight, mean, var, mask)
         ctx.eps = eps
         ctx.mode = 2 if skip is not None else int(activate)
         return y
 
     @staticmethod
     def backward(ctx, grad):
-        x, weight, mean, var, output = ctx.saved_tensors
+        x, weight, mean, var, mask = ctx.saved_tensors
         n, groups, h, w, lanes = x.shape
         channels = groups * lanes
         count = n * h * w // 512
@@ -180,7 +158,7 @@ class _FixedStats(torch.autograd.Function):
                 active_stream(),
                 x.data_ptr(),
                 grad.data_ptr(),
-                output.data_ptr(),
+                mask.data_ptr() if mask is not None else None,
                 coeff.data_ptr(),
                 dx.data_ptr(),
                 dskip.data_ptr() if dskip is not None else None,
@@ -315,8 +293,7 @@ def optimize_pap_backbone(model):
             for build in (
                 build_conv,
                 build_cube,
-                build_stats,
-                build_residual,
+                build_affine,
                 _build_grad,
             )
         ):
