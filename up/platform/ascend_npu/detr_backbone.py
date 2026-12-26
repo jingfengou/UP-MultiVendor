@@ -30,12 +30,15 @@ __global__ __aicore__ void frozen_c8(GM_ADDR X,GM_ADDR AB,GM_ADDR R,GM_ADDR Y,GM
     r.SetGlobalBuffer((__gm__ float*)R);
     y.SetGlobalBuffer((__gm__ float*)Y);
     dr.SetGlobalBuffer((__gm__ float*)DR);
+    // One activation bit per spatial lane, with 32-byte aligned transfers.
+    GlobalTensor<uint8_t> mask;
+    mask.SetGlobalBuffer((__gm__ uint8_t*)(Back ? R : DR));
     TPipe p;
     TBuf<TPosition::VECCALC> storage;
-    p.InitBuffer(storage,(6*width+2*c)*4+width/8);
+    p.InitBuffer(storage,(6*width+2*c)*4);
     auto v=storage.Get<float>();
     auto ab=v[6*width];
-    auto bits=ab[2*c].ReinterpretCast<uint8_t>();
+
     DataCopy(ab,scale,2*c);
     SetFlag<HardEvent::MTE2_V>(0);
     WaitFlag<HardEvent::MTE2_V>(0);
@@ -55,26 +58,32 @@ __global__ __aicore__ void frozen_c8(GM_ADDR X,GM_ADDR AB,GM_ADDR R,GM_ADDR Y,GM
         auto a=v[3*width*id];
         auto b=a[width];
         auto tmp=b[width];
+        auto bits=(Back?b:tmp).ReinterpretCast<uint8_t>();
+        uint32_t pad=(count+255)/256*256;
         WaitFlag<HardEvent::MTE3_MTE2>(id);
         DataCopy(a,x[off],count);
-        if constexpr(Residual||(Back&&Active))DataCopy(b,r[off],count);
+        if constexpr(!Back&&Residual)DataCopy(b,r[off],count);
+        if constexpr(Back&&Active)DataCopy(bits,mask[t*(width/8)],pad/8);
         SetFlag<HardEvent::MTE2_V>(id);
         WaitFlag<HardEvent::MTE2_V>(id);
         if constexpr(Back&&Active){
-            uint32_t pad=(count+255)/256*256;
-            CompareScalar(bits,b,0.f,CMPMODE::GT,pad);
             Select(tmp,bits,a,0.f,SELMODE::VSEL_TENSOR_SCALAR_MODE,pad);
             Mul(a,tmp,ab[ch],64,reps,broad);
         }else{
             Mul(a,a,ab[ch],64,reps,broad);
             if constexpr(!Back)Add(a,a,ab[c+ch],64,reps,broad);
             if constexpr(Residual)Add(a,a,b,count);
-            if constexpr(Active)Relu(a,a,count);
+            if constexpr(Active){
+                Relu(a,a,count);
+                if(pad>count)Duplicate(a[count],0.f,pad-count);
+                CompareScalar(bits,a,0.f,CMPMODE::GT,pad);
+            }
         }
         SetFlag<HardEvent::V_MTE3>(id);
         WaitFlag<HardEvent::V_MTE3>(id);
         DataCopy(y[off],a,count);
         if constexpr(Back&&Residual)DataCopy(dr[off],tmp,count);
+        if constexpr(!Back&&Active)DataCopy(mask[t*(width/8)],bits,pad/8);
         SetFlag<HardEvent::MTE3_MTE2>(id);
     }
     for(int i=0;i<2;i++)WaitFlag<HardEvent::MTE3_MTE2>(i);
@@ -106,12 +115,17 @@ def _kernel():
 
 def _apply(x, coeff, extra, mode):
     n, groups, h, w, lanes = x.shape
+    # Each 6144-element tile writes at most 768 bytes. The final tile
+    # consumes only the aligned prefix, including when the width is odd.
+    mask_shape = (n * groups * ((h * w + 767) // 768), 768)
+    backward = mode in (2, 3)
     if (
         lanes != 8
+        or ((mode in (1, 2, 3)) != (extra is not None))
         or not 0 < groups <= 256
         or not x.is_contiguous()
         or x.dtype != torch.float32
-        or x.numel() >= 2**31
+        or not 0 < x.numel() < 2**31
         or coeff.shape != (groups * 16,)
         or not coeff.is_contiguous()
         or coeff.dtype != x.dtype
@@ -119,8 +133,8 @@ def _apply(x, coeff, extra, mode):
         or (
             extra is not None
             and (
-                extra.shape != x.shape
-                or extra.dtype != x.dtype
+                extra.shape != (mask_shape if backward else x.shape)
+                or extra.dtype != (torch.uint8 if backward else x.dtype)
                 or extra.device != x.device
                 or not extra.is_contiguous()
             )
@@ -128,7 +142,11 @@ def _apply(x, coeff, extra, mode):
     ):
         raise ValueError("Unsupported affine transform layout")
     result = torch.empty_like(x)
-    skip = torch.empty_like(x) if mode == 3 else None
+    aux = None
+    if mode in (0, 1):
+        aux = x.new_empty(mask_shape, dtype=torch.uint8)
+    elif mode == 3:
+        aux = torch.empty_like(x)
     with torch.npu.device(x.device):
         _kernel()(
             active_stream(),
@@ -136,13 +154,13 @@ def _apply(x, coeff, extra, mode):
             coeff.data_ptr(),
             extra.data_ptr() if extra is not None else None,
             result.data_ptr(),
-            skip.data_ptr() if skip is not None else None,
+            aux.data_ptr() if aux is not None else None,
             n,
             groups * 8,
             h * w,
             mode,
         )
-    return result, skip
+    return result, aux
 
 
 class _Affine(torch.autograd.Function):
@@ -150,15 +168,15 @@ class _Affine(torch.autograd.Function):
     def forward(ctx, x, coeff, skip, projection):
         # A downsample is affine only. The main branch adds its skip before ReLU.
         mode = 4 if projection else int(skip is not None)
-        result, _ = _apply(x, coeff, skip, mode)
-        ctx.save_for_backward(result, coeff)
+        result, mask = _apply(x, coeff, skip, mode)
+        ctx.save_for_backward(mask, coeff)
         ctx.backward_mode = 5 if projection else mode + 2
         return result
 
     @staticmethod
     def backward(ctx, grad):
-        output, coeff = ctx.saved_tensors
-        dx, ds = _apply(grad.contiguous(), coeff, output, ctx.backward_mode)
+        mask, coeff = ctx.saved_tensors
+        dx, ds = _apply(grad.contiguous(), coeff, mask, ctx.backward_mode)
         return dx, None, ds, None
 
 
