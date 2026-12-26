@@ -7,7 +7,7 @@ import torch
 from torch.nn import functional as F
 
 from .compiler import _get_stream, active_stream, compile_host
-from .pointwise import project
+from .cube_conv import convolve
 
 _SOURCE = r"""
 #include <acl/acl.h>
@@ -156,13 +156,12 @@ def pack_weight(weight):
 
 
 def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False, relu=False):
-    if (
-        dx is None
-        and dw is None
-        and not hf32
-        and project(x, weight, bias, y, shape, relu)
-    ):
-        return
+    if dx is None and dw is None:
+        if convolve(x, weight, bias, y, shape, hf32=hf32, relu=relu):
+            return
+        if hf32:
+            # The fallback executor need not honor HF32 for blocked tensors.
+            raise ValueError("No native HF32 tile for this filter")
     launch = build_conv()
     if launch is None:
         raise RuntimeError("CANN operator executor unavailable")
@@ -180,8 +179,12 @@ def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False, relu=Fal
 
 
 def _conv(x, weight, bias, spec, *, hf32=False, relu=False):
-    n, groups, h, w, lanes = x.shape
     c, o, k, s, p = spec
+    if k == 1 and s == 2:
+        # Only even positions contribute to an unpadded 1x1 projection.
+        x = x[:, :, ::2, ::2, :].contiguous()
+        s = 1
+    n, groups, h, w, lanes = x.shape
     if (
         lanes != 8
         or groups != (c + 7) // 8

@@ -1,0 +1,227 @@
+"""910B2C 1x1 and 3x3 convolutions with FP32 storage, optional HF32, bias and ReLU."""
+
+import ctypes
+from functools import lru_cache
+
+import torch
+
+from .compiler import active_stream, compile_kernel
+
+_SOURCE = r"""
+#include "kernel_operator.h"
+using namespace AscendC;
+namespace {
+template<HardEvent E>
+__aicore__ inline void fence() {SetFlag<E>(EVENT_ID0);WaitFlag<E>(EVENT_ID0);}
+}
+// M rows of the flattened image, N output channels and K input channels.
+// The tensor queues alternate buffers between DMA, matrix load and Mmad.
+// For 3x3 use one group of eight channels (9 * 8) per K step.
+// For 1x1 the width of the channel tile is 16, 32 or 64.
+template<int M,int N,int K,bool HF>
+__global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_ADDR Y,
+                                      unsigned count,unsigned channels,unsigned H,unsigned W,unsigned st,
+                                      unsigned out,unsigned mode){
+    if ASCEND_IS_AIV {return;}
+    constexpr bool spatial = K == 72;
+    constexpr int width = spatial ? 8 : K;
+    TPipe p;
+    TQue<TPosition::A1,1> a1;
+    TQue<TPosition::B1,1> b1;
+    TBuf<TPosition::C1> d1;
+    TQue<TPosition::A2,1> a2;
+    TQue<TPosition::B2,1> b2;
+    TBuf<TPosition::C2> d2;
+    TQue<TPosition::CO1,1> c0;
+    p.InitBuffer(a1,2,(spatial ? 1024*8 : M*K)*4);
+    p.InitBuffer(b1,2,N*K*4);
+    p.InitBuffer(d1,512);
+    p.InitBuffer(a2,2,M*K*4);
+    p.InitBuffer(b2,2,N*K*4);
+    p.InitBuffer(d2,512);
+    p.InitBuffer(c0,2,M*N*4);
+    auto dd=d1.Get<float>();auto d=d2.Get<float>();
+    GlobalTensor<float> x,w,y,bias;
+    x.SetGlobalBuffer((__gm__ float*)X);
+    w.SetGlobalBuffer((__gm__ float*)Weights);
+    y.SetGlobalBuffer((__gm__ float*)Y);
+    bias.SetGlobalBuffer((__gm__ float*)Bias);
+    bool relu=mode&1;
+    bool add=mode&2;
+    SetHF32Mode(HF);
+    SetHF32TransMode(false);
+    const unsigned oh=(H+st-1)/st,ow=(W+st-1)/st;
+    unsigned tileH=ow>M?1:M/ow,tileW=ow>M?M:ow;
+    unsigned inSize=H*W,size=oh*ow;
+    unsigned rows=spatial ? (oh+tileH-1)/tileH : (size+M-1)/M;
+    unsigned cols=spatial ? (ow+tileW-1)/tileW : 1;
+    unsigned tilesN=out/N;
+    for(unsigned t=GetBlockIdx();t<count*rows*cols*tilesN;t+=GetBlockNum()){
+        unsigned item=t/(rows*cols*tilesN);
+        unsigned y0=spatial ? (t/tilesN/cols%rows)*tileH : 0;
+        unsigned x0=spatial ? (t/tilesN%cols)*tileW : 0;
+        unsigned validH=(oh-y0<tileH?oh-y0:tileH),validW=(ow-x0<tileW?ow-x0:tileW);
+        unsigned col=(t%tilesN)*N;
+        unsigned row=spatial ? y0*ow+x0 : (t/tilesN%rows)*M;
+        unsigned valid=spatial ? validH*validW : (size-row<M?size-row:M);
+        unsigned u=spatial ? (valid+15)/16*16 : M;
+        // Each spatial patch fits in 1024 pixels including its halo.
+        // A short row uses a partial tile with explicit zero padding.
+        unsigned top=y0?0:1,left=x0?0:1;
+        unsigned sy=y0*st+top-1,sx=x0*st+left-1;
+        unsigned right=(x0+validW-1)*st+2>W?1:0,bottom=(y0+validH-1)*st+2>H?1:0;
+        unsigned h=(validH-1)*st+3-top-bottom,wid=(validW-1)*st+3-left-right;
+        uint8_t pad[4]={(uint8_t)left,(uint8_t)right,(uint8_t)top,(uint8_t)bottom};
+        LoadData3DParamsV2<float> im(pad,h,wid,8,K,valid,0,0,st,st,3,3,1,1,false,false,0.f);
+        auto c=c0.AllocTensor<float>();
+        if(add)DataCopy(dd,bias[col],N);
+        for(unsigned k=0;k<channels;k+=width) {
+            auto ar=a1.AllocTensor<float>(),br=b1.AllocTensor<float>();
+            if constexpr (spatial) {
+                DataCopyParams cpA{(uint16_t)h,(uint16_t)wid,(uint16_t)(W-wid),0};
+                DataCopy(ar,x[item*channels*inSize+k*inSize+(sy*W+sx)*8],cpA);
+            } else {
+                unsigned base=item*channels*size+row*8+k*size;
+                if (size < 65536) {
+                    DataCopyParams leftA{K/8,(uint16_t)valid,(uint16_t)(size-valid),(uint16_t)(M-valid)};
+                    DataCopy(ar,x[base],leftA);
+                } else {
+                    for(int j=0;j<K/8;j++) DataCopy(ar[j*M*8],x[base+j*size*8],valid*8);
+                }
+            }
+            DataCopyParams rightB{K/8,N,static_cast<uint16_t>(out-N),0};
+            DataCopy(br,w[k*(spatial ? 9 : 1)*out+col*8],rightB);
+            a1.EnQue(ar);b1.EnQue(br);
+            auto aa=a1.DeQue<float>(),bb=b1.DeQue<float>();
+            auto au=a2.AllocTensor<float>(),bu=b2.AllocTensor<float>();
+
+            LoadData2DParams loadB(0,K*N/128,1,0,0,false,0);
+            if constexpr (spatial) {
+                LoadData(au,aa,im);
+            } else {
+                LoadData2DParams loadA(0,K/8,M/16,0,0,false,0);
+                for(int m=0;m<M/16;++m)LoadData(au[m*16*K],aa[m*128],loadA);
+            }
+            LoadData(bu,bb,loadB);
+            if(!k&&add){
+                DataCopyParams cp{1,N/16,0,0};
+                DataCopy(d,dd,cp);
+            }
+            a2.EnQue(au);b2.EnQue(bu);
+            a1.FreeTensor(aa);b1.FreeTensor(bb);
+            auto a=a2.DeQue<float>(),b=b2.DeQue<float>();
+            MmadParams mm;
+            mm.isBias=(k==0&&add);
+            mm.m=u;mm.n=N;mm.k=K;
+            mm.cmatrixInitVal=(k==0&&!add);
+            mm.cmatrixSource=(k==0&&add);
+            // Short tiles cannot overlap consecutive updates to the same accumulator.
+            if(u*N<4096)PipeBarrier<PIPE_ALL>();
+            if(add&&!k)Mmad(c,a,b,d,mm);
+            else Mmad(c,a,b,mm);
+            if(u*N<4096)PipeBarrier<PIPE_ALL>();
+            a2.FreeTensor(a);b2.FreeTensor(b);
+        }
+        c0.EnQue(c);auto ans=c0.DeQue<float>();
+        FixpipeParamsV220 fix(N,valid,u,size,relu);
+        fix.isChannelSplit=true;
+        Fixpipe<float,float,CFG_NZ>(y[item*out*size+row*8+col*size],ans,fix);
+        c0.FreeTensor(ans);
+        if(add){fence<HardEvent::M_MTE1>();fence<HardEvent::MTE1_MTE2>();}
+    }
+    SetHF32Mode(false);
+    SetHF32TransMode(false);
+}
+
+template<bool HF>
+void select_tile(void* stream, unsigned char*x,unsigned char*w,unsigned char*b,unsigned char*y,
+                 unsigned batch,unsigned c,unsigned h,unsigned width,unsigned str,unsigned o,
+                 unsigned opt,unsigned kernel) {
+    #define GO(m,n,k) cube_conv<m,n,k,HF><<<24,nullptr,stream>>>(x,w,b,y,batch,c,h,width,str,o,opt)
+    if(kernel==3) {
+        if(o%64) {GO(112,32,72);}
+        else if((h+str-1)/str<=7) {GO(64,64,72);}
+        else {GO(112,64,72);}
+    } else if(c%64==0 && o%64==0) {
+        if(o%128==0 && h*width<=64) {GO(64,128,64);}
+        else if(o<c || o%128) {GO(128,64,64);}
+        else {GO(128,128,64);}
+    } else if(c%32==0 && o%32==0) {
+        if(o%128==0) {GO(128,128,32);}
+        else if(o%64==0) {GO(128,64,32);}
+        else {GO(128,32,32);}
+    } else if(o%32==0) {GO(128,32,16);}
+    else {GO(128,16,16);}
+    #undef GO
+}
+
+extern "C" void packed_forward(void* stream, unsigned char*x,unsigned char*w,unsigned char*b,unsigned char*y,
+                               unsigned batch,unsigned c,unsigned h,unsigned width,unsigned str,unsigned o,
+                               unsigned opt,unsigned kernel) {
+    if (opt & 4) select_tile<true>(stream,x,w,b,y,batch,c,h,width,str,o,opt,kernel);
+    else select_tile<false>(stream,x,w,b,y,batch,c,h,width,str,o,opt,kernel);
+}
+"""
+
+
+@lru_cache(maxsize=1)
+def build_cube():
+    return compile_kernel(
+        _SOURCE, "packed_forward", [ctypes.c_void_p] * 5 + [ctypes.c_uint32] * 8
+    )
+
+
+def convolve(x, weight, bias, y, shape, *, hf32, relu):
+    """Use the packed convolution buffers. Reject unsupported shapes before launch."""
+    n, c, h, w, o, k, s, p = shape
+    point = (k, s, p) == (1, 1, 0) and c % 16 == o % 16 == 0
+    spatial = (k, p) == (3, 1) and s in (1, 2) and c % 8 == o % 32 == 0
+    if (
+        not (point or spatial)
+        or max(h, w) > 2048
+        or min(n, c, h, w, o) <= 0
+        or x.device.type != "npu"
+        or x.shape != (n, c // 8, h, w, 8)
+        or y.shape != (n, o // 8, (h + s - 1) // s, (w + s - 1) // s, 8)
+        or not x.is_contiguous()
+        or x.dtype != torch.float32
+        or weight.device != x.device
+        or y.device != x.device
+        or weight.dtype != x.dtype
+        or y.dtype != x.dtype
+        or (
+            bias is not None
+            and (
+                bias.device != x.device
+                or bias.dtype != x.dtype
+                or bias.shape != (o,)
+                or not bias.is_contiguous()
+            )
+        )
+        or o > 65535
+        or max(x.numel(), y.numel(), weight.numel()) >= 2**31
+        or weight.shape != (c // 8 * k * k, o // 16, 16, 8)
+        or not weight.is_contiguous()
+        or not y.is_contiguous()
+    ):
+        return False
+    fn = build_cube()
+    if fn is None:
+        return False
+    opt = 4 * int(hf32) + 2 * int(bias is not None) + int(relu)
+    fn(
+        active_stream(),
+        x.data_ptr(),
+        weight.data_ptr(),
+        bias.data_ptr() if bias is not None else None,
+        y.data_ptr(),
+        n,
+        c,
+        h,
+        w,
+        s,
+        o,
+        opt,
+        k,
+    )
+    return True
