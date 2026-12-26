@@ -21,13 +21,13 @@ python -m up prepare --model detr-r50
 
 ## 已有数据
 
-在工作目录执行。按平台指南挂载数据并设置 `DATA_ROOT`。自备数据时执行 `export DATA_ROOT=/path/to/up-data`，将路径换成包含 `datasets/` 和 `pretrained/` 的目录。单图推理可跳过数据集检查。YOLO26s 还依赖指定版本的源码，A100 预装环境和 C500 项目镜像已内置。其他环境可将源码放在 `$DATA_ROOT/pretrained/yolo26-detect/`，或将 `YOLO26_DETECT_SOURCE` 设为包含 `ultralytics/` 的目录。
+在工作目录执行。按平台指南挂载数据并设置 `DATA_ROOT`。自备数据时执行 `export DATA_ROOT=/path/to/up-data`，将路径换成包含 `datasets/` 和 `pretrained/` 的目录。单图推理可跳过数据集检查。YOLO26s 还依赖指定版本的源码，A100 预装环境、C500 和 MLU590 项目镜像均已内置。其他环境可将源码放在 `$DATA_ROOT/pretrained/yolo26-detect/`，或将 `YOLO26_DETECT_SOURCE` 设为包含 `ultralytics/` 的目录。
 
 | 项目环境 | 训练数据根目录 | 运行前检查 |
 | --- | --- | --- |
 | [A100](NVIDIA.md#复用预装环境) | `/mnt/data/oujingfeng/up` | [检查共享数据](NVIDIA.md#检查共享数据)，确认已挂载 `/mnt/data` 和 `/mnt/aoss` |
 | [沐曦 C500](METAX_C500.md#挂载已有数据) | `/data/oujingfeng/up` | 将服务器上的 `/mnt/afs` 只读挂载到容器的 `/data` |
-| [寒武纪 MLU590](CAMBRICON_MLU590.md#挂载已有数据) | `/data/oujingfeng/up` | 同上，旧镜像需[更新 UP](CAMBRICON_MLU590.md#更新预装的-up) |
+| [寒武纪 MLU590](CAMBRICON_MLU590.md#挂载已有数据) | `/data/oujingfeng/up` | 将服务器上的 `/mnt/afs` 只读挂载到容器的 `/data` |
 | [昇腾 910B](ASCEND_910B.md#复用预装环境) | `/data/oujingfeng/up` | 实例已挂载项目共享盘 |
 
 按模型任选一行。检查过程不联网。DETR 和 PAP 共用 COCO 及骨干权重。ResNet50 会逐张检查 ImageNet 清单中的文件，网络盘可能耗时较长。

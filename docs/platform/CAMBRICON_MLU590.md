@@ -38,25 +38,27 @@ fi
 <details>
 <summary>可选：导入项目提供的 MLU590 镜像，替代上面的厂商镜像</summary>
 
-先执行[设置路径](#设置路径)。从项目交付目录取得下列归档及同名 `.sha256` 文件。原共享目录为 `/mnt/afs/oujingfeng/up/images`，也可将 `BUNDLE` 改为本地交付目录。已导入镜像时不需要归档。
+项目镜像包含 [UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4)、9 个 MLU590 专用扩展、YOLO26s 源码、示例图片和四份 MLU590 训练权重。已在该镜像的容器内时，直接[验证环境](#验证环境)。
+
+在装有 Docker 的服务器上先执行[设置路径](#设置路径)。首次导入时，将 `BUNDLE` 设为存放镜像包和同名 `.sha256` 文件的目录。已导入镜像时，下列命令只检查版本。
 
 ```bash
 BUNDLE=/mnt/afs/oujingfeng/up/images
-IMAGE=up-multivendor:mlu590-20261212.1
-ARCHIVE=up-multivendor-mlu590-20261212.1.tar.gz
+IMAGE=up-multivendor:mlu590-20261226.1
+ARCHIVE=up-multivendor-mlu590-20261226.1.tar.gz
 if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
   (cd "$BUNDLE" && sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE")
 fi
-"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
+"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
-需要训练数据时先[挂载已有数据](#挂载已有数据)，再[选卡并启动容器](#选卡并启动容器)。此镜像的原版 UP 没有 `prepare` 命令，进入容器后请[更新预装的 UP](#更新预装的-up)。
+输出的提交号应为 `00f5e12b4f03f2550fbc503a2fa42220993819f4`。训练或批量推理前先[挂载已有数据](#挂载已有数据)，再[选卡并启动容器](#选卡并启动容器)。单图推理可直接启动容器，运行[内置权重示例](../../README.md#推理)。结果保存在服务器的 `$HOME/up-work/runs/` 下。
 
 </details>
 
 ## 挂载已有数据
 
-单图推理可跳过数据集挂载。如需读取共享盘上的图片、权重、[YOLO26s 源码](DATA.md#已有数据)或训练与验证数据，请在**启动容器前**选择下列一种挂载方式。已启动的容器需要重新创建，先保存容器内未放在 `/work` 下的文件。
+单图推理可跳过数据集挂载。如需读取共享盘上的图片、权重或训练与验证数据，请在**启动容器前**选择下列一种挂载方式。已启动的容器需要重新创建，先保存容器内未放在 `/work` 下的文件。
 
 已有项目共享盘访问权限时，在服务器上运行以下命令。数据目录包含指向同一共享盘其他目录的软链接，因此把共享盘只读挂到容器的 `/data`。
 
@@ -89,7 +91,7 @@ done
   -e PLATFORM=cambricon_mlu --entrypoint /bin/bash "$IMAGE" --norc
 ```
 
-进入容器后执行以下命令。厂商基础镜像还需按 [README 安装 UP](../../README.md#安装)，预装镜像需先[更新预装的 UP](#更新预装的-up)。
+进入容器后执行以下命令。使用厂商基础镜像时，再按 [README 安装 UP](../../README.md#安装)。使用项目镜像时直接[验证环境](#验证环境)。
 
 ```bash
 # 激活镜像内的 PyTorch 环境。
@@ -98,31 +100,27 @@ export PLATFORM=cambricon_mlu MPLBACKEND=Agg
 python -c 'import torch, torch_mlu; print(torch.__version__, torch_mlu.__version__, torch.mlu.device_count())'
 ```
 
-## 更新预装的 UP
-
-在容器的 `/work` 中执行，重新创建容器时继续挂载相同的 `$WORK`。已有当前版本的 `./UP-MultiVendor/` 源码时跳过第一行。
-
-```bash
-git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
-python -m pip install ./UP-MultiVendor --no-build-isolation --no-deps \
-  --target "$PWD/up-site"
-export PYTHONPATH="$PWD/up-site${PYTHONPATH:+:$PYTHONPATH}"
-python -m up prepare --help
-```
-
-首次安装请使用空的 `up-site/` 目录。再次激活环境后，回到同一工作目录，重新执行上面的 `export PYTHONPATH`。
-
-已挂载数据时，按[已有数据](DATA.md#已有数据)检查所选模型。
-
 ## 验证环境
 
 ```bash
 python -c 'from up.runtime import setup_runtime; print(setup_runtime({}, purpose="inference").platform)'
 python -m up prepare --help
-python -c 'import torch, torch_mlu; from up.platform.cambricon_mlu import _sampling, _batch, _bn, _rpn, _pap_rank, _roi_align; print(_pap_rank.pap_rank)'
+python - <<'PY'
+import torch, torch_mlu
+from up.platform.cambricon_mlu import (
+    _batch, _bn, _detr, _pap_rank, _resnet, _roi_align, _rpn, _sampling, _yolo,
+)
+print("已加载 9 个 MLU590 扩展")
+PY
 ```
 
-应显示 `cambricon_mlu` 和 `prepare` 帮助，且全部扩展导入成功。寒武纪构建需要配套的 `torch_mlu` 和含 cncc、CNNL、CNRT、MLU-OPS 的开发环境。SDK 默认目录是 `/usr/local/neuware`，其他位置请设置 `NEUWARE_HOME`。使用旧镜像时，如缺少扩展，请按 [README 安装当前源码](../../README.md#安装)，再验证。通过后[准备数据](../../README.md#下载数据与初始权重)。
+应显示 `cambricon_mlu`、`prepare` 帮助及 9 个扩展的加载提示。从源码构建时需配套的 `torch_mlu`、cncc、CNNL、CNRT 和 MLU-OPS。SDK 默认目录为 `/usr/local/neuware`，其他位置请设置 `NEUWARE_HOME`。
+
+使用项目镜像时，在容器内核对权重和示例图片。训练前按[已有数据](DATA.md#已有数据)检查所选模型。
+
+```bash
+(cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
+```
 
 <details>
 <summary>从源码重建镜像</summary>

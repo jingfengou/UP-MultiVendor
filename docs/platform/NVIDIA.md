@@ -46,24 +46,24 @@ PY
 
 ## 复用预装环境
 
-A100 预装环境自带 Python 3.12、PyTorch 2.8.0、TorchVision 0.23.0、CUDA 12.6 运行库、[UP 64ff04e](https://github.com/jingfengou/UP-MultiVendor/tree/64ff04e68d50ddb3c3c9aa6039196a21c6a2a514) 及其 CUDA 扩展、示例图片和四份 NVIDIA 训练权重。适用 Ubuntu 22.04 和 24.04 x86_64，需有兼容的 NVIDIA 驱动。使用 Bash，保留调度器分配的可见卡号。
+A100 预装环境自带 Python 3.12、PyTorch 2.8.0、TorchVision 0.23.0、CUDA 12.6 运行库、[UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4) 及其 CUDA 扩展、示例图片和四份 NVIDIA 训练权重。适用 Ubuntu 22.04 和 24.04 x86_64，需有兼容的 NVIDIA 驱动。使用 Bash，保留调度器分配的可见卡号。
 
 **已挂载项目共享目录**时，直接激活环境。
 
 ```bash
-source /mnt/data/oujingfeng/up/environments/nvidia-20261225/bin/activate
+source /mnt/data/oujingfeng/up/environments/nvidia-20261226/bin/activate
 ```
 
 <details>
 <summary>使用离线包在其他 A100 实例上安装</summary>
 
-将 `nvidia-20261225.tar.gz` 和同名 `.sha256` 文件放在同一目录，进入该目录执行以下命令。首次解压请使用空目录，再次登录时只需执行最后一行。
+将 `nvidia-20261226.tar.gz` 和同名 `.sha256` 文件放在同一目录，进入该目录执行以下命令。首次解压请使用空目录，再次登录时只需执行最后一行。
 
 ```bash
-sha256sum -c nvidia-20261225.tar.gz.sha256 &&
+sha256sum -c nvidia-20261226.tar.gz.sha256 &&
 mkdir -p "$HOME/up-env" &&
-tar -xzf nvidia-20261225.tar.gz -C "$HOME/up-env" &&
-source "$HOME/up-env/nvidia-20261225/bin/activate"
+tar -xzf nvidia-20261226.tar.gz -C "$HOME/up-env" &&
+source "$HOME/up-env/nvidia-20261226/bin/activate"
 ```
 
 </details>
@@ -74,6 +74,7 @@ source "$HOME/up-env/nvidia-20261225/bin/activate"
 mkdir -p "$HOME/up-work"
 cd "$HOME/up-work"
 python -m up prepare --help
+python -c 'import json, os; print(json.load(open(os.environ["UP_ASSETS"] + "/manifest.json"))["commit"])'
 (cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
 ```
 

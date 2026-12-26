@@ -35,18 +35,21 @@ IMAGE=cr.metax-tech.com/public-library/maca-pytorch:3.8.1.2-torch2.10-py312-ubun
 <details>
 <summary>可选：导入项目提供的 C500 镜像，替代上面的厂商拉取步骤</summary>
 
-先执行[设置路径](#设置路径)，再进入项目交付目录。镜像包含 UP、沐曦专用算子和四份 C500 训练权重。已导入镜像时可跳过校验和加载。
+项目镜像包含 [UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4)、4 个 C500 专用扩展、YOLO26s 源码、示例图片和四份 C500 训练权重。已在该镜像的容器内时，直接[验证环境](#验证环境)。
+
+在装有 Docker 的服务器上先执行[设置路径](#设置路径)。首次导入时，将 `BUNDLE` 设为存放镜像包和同名 `.sha256` 文件的目录。已导入镜像时，下列命令只检查版本。
 
 ```bash
-IMAGE=up-multivendor:c500-20261225.1
-ARCHIVE=up-multivendor-c500-20261225.1.tar.gz
+BUNDLE=/mnt/afs/oujingfeng/up/images
+IMAGE=up-multivendor:c500-20261226.1
+ARCHIVE=up-multivendor-c500-20261226.1.tar.gz
 if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
-  sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE"
+  (cd "$BUNDLE" && sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE")
 fi
-"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
+"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
 ```
 
-需要训练数据时先[挂载已有数据](#挂载已有数据)，然后[选卡并启动容器](#选卡并启动容器)。单图推理可直接启动容器，运行[内置权重示例](../../README.md#推理)。结果保存在服务器的 `$HOME/up-work/runs/` 下。
+输出的提交号应为 `00f5e12b4f03f2550fbc503a2fa42220993819f4`。训练或批量推理前先[挂载已有数据](#挂载已有数据)，再[选卡并启动容器](#选卡并启动容器)。单图推理可直接启动容器，运行[内置权重示例](../../README.md#推理)。结果保存在服务器的 `$HOME/up-work/runs/` 下。
 
 </details>
 
@@ -97,7 +100,13 @@ python -m up prepare --help
 python -c 'import torch; from up.platform.metax_cuda import _C, _fusion, _fpn, _pap_rank; print(_pap_rank.pap_rank)'
 ```
 
-应显示 `metax_cuda` 和 `prepare` 帮助，且全部扩展导入成功。沐曦构建需要 MACA cuBridge。先设置 `export CUDA_HOME=/opt/maca/tools/cu-bridge MAX_JOBS=4`。使用旧镜像时，如缺少扩展，请按 [README 安装当前源码](../../README.md#安装)，再验证。通过后[准备数据](../../README.md#下载数据与初始权重)。
+应显示 `metax_cuda` 和 `prepare` 帮助，且 4 个扩展均导入成功。从源码构建时需按上文设置 MACA cuBridge 的 `CUDA_HOME`。
+
+使用项目镜像时，在容器内核对权重和示例图片。训练前按[已有数据](DATA.md#已有数据)检查所选模型。
+
+```bash
+(cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
+```
 
 <details>
 <summary>从源码重建镜像</summary>
