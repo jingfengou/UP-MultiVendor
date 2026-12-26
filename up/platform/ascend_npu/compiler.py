@@ -93,8 +93,7 @@ def compile_host(source, name, *, pytorch=False):
                 "-ltorch_npu",
             ]
         )
-    else:
-        libs.extend(["-lopapi", "-lnnopbase"])
+    libs.extend(["-lopapi", "-lnnopbase"])
     return _library(source, name, shutil.which("c++"), ".cpp", flags, libs)
 
 
