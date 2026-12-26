@@ -8,6 +8,7 @@ from torch import nn
 from up.models.backbones.resnet import ResNet
 
 from .compiler import compile_host
+from .resnet_residual import optimize_residuals
 
 _SOURCE = r"""
 #include <ATen/ATen.h>
@@ -127,6 +128,7 @@ def optimize_resnet_training(model):
             continue
         if build_bn() is None:
             return
+        optimize_residuals(trunk)
         for layer in trunk.modules():
             if (
                 type(layer) is nn.BatchNorm2d
