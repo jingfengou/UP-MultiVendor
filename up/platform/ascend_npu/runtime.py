@@ -1,6 +1,7 @@
 """Ascend NPU device, HCCL and convolution precision policies."""
 
 import warnings
+from functools import partial
 
 import torch
 import torch.nn.functional as F
@@ -92,6 +93,18 @@ class Backend(RuntimeBackend):
     def optimize_model(self, model):
         if not self.is_910b2c:
             return
+        from up.tasks.det.plugins.detr.models.detr import OfficialDetr
+
+        # Official DETR consumes only the attention output. Keeping per-head
+        # weights avoids a redundant mean without switching the FP32 kernel.
+        for task in model.modules():
+            if isinstance(task, OfficialDetr):
+                for layer in task.detector.transformer.modules():
+                    if type(layer) is nn.MultiheadAttention:
+                        layer.forward = partial(
+                            layer.forward, average_attn_weights=False
+                        )
+
         if self.use_fused_inference:
             from .inference import prepare_detection
 
