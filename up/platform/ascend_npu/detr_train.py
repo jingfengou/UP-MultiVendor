@@ -158,6 +158,10 @@ def _activate(bn, x, skip=None):
         )
     ):
         return torch.relu(bn(x) if skip is None else bn(x) + skip)
+    return _FrozenReLU.apply(x, _coefficients(bn), skip)
+
+
+def _coefficients(bn):
     # DETR stores immutable buffers. A new checkpoint or device requires fresh coefficients.
     key = tuple(
         (t.data_ptr(), t._version)
@@ -167,7 +171,7 @@ def _activate(bn, x, skip=None):
         scale = bn.weight * (bn.running_var + 1e-5).rsqrt()
         bn._ascend_coeff = torch.cat((scale, bn.bias - bn.running_mean * scale))
         bn._ascend_key = key
-    return _FrozenReLU.apply(x, bn._ascend_coeff, skip)
+    return bn._ascend_coeff
 
 
 class _FrozenBlock(Bottleneck):
@@ -194,6 +198,8 @@ class _FrozenBlock(Bottleneck):
 
 
 def optimize_detr_training(model):
+    from .detr_backbone import optimize_backbone
+
     for module in model.modules():
         if not isinstance(module, OfficialDetr):
             continue
@@ -212,3 +218,4 @@ def optimize_detr_training(model):
                     for bn in (block.bn1, block.bn2, block.bn3)
                 ):
                     layer[i] = _FrozenBlock(block)
+        optimize_backbone(body, _FrozenBlock, _coefficients)
