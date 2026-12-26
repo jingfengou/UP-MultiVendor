@@ -18,7 +18,7 @@ __aicore__ inline void fence() {SetFlag<E>(EVENT_ID0);WaitFlag<E>(EVENT_ID0);}
 // The tensor queues alternate buffers between DMA, matrix load and Mmad.
 // For 3x3 use one group of eight channels (9 * 8) per K step.
 // For 1x1 the width of the channel tile is 16, 32 or 64.
-template<int M,int N,int K,bool HF,bool Residual=false>
+template<int M,int N,int K,bool HF,bool Residual=false,bool Depth=false,bool Planar=false>
 __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_ADDR Y,
                                       unsigned count,unsigned channels,unsigned H,unsigned W,unsigned st,
                                       unsigned out,unsigned mode,GM_ADDR Skip,GM_ADDR Eye,unsigned split,unsigned pitch){
@@ -80,12 +80,12 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
         LoadData3DParamsV2<float> im(pad,h,wid,8,K,valid,0,0,st,st,3,3,1,1,false,false,0.f);
         auto c=c0.AllocTensor<float>();
         if(add)DataCopy(dd,bias[col],N);
-        for(unsigned k=0;k<channels+(Residual ? N:0);k+=width) {
+        for(unsigned k=0;k<(Depth ? N : channels)+(Residual ? N:0);k+=width) {
             const bool tail = Residual && k>=channels;
             auto ar=a1.AllocTensor<float>(),br=b1.AllocTensor<float>();
             if constexpr (spatial) {
                 DataCopyParams cpA{(uint16_t)h,(uint16_t)wid,(uint16_t)(W-wid),0};
-                DataCopy(ar,x[item*pitch+k*inSize+(sy*W+sx)*8],cpA);
+                DataCopy(ar,x[item*pitch+(k+(Depth ? col:0))*inSize+(sy*W+sx)*8],cpA);
             } else {
                 unsigned base=tail ? item*out*size+row*8+(col+k-channels)*size : item*pitch+row*8+k*size;
                 // A projection can continue on a second feature map without a concat buffer.
@@ -145,9 +145,14 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
             a2.FreeTensor(a);b2.FreeTensor(b);
         }
         c0.EnQue(c);auto ans=c0.DeQue<float>();
-        FixpipeParamsV220 fix(N,valid,u,size,relu);
-        fix.isChannelSplit=true;
-        Fixpipe<float,float,CFG_NZ>(y[item*out*size+row*8+col*size],ans,fix);
+        if constexpr(Planar) {
+            FixpipeParamsV220 fix(N,valid,u,out,false);
+            Fixpipe<float,float>(y[(item*size+row)*out+col],ans,fix);
+        } else {
+            FixpipeParamsV220 fix(N,valid,u,size,relu);
+            fix.isChannelSplit=true;
+            Fixpipe<float,float,CFG_NZ>(y[item*out*size+row*8+col*size],ans,fix);
+        }
         c0.FreeTensor(ans);
         if(add){fence<HardEvent::M_MTE1>();fence<HardEvent::MTE1_MTE2>();}
     }
@@ -182,6 +187,20 @@ extern "C" void packed_forward(void* stream, unsigned char*x,unsigned char*w,uns
                                unsigned batch,unsigned c,unsigned h,unsigned width,unsigned str,unsigned o,
                                unsigned opt,unsigned kernel,unsigned char*extra,unsigned char*eye,
                                unsigned split,unsigned pitch) {
+    // A 64-channel diagonal tile implements the grouped spatial filter.
+    if (opt & 8) {
+        cube_conv<112,64,72,true,false,true><<<24,nullptr,stream>>>(
+            x,w,b,y,batch,c,h,width,str,o,opt,nullptr,nullptr,0,pitch);
+        return;
+    }
+    // The last projection writes a row per anchor directly to global memory.
+    if (opt & 16) {
+        if (o==16) cube_conv<256,16,32,true,false,false,true><<<24,nullptr,stream>>>(
+            x,w,b,y,batch,c,h,width,str,o,opt,nullptr,nullptr,0,pitch);
+        else cube_conv<128,80,64,true,false,false,true><<<24,nullptr,stream>>>(
+            x,w,b,y,batch,c,h,width,str,o,opt,nullptr,nullptr,0,pitch);
+        return;
+    }
     if (eye) {
         cube_conv<128,128,64,true,true><<<24,nullptr,stream>>>(
             x,w,b,y,batch,c,h,width,str,o,opt,extra,eye,0,pitch);
@@ -304,3 +323,50 @@ def convolve(x, weight, bias, y, shape, *, hf32, relu, residual=None, right=None
         x.stride(0),
     )
     return True
+
+
+def project_head(x, weight, bias, channels, *, depthwise):
+    """YOLO one-to-one head. The 4 box coordinates occupy the first 4 of 16 lanes."""
+    n, groups, h, w, lanes = x.shape
+    c = groups * lanes
+    out = max(16, channels)
+    depth = depthwise and c == out == channels and c in (128, 256, 512)
+    last = not depthwise and (c, channels) in ((32, 4), (128, 80))
+    if not (
+        (depth or last)
+        and n == 8
+        and lanes == 8
+        and h == w
+        and h in (20, 40, 80)
+        and x.device.type == "npu"
+        and torch.npu.conv.allow_hf32
+        and weight.shape == (72 if depth else c // 8, out // 16, 16, 8)
+        and bias.shape == (out,)
+        and all(
+            t.is_contiguous() and t.device == x.device and t.dtype == torch.float32
+            for t in (x, weight, bias)
+        )
+    ):
+        raise ValueError("Unexpected YOLO prediction layout")
+    y = torch.empty_like(x) if depth else x.new_empty((n, h * w, out))
+    mode = 4 | 2 | (8 if depth else 16)
+    build_cube()(
+        active_stream(),
+        x.data_ptr(),
+        weight.data_ptr(),
+        bias.data_ptr(),
+        y.data_ptr(),
+        n,
+        c,
+        h,
+        w,
+        1,
+        out,
+        mode,
+        3 if depth else 1,
+        None,
+        None,
+        0,
+        x.stride(0),
+    )
+    return y if depth else y[:, :, :channels]

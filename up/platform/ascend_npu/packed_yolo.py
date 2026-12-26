@@ -19,6 +19,7 @@ from up.utils.general.log_helper import default_logger as logger
 from .cube_conv import build_cube
 from .packed_conv import bake, pack, unpack
 from .yolo_features import make_table, normalize, pyramid
+from .yolo_head import encode_head
 
 
 def _nearest(x):
@@ -126,12 +127,11 @@ def prepare_yolo(module, fallback):
         shadow = deepcopy(net, {id(p): p for p in net.parameters()})
         for part in shadow.model[:-1]:
             _encode(part)
+        encode_head(shadow.model[-1])
     except (RuntimeError, ValueError) as exc:
         logger.warning("Using standard YOLO26s network: %s", exc)
         return fallback, head
     packed_head = shadow.model[-1]
-    predict = packed_head.forward
-    packed_head.forward = lambda features: predict([unpack(x) for x in features])
     disabled = False
 
     def run(image):
