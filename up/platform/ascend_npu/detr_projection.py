@@ -1,4 +1,4 @@
-"""HF32 ResNet50 pointwise training in the DETR recipe on 910B2C."""
+"""HF32 bottleneck convolutions for DETR training on 910B2C."""
 
 import ctypes
 from functools import lru_cache
@@ -119,12 +119,15 @@ def weight_gradient(x, grad):
 
 
 class Projection(torch.autograd.Function):
+    """C8 stride-one projection or spatial convolution, including its input adjoint."""
+
     @staticmethod
     def forward(ctx, x, weight):
         o, c, k, r = weight.shape
         if (
-            k != 1
-            or r != 1
+            k not in (1, 3)
+            or r != k
+            or (k == 3 and (c != o or c > 512))
             or c not in (64, 128, 256, 512, 1024, 2048)
             or o not in (64, 128, 256, 512, 1024, 2048)
             or weight.dtype != torch.float32
@@ -132,32 +135,53 @@ class Projection(torch.autograd.Function):
             or not x.is_contiguous()
             or weight.device != x.device
         ):
-            raise ValueError("Expected a contiguous FP32 bottleneck projection")
+            raise ValueError("Expected a contiguous FP32 bottleneck filter")
         blocked = packed_conv.training_filter(weight)
         ctx.save_for_backward(x, weight, blocked)
-        return packed_conv._conv(x, blocked, None, (c, o, 1, 1, 0), hf32=True)
+        return packed_conv._conv(x, blocked, None, (c, o, k, 1, k // 2), hf32=True)
 
     @staticmethod
     def backward(ctx, grad):
         x, weight, blocked = ctx.saved_tensors
         batch, _, h, w, _ = x.shape
-        o, c, _, _ = weight.shape
+        o, c, k, _ = weight.shape
         dx = dw = None
         with torch.npu.device(x.device):
             grad = grad.contiguous()
             if ctx.needs_input_grad[0]:
                 transposed = packed_conv.training_filter(weight, transpose=True)
                 dx = packed_conv._conv(
-                    grad, transposed, None, (o, c, 1, 1, 0), hf32=True
+                    grad, transposed, None, (o, c, k, 1, k // 2), hf32=True
                 )
             if ctx.needs_input_grad[1]:
-                if h * w <= 65535:
+                if k == 1 and h * w <= 65535:
                     dw = weight_gradient(x, grad).view_as(weight)
+                elif k == 3 and c == 512:
+                    # For stage 4 the packed filter-gradient kernel rounds
+                    # differently. Keep the recipe's planar weight gradient.
+                    dw = torch.ops.aten.convolution_backward.default(
+                        packed_conv.unpack(grad),
+                        packed_conv.unpack(x),
+                        weight,
+                        None,
+                        [1, 1],
+                        [1, 1],
+                        [1, 1],
+                        False,
+                        [0, 0],
+                        1,
+                        [False, True, False],
+                    )[1]
                 else:
-                    # The tiled DMA stride is a 16-bit count of 32-byte blocks.
+                    # The pointwise DMA stride is a 16-bit count of 32-byte blocks.
                     buf = torch.empty_like(blocked)
                     packed_conv._launch(
-                        x, blocked, None, grad, (batch, c, h, w, o, 1, 1, 0), dw=buf
+                        x,
+                        blocked,
+                        None,
+                        grad,
+                        (batch, c, h, w, o, k, 1, k // 2),
+                        dw=buf,
                     )
                     dw = packed_conv.restore_filter(buf, weight)
         return dx, dw

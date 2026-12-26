@@ -215,10 +215,12 @@ def _features(body, coefficients, image):
                     y = _Affine.apply(
                         _point(x, b.conv1), coefficients(b.bn1), None, False
                     )
-                    # The spatial filter still uses the recipe's native backward kernels.
-                    y = _Affine.apply(
-                        pack(b.conv2(unpack(y))), coefficients(b.bn2), None, False
-                    )
+                    if b.conv2.stride == (1, 1):
+                        y = Projection.apply(y, b.conv2.weight)
+                    else:
+                        # Strided spatial filters use CANN's native input gradient.
+                        y = pack(b.conv2(unpack(y)))
+                    y = _Affine.apply(y, coefficients(b.bn2), None, False)
                     skip = x
                     if b.downsample is not None:
                         conv, norm = b.downsample
@@ -250,6 +252,19 @@ def optimize_backbone(body, block_type, coefficients):
     for layer in layers:
         for b in layer:
             if type(b) is not block_type or type(b.relu) is not nn.ReLU:
+                return
+            m = b.conv2
+            if (
+                type(m) is not nn.Conv2d
+                or m.bias is not None
+                or m.kernel_size != (3, 3)
+                or m.padding != (1, 1)
+                or m.padding_mode != "zeros"
+                or m.stride not in ((1, 1), (2, 2))
+                or m.in_channels != m.out_channels
+                or m.groups != 1
+                or m.dilation != (1, 1)
+            ):
                 return
             convs = [b.conv1, b.conv3]
             if b.downsample is not None:
