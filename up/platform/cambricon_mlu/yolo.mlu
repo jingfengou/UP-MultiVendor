@@ -1,0 +1,89 @@
+#include <bang.h>
+#include <cnrt.h>
+#include <stdint.h>
+
+namespace {
+// YOLO26s at 640: 80*80 + 40*40 + 20*20. Pad to 64 floats.
+constexpr int kAnchors = 8400, kPadded = 8448;
+__mlu_global__ void tal_candidates(const float* xy, const float* boxes, const float* valid,
+                                   float* mask, int rows, float eps) {
+    __nram__ float x[kPadded], y[kPadded], a[kPadded], b[kPadded], limit[kPadded], out[kPadded];
+    __bang_write_value(x, kPadded, 0.f);
+    __bang_write_value(y, kPadded, 0.f);
+    __memcpy(x, xy, kAnchors * sizeof(float), GDRAM2NRAM);
+    __memcpy(y, xy + kAnchors, kAnchors * sizeof(float), GDRAM2NRAM);
+    __bang_write_value(limit, kPadded, eps);
+    for (int row = taskId; row < rows; row += taskDim) {
+        if (valid[row] != 0.f) {
+            const float* box = boxes + 4 * row;
+            __bang_add_scalar(a, x, -box[0], kPadded);
+            __bang_add_scalar(b, y, -box[1], kPadded);
+            __bang_minimum(a, a, b, kPadded);
+            // Compare upper bounds via -(anchor - upper).
+            __bang_add_scalar(b, x, -box[2], kPadded);
+            __bang_mul_scalar(b, b, -1.f, kPadded);
+            __bang_minimum(a, a, b, kPadded);
+            __bang_add_scalar(b, y, -box[3], kPadded);
+            __bang_mul_scalar(b, b, -1.f, kPadded);
+            __bang_minimum(a, a, b, kPadded);
+            __bang_lt(out, limit, a, kPadded);
+        } else {
+            __bang_write_value(out, kPadded, 0.f);
+        }
+        __memcpy(mask + row * kAnchors, out, kAnchors * sizeof(float), NRAM2GDRAM);
+    }
+}
+
+} // namespace
+extern "C" void yolo_candidates(const float* xy, const float* boxes, const float* valid,
+                                float* mask, int rows, float eps, cnrtQueue_t queue) {
+    cnrtDim3_t dim = {32, 1, 1};
+    tal_candidates<<<dim, cnrtFuncTypeBlock, queue>>>(xy, boxes, valid, mask, rows, eps);
+}
+
+// FP16 SiLU after batch normalization with FP32 statistics.
+namespace {
+constexpr int N = 16384;
+__mlu_global__ void bn_silu(const half* x, const float* mean, const float* inv, const float* weight,
+                            const float* bias, half* z, half* y, int size, int c) {
+    __nram__ float a[N], m[512], s[512], w[512], h[512];
+    __nram__ half tile[2][N], out[2][N], sig[N];
+    __memcpy(m, mean, 4 * c, GDRAM2NRAM);
+    __memcpy(s, inv, 4 * c, GDRAM2NRAM);
+    __memcpy(w, weight, 4 * c, GDRAM2NRAM);
+    __memcpy(h, bias, 4 * c, GDRAM2NRAM);
+    int j = 0;
+    if (taskId * N >= size) return;
+    __memcpy_async(tile[0], x + taskId * N, 2 * ((size - taskId * N < N) ? size - taskId * N : N),
+                   GDRAM2NRAM);
+    for (int i = taskId * N; i < size; i += taskDim * N, j ^= 1) {
+        __sync();
+        int next = i + taskDim * N;
+        if (next < size)
+            __memcpy_async(tile[j ^ 1], x + next, 2 * ((size - next < N) ? size - next : N),
+                           GDRAM2NRAM);
+        half* t = tile[j];
+        int n = (size - i < N) ? size - i : N;
+
+        __bang_half2float(a, t, n);
+        __bang_cycle_sub(a, a, m, n, c);
+        __bang_cycle_mul(a, a, s, n, c);
+        __bang_cycle_mul(a, a, w, n, c);
+        __bang_cycle_add(a, a, h, n, c);
+        __bang_float2half_rn(t, a, n);
+        __sync_compute();
+        __memcpy_async(z + i, t, 2 * n, NRAM2GDRAM);
+        __bang_active_sigmoid(sig, t, n);
+        __bang_mul(out[j], sig, t, n);
+        __sync_compute();
+        __memcpy_async(y + i, out[j], 2 * n, NRAM2GDRAM);
+    }
+    __sync();
+}
+} // namespace
+extern "C" void yolo_bn_silu(const half* x, const float* mean, const float* inv,
+                             const float* weight, const float* bias, half* z, half* y, int size,
+                             int c, cnrtQueue_t queue) {
+    cnrtDim3_t dim = {32, 1, 1};
+    bn_silu<<<dim, cnrtFuncTypeBlock, queue>>>(x, mean, inv, weight, bias, z, y, size, c);
+}

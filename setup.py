@@ -68,6 +68,7 @@ def extensions():
             ("pap_rank", "cnrt"),
             ("roi_align", "cnrt"),
             ("detr", "cnrt"),
+            ("yolo", "cnrt"),
         ):
             source = f"up/platform/cambricon_mlu/{op}"
             modules.append(

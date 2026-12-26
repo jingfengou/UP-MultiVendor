@@ -36,10 +36,27 @@ class Backend(RuntimeBackend):
             from .detr_train import optimize_detr_training
 
             optimize_detr_training(model)
+        self._yolo_detection = False
+        if find_spec(__package__ + "._yolo") is not None:
+            from .yolo_train import optimize_yolo_training
+
+            self._yolo_detection = optimize_yolo_training(model)
         if find_spec(__package__ + "._bn") is not None:
             from .resnet_train import optimize_resnet_training
 
             optimize_resnet_training(model)
+
+    @property
+    def yolo_kernels(self):
+        if getattr(self, "_yolo_detection", False):
+            from . import yolo_train
+
+            return yolo_train
+        return None
+
+    def build_muon_transform(self, orthogonalize):
+        kernels = self.yolo_kernels
+        return kernels.GroupedMuon(orthogonalize) if kernels is not None else None
 
     @property
     def dataloader_pin_memory(self):
