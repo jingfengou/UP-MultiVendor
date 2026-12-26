@@ -8,6 +8,7 @@ from torch.nn import functional as F
 
 from .compiler import _get_stream, active_stream, compile_host
 from .cube_conv import convolve
+from .filter_layout import reorder
 
 _SOURCE = r"""
 #include <acl/acl.h>
@@ -324,6 +325,30 @@ def bake(module, hf32=False, *, relu=False):
     )
 
 
+def training_filter(weight, *, transpose=False):
+    blocked = reorder(weight, weight.shape, 2 if transpose else 0)
+    if blocked is not None:
+        return blocked
+    if transpose:
+        weight = weight.transpose(0, 1)
+        if weight.size(2) == 3:
+            weight = weight.flip(2, 3)
+        weight = weight.contiguous()
+    return pack_weight(weight)
+
+
+def restore_filter(blocked, weight):
+    grad = reorder(blocked, weight.shape, 1)
+    if grad is not None:
+        return grad
+    o, c, k, _ = weight.shape
+    return (
+        blocked.view(c // 8, k, k, o // 16, 16, 8)
+        .permute(3, 4, 0, 5, 1, 2)
+        .reshape_as(weight)
+    )
+
+
 class Packed(torch.autograd.Function):
     """C8 activations, original OIHW parameters, and FP32 gradient accumulation."""
 
@@ -337,7 +362,7 @@ class Packed(torch.autograd.Function):
         ):
             raise ValueError("Expected a planar FP32 convolution filter")
         ctx.shape = (len(x), c, x.size(2), x.size(3), o, k, stride, padding)
-        blocked = pack_weight(weight)
+        blocked = training_filter(weight)
         ctx.save_for_backward(x, weight, blocked)
         if bias is not None:
             if (
@@ -368,14 +393,10 @@ class Packed(torch.autograd.Function):
             _launch(x, blocked, None, g, ctx.shape, dx, dw)
         if want_input and k == 1:
             # Strided projections are sampled before entering this function.
-            transposed = pack_weight(weight.transpose(0, 1).contiguous())
+            transposed = training_filter(weight, transpose=True)
             dx = _conv(g, transposed, None, (o, c, 1, 1, 0))
         if dw is not None:
-            dw = (
-                dw.view(c // 8, k, k, o // 16, 16, 8)
-                .permute(3, 4, 0, 5, 1, 2)
-                .reshape_as(weight)
-            )
+            dw = restore_filter(dw, weight)
         if len(ctx.needs_input_grad) == 5:
             db = g.sum((0, 2, 3)).flatten() if ctx.needs_input_grad[4] else None
             return dx, dw, None, None, db

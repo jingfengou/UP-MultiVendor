@@ -133,7 +133,7 @@ class Projection(torch.autograd.Function):
             or weight.device != x.device
         ):
             raise ValueError("Expected a contiguous FP32 bottleneck projection")
-        blocked = packed_conv.pack_weight(weight)
+        blocked = packed_conv.training_filter(weight)
         ctx.save_for_backward(x, weight, blocked)
         return packed_conv._conv(x, blocked, None, (c, o, 1, 1, 0), hf32=True)
 
@@ -146,9 +146,7 @@ class Projection(torch.autograd.Function):
         with torch.npu.device(x.device):
             grad = grad.contiguous()
             if ctx.needs_input_grad[0]:
-                transposed = packed_conv.pack_weight(
-                    weight.transpose(0, 1).contiguous()
-                )
+                transposed = packed_conv.training_filter(weight, transpose=True)
                 dx = packed_conv._conv(
                     grad, transposed, None, (o, c, 1, 1, 0), hf32=True
                 )
@@ -161,5 +159,5 @@ class Projection(torch.autograd.Function):
                     packed_conv._launch(
                         x, blocked, None, grad, (batch, c, h, w, o, 1, 1, 0), dw=buf
                     )
-                    dw = buf.permute(1, 2, 0, 3).reshape_as(weight)
+                    dw = packed_conv.restore_filter(buf, weight)
         return dx, dw
