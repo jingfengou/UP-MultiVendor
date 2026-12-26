@@ -5,7 +5,7 @@ from copy import deepcopy
 import torch
 from torch import nn
 
-from up.tasks.det.plugins.yolo26.models.blocks import C2PSA, SPPF, PSABlock
+from up.tasks.det.plugins.yolo26.models.blocks import C2PSA, SPPF, C3k2, PSABlock
 from up.tasks.det.plugins.yolo26.models.network import YOLO26Network
 from up.utils.general.log_helper import default_logger as logger
 
@@ -74,6 +74,19 @@ def _encode(layer):
 
         layer.forward = pyramid
         return
+    if type(layer) is C3k2:
+        # The concatenation starts with both halves in their original order.
+        # Only the second half needs a view for the first bottleneck.
+        def branches(x):
+            stem = layer.cv1(x)
+            parts = [stem]
+            current = stem[:, stem.size(1) // 2 :]
+            for block in layer.m:
+                current = block(current)
+                parts.append(current)
+            return layer.cv2(torch.cat(parts, dim=1))
+
+        layer.forward = branches
     if type(layer) is C2PSA:
         # Split equal channel groups instead of individual channels.
         def split(x):
