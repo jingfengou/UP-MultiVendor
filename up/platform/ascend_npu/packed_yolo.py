@@ -5,12 +5,20 @@ from copy import deepcopy
 import torch
 from torch import nn
 
-from up.tasks.det.plugins.yolo26.models.blocks import C2PSA, SPPF, C3k2, PSABlock
+from up.tasks.det.plugins.yolo26.models.blocks import (
+    C2PSA,
+    SPPF,
+    C3k,
+    C3k2,
+    Concat,
+    PSABlock,
+)
 from up.tasks.det.plugins.yolo26.models.network import YOLO26Network
 from up.utils.general.log_helper import default_logger as logger
 
 from .cube_conv import build_cube
 from .packed_conv import bake, pack, unpack
+from .yolo_features import make_table, normalize, pyramid
 
 
 def _nearest(x):
@@ -25,8 +33,6 @@ def _nearest(x):
 
 def _convolution(layer):
     original = layer.forward
-    if layer.in_channels == 3:
-        return lambda image: pack(original(image))
     if (
         layer.groups != 1
         or layer.kernel_size not in ((1, 1), (3, 3))
@@ -34,9 +40,7 @@ def _convolution(layer):
         or (layer.kernel_size == (3, 3) and layer.out_channels % 32)
     ):
         return lambda features: pack(original(unpack(features)))
-    conv = bake(layer, hf32=True)
-    # C3k2 splits can be views into a wider channel dimension.
-    return lambda features: conv(features.contiguous())
+    return bake(layer, hf32=True)
 
 
 def _encode(layer):
@@ -66,14 +70,14 @@ def _encode(layer):
         _encode(layer.cv1)
         _encode(layer.cv2)
 
-        def pyramid(x):
-            levels = [unpack(layer.cv1(x))]
-            for _ in range(3):
-                levels.append(layer.m(levels[-1]))
-            return x + layer.cv2(pack(torch.cat(levels, dim=1)))
-
-        layer.forward = pyramid
+        layer.forward = lambda x: x + layer.cv2(pyramid(layer.cv1(x)))
         return
+    if type(layer) is Concat:
+        # The next pointwise projection reads both branch buffers directly.
+        layer.forward = tuple
+        return
+    if type(layer) is C3k:
+        layer.forward = lambda x: layer.cv3((layer.m(layer.cv1(x)), layer.cv2(x)))
     if type(layer) is C3k2:
         # The concatenation starts with both halves in their original order.
         # Only the second half needs a view for the first bottleneck.
@@ -84,14 +88,14 @@ def _encode(layer):
             for block in layer.m:
                 current = block(current)
                 parts.append(current)
-            return layer.cv2(torch.cat(parts, dim=1))
+            return layer.cv2(parts)
 
         layer.forward = branches
     if type(layer) is C2PSA:
         # Split equal channel groups instead of individual channels.
         def split(x):
             bypass, features = layer.cv1(x).chunk(2, dim=1)
-            return layer.cv2(torch.cat((bypass, layer.m(features)), dim=1))
+            return layer.cv2((bypass, layer.m(features)))
 
         layer.forward = split
     for child in layer.children():
@@ -118,6 +122,7 @@ def prepare_yolo(module, fallback):
     # Do not patch the original network. The fixed-layout graph shares only
     # read-only checkpoint parameters and has its own shape and anchor caches.
     try:
+        lookup = make_table(weight.device)
         shadow = deepcopy(net, {id(p): p for p in net.parameters()})
         for part in shadow.model[:-1]:
             _encode(part)
@@ -130,6 +135,7 @@ def prepare_yolo(module, fallback):
     disabled = False
 
     def run(image):
+        # Graph input uses interleaved RGB, avoiding an implicit planar copy on replay.
         nonlocal disabled
         if (
             disabled
@@ -137,18 +143,19 @@ def prepare_yolo(module, fallback):
             or torch.is_grad_enabled()
             or torch.is_autocast_enabled("npu")
             or image.device != weight.device
-            or image.shape != (8, 3, 640, 640)
+            or image.shape != (8, 640, 640, 3)
+            or image.dtype != torch.uint8
             or not torch.npu.conv.allow_hf32
         ):
-            return fallback(image)
+            return fallback(image.permute(0, 3, 1, 2))
         try:
             with torch.npu.device(image.device):
-                return shadow(module.normalize_image(image, weight.dtype))
+                return shadow(normalize(image.contiguous(), lookup))
         except (ValueError, RuntimeError) as exc:
             disabled = True
             logger.warning(
                 "Using standard YOLO26s network after packed convolution error: %s", exc
             )
-            return fallback(image)
+            return fallback(image.permute(0, 3, 1, 2))
 
     return run, packed_head

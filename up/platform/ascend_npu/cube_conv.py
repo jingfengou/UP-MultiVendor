@@ -21,7 +21,7 @@ __aicore__ inline void fence() {SetFlag<E>(EVENT_ID0);WaitFlag<E>(EVENT_ID0);}
 template<int M,int N,int K,bool HF,bool Residual=false>
 __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_ADDR Y,
                                       unsigned count,unsigned channels,unsigned H,unsigned W,unsigned st,
-                                      unsigned out,unsigned mode,GM_ADDR Skip,GM_ADDR Eye){
+                                      unsigned out,unsigned mode,GM_ADDR Skip,GM_ADDR Eye,unsigned split,unsigned pitch){
     if ASCEND_IS_AIV {return;}
     constexpr bool spatial = K == 72;
     constexpr int width = spatial ? 8 : K;
@@ -42,7 +42,7 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
     p.InitBuffer(c0,2,M*N*4);
     auto dd=d1.Get<float>();auto d=d2.Get<float>();
     GlobalTensor<float> x,w,y,bias,skip,eye;
-    if constexpr(Residual){
+    if (Residual || split){
         skip.SetGlobalBuffer((__gm__ float*)Skip);
         eye.SetGlobalBuffer((__gm__ float*)Eye);
     }
@@ -50,6 +50,7 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
     w.SetGlobalBuffer((__gm__ float*)Weights);
     y.SetGlobalBuffer((__gm__ float*)Y);
     bias.SetGlobalBuffer((__gm__ float*)Bias);
+    // A YOLO branch can be a channel view with gaps between consecutive images.
     bool relu=mode&1;
     bool add=mode&2;
     SetHF32Mode(HF && !Residual);
@@ -84,16 +85,19 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
             auto ar=a1.AllocTensor<float>(),br=b1.AllocTensor<float>();
             if constexpr (spatial) {
                 DataCopyParams cpA{(uint16_t)h,(uint16_t)wid,(uint16_t)(W-wid),0};
-                DataCopy(ar,x[item*channels*inSize+k*inSize+(sy*W+sx)*8],cpA);
+                DataCopy(ar,x[item*pitch+k*inSize+(sy*W+sx)*8],cpA);
             } else {
-                unsigned base=tail ? item*out*size+row*8+(col+k-channels)*size : item*channels*size+row*8+k*size;
+                unsigned base=tail ? item*out*size+row*8+(col+k-channels)*size : item*pitch+row*8+k*size;
+                // A projection can continue on a second feature map without a concat buffer.
+                bool side=split && k>=split;
+                if(side) base=item*(channels-split)*size+row*8+(k-split)*size;
                 if (size < 65536) {
                     DataCopyParams leftA{K/8,(uint16_t)valid,(uint16_t)(size-valid),(uint16_t)(M-valid)};
-                    if(tail)DataCopy(ar,skip[base],leftA);
+                    if(tail||side)DataCopy(ar,skip[base],leftA);
                     else DataCopy(ar,x[base],leftA);
                 } else {
                     for(int j=0;j<K/8;j++){
-                        if(tail)DataCopy(ar[j*M*8],skip[base+j*size*8],valid*8);
+                        if(tail||side)DataCopy(ar[j*M*8],skip[base+j*size*8],valid*8);
                         else DataCopy(ar[j*M*8],x[base+j*size*8],valid*8);
                     }
                 }
@@ -154,13 +158,14 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
 template<bool HF>
 void select_tile(void* stream, unsigned char*x,unsigned char*w,unsigned char*b,unsigned char*y,
                  unsigned batch,unsigned c,unsigned h,unsigned width,unsigned str,unsigned o,
-                 unsigned opt,unsigned kernel) {
-    #define GO(m,n,k) cube_conv<m,n,k,HF><<<24,nullptr,stream>>>(x,w,b,y,batch,c,h,width,str,o,opt,nullptr,nullptr)
-    if(kernel==3) {
+                 unsigned opt,unsigned kernel,unsigned char*rhs,unsigned split,unsigned pitch) {
+    #define GO(m,n,k) cube_conv<m,n,k,HF><<<24,nullptr,stream>>>(x,w,b,y,batch,c,h,width,str,o,opt,rhs,nullptr,split,pitch)
+    if(split%32) {if(o%32){GO(128,16,16);}else{GO(128,32,16);}}
+    else if(kernel==3) {
         if(o%64) {GO(112,32,72);}
         else if((h+str-1)/str<=7) {GO(64,64,72);}
         else {GO(112,64,72);}
-    } else if(c%64==0 && o%64==0) {
+    } else if(c%64==0 && o%64==0 && split%64==0) {
         if(o%128==0 && h*width<=64) {GO(64,128,64);}
         else if(o<c || o%128) {GO(128,64,64);}
         else {GO(128,128,64);}
@@ -175,14 +180,15 @@ void select_tile(void* stream, unsigned char*x,unsigned char*w,unsigned char*b,u
 
 extern "C" void packed_forward(void* stream, unsigned char*x,unsigned char*w,unsigned char*b,unsigned char*y,
                                unsigned batch,unsigned c,unsigned h,unsigned width,unsigned str,unsigned o,
-                               unsigned opt,unsigned kernel,unsigned char*skip,unsigned char*eye) {
-    if (skip) {
+                               unsigned opt,unsigned kernel,unsigned char*extra,unsigned char*eye,
+                               unsigned split,unsigned pitch) {
+    if (eye) {
         cube_conv<128,128,64,true,true><<<24,nullptr,stream>>>(
-            x,w,b,y,batch,c,h,width,str,o,opt,skip,eye);
+            x,w,b,y,batch,c,h,width,str,o,opt,extra,eye,0,pitch);
         return;
     }
-    if (opt & 4) select_tile<true>(stream,x,w,b,y,batch,c,h,width,str,o,opt,kernel);
-    else select_tile<false>(stream,x,w,b,y,batch,c,h,width,str,o,opt,kernel);
+    if (opt & 4) select_tile<true>(stream,x,w,b,y,batch,c,h,width,str,o,opt,kernel,extra,split,pitch);
+    else select_tile<false>(stream,x,w,b,y,batch,c,h,width,str,o,opt,kernel,extra,split,pitch);
 }
 """
 
@@ -192,23 +198,49 @@ def build_cube():
     return compile_kernel(
         _SOURCE,
         "packed_forward",
-        [ctypes.c_void_p] * 5 + [ctypes.c_uint32] * 8 + [ctypes.c_void_p] * 2,
+        [ctypes.c_void_p] * 5
+        + [ctypes.c_uint32] * 8
+        + [ctypes.c_void_p] * 2
+        + [ctypes.c_uint32] * 2,
     )
 
 
-def convolve(x, weight, bias, y, shape, *, hf32, relu, residual=None):
+def convolve(x, weight, bias, y, shape, *, hf32, relu, residual=None, right=None):
     """Use the packed convolution buffers. Reject unsupported shapes before launch."""
     n, c, h, w, o, k, s, p = shape
+    if c == 3 and k == 3 and hf32:
+        # The RGB input and its filter both have five explicit zero lanes.
+        c = 8
     point = (k, s, p) == (1, 1, 0) and c % 16 == o % 16 == 0
     spatial = (k, p) == (3, 1) and s in (1, 2) and c % 8 == o % 32 == 0
+    left = x.size(1) * 8
+    split = 0
+    if right is not None:
+        if not (
+            point
+            and residual is None
+            and hf32
+            and 0 < left < c
+            and left % 16 == 0
+            and right.shape == (n, (c - left) // 8, h, w, 8)
+            and right.device == x.device
+            and right.dtype == x.dtype
+            and right.is_contiguous()
+        ):
+            return False
+        split = left
+    elif c != left:
+        return False
     if (
         not (point or spatial)
         or max(h, w) > 2048
         or min(n, c, h, w, o) <= 0
         or x.device.type != "npu"
-        or x.shape != (n, c // 8, h, w, 8)
+        or x.shape != (n, left // 8, h, w, 8)
         or y.shape != (n, o // 8, (h + s - 1) // s, (w + s - 1) // s, 8)
-        or not x.is_contiguous()
+        or x.stride()[1:] != (h * w * 8, w * 8, 8, 1)
+        or x.stride(0) < left * h * w
+        or n * x.stride(0) >= 2**32
         or x.dtype != torch.float32
         or weight.device != x.device
         or y.device != x.device
@@ -230,7 +262,8 @@ def convolve(x, weight, bias, y, shape, *, hf32, relu, residual=None):
         or not y.is_contiguous()
     ):
         return False
-    skip = identity = None
+    skip = right
+    identity = None
     if residual is not None:
         skip, identity = residual
         if not (
@@ -267,5 +300,7 @@ def convolve(x, weight, bias, y, shape, *, hf32, relu, residual=None):
         k,
         skip.data_ptr() if skip is not None else None,
         identity.data_ptr() if identity is not None else None,
+        split,
+        x.stride(0),
     )
     return True

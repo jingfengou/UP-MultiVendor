@@ -133,7 +133,16 @@ def optimize_fused_inference(module):
                 or (graph_head is not head and not torch.npu.conv.allow_hf32)
             ):
                 return forward(batch)
-            return {"official_predictions": module._predict_graph(batch["img"])}
+            image = batch["img"]
+            if graph_head is not head:
+                if (
+                    image.ndim != 4
+                    or image.dtype != torch.uint8
+                    or image.shape != (8, 3, 640, 640)
+                ):
+                    return forward(batch)
+                image = image.permute(0, 2, 3, 1)
+            return {"official_predictions": module._predict_graph(image)}
 
         module.forward = detect
 

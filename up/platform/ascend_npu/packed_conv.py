@@ -213,9 +213,20 @@ def _launch(
     hf32=False,
     relu=False,
     residual=None,
+    right=None,
 ):
     if dx is None and dw is None:
-        if convolve(x, weight, bias, y, shape, hf32=hf32, relu=relu, residual=residual):
+        if convolve(
+            x,
+            weight,
+            bias,
+            y,
+            shape,
+            hf32=hf32,
+            relu=relu,
+            residual=residual,
+            right=right,
+        ):
             return
         if hf32 or residual is not None:
             # The fallback executor need not honor HF32 for blocked tensors.
@@ -238,6 +249,12 @@ def _launch(
 
 def _conv(x, weight, bias, spec, *, hf32=False, relu=False, residual=None):
     c, o, k, s, p = spec
+    right = None
+    if isinstance(x, (list, tuple)):
+        if len(x) == 2 and hf32 and k == s == 1 and x[0].size(1) % 2 == 0:
+            x, right = x
+        else:
+            x = torch.cat(x, 1)
     if k == 1 and s == 2:
         # Only even positions contribute to an unpadded 1x1 projection.
         x = x[:, :, ::2, ::2, :].contiguous()
@@ -245,8 +262,8 @@ def _conv(x, weight, bias, spec, *, hf32=False, relu=False, residual=None):
     n, groups, h, w, lanes = x.shape
     if (
         lanes != 8
-        or groups != (c + 7) // 8
-        or not x.is_contiguous()
+        or (groups + (right.size(1) if right is not None else 0)) != (c + 7) // 8
+        or (not hf32 and not x.is_contiguous())
         or x.dtype != torch.float32
         or x.device != weight.device
         or not 0 < x.numel() < 2**31
@@ -262,6 +279,7 @@ def _conv(x, weight, bias, spec, *, hf32=False, relu=False, residual=None):
         hf32=hf32,
         relu=relu,
         residual=residual,
+        right=right,
     )
     return y
 
