@@ -94,6 +94,16 @@ class Backend(RuntimeBackend):
             from .inference import prepare_detection
 
             prepare_detection(model)
+        if self.is_910b2c and any(
+            type(m).__module__ == "up.tasks.det.plugins.pap.postprocess"
+            for m in model.modules()
+        ):
+            from .grouped_nms import build_suppression, grouped_nms
+            from .proposals import rpn_proposals_aligned
+
+            if build_suppression() is not None:
+                self.native_ops.grouped_nms = grouped_nms
+                self.native_ops.rpn_proposals_aligned = rpn_proposals_aligned
 
     @property
     def yolo_kernels(self):
