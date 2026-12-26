@@ -129,7 +129,11 @@ class Backend(RuntimeBackend):
             from .resnet_train import optimize_resnet_training
             from .yolo_assign import optimize_assignment
 
-            if not self._allow_internal_format:
+            if self._allow_internal_format:
+                from .yolo_channels import optimize_channels
+
+                optimize_channels(model)
+            else:
                 optimize_resnet_training(model)
             optimize_detr_training(model)
             optimize_assignment(model)
