@@ -40,6 +40,22 @@ def _supported(head):
     return True
 
 
+def packed_predictions(head, features):
+    # Only 15 of the 16 output lanes are logical channels. Concatenating at
+    # each forward keeps optimizer parameters and checkpoint keys intact.
+    cls, loc = head.conv_cls, head.conv_loc
+    weight = F.pad(torch.cat((cls.weight, loc.weight)), (0, 0, 0, 0, 0, 0, 0, 1))
+    bias = F.pad(torch.cat((cls.bias, loc.bias)), (0, 1))
+    stem = head.conv3x3
+    predictions = []
+    for feature in features:
+        x = Packed.apply(feature, stem.weight, 1, 1, stem.bias)
+        both = Packed.apply(torch.relu(x), weight, 1, 0, bias)
+        y = unpack(both)
+        predictions.append((y[:, :3].contiguous(), y[:, 3:15].contiguous()))
+    return {"preds": predictions, "rpn_preds": predictions}
+
+
 def _forward(head, input):
     features = input["features"]
     if (
@@ -71,21 +87,7 @@ def _forward(head, input):
 
     try:
         with torch.npu.device(device):
-            # Only 15 of the 16 output lanes are logical channels. Concatenating at
-            # each forward keeps optimizer parameters and checkpoint keys intact.
-            cls, loc = head.conv_cls, head.conv_loc
-            weight = F.pad(
-                torch.cat((cls.weight, loc.weight)), (0, 0, 0, 0, 0, 0, 0, 1)
-            )
-            bias = F.pad(torch.cat((cls.bias, loc.bias)), (0, 1))
-            stem = head.conv3x3
-            predictions = []
-            for feature in features:
-                x = Packed.apply(pack(feature), stem.weight, 1, 1, stem.bias)
-                both = Packed.apply(torch.relu(x), weight, 1, 0, bias)
-                y = unpack(both)
-                predictions.append((y[:, :3].contiguous(), y[:, 3:15].contiguous()))
-            return {"preds": predictions, "rpn_preds": predictions}
+            return packed_predictions(head, (pack(x) for x in features))
     except (RuntimeError, ValueError) as exc:
         head.forward = partial(NaiveRPN.forward, head)
         logger.warning("Using standard RPN after CANN error: %s", exc)

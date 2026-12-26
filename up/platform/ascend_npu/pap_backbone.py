@@ -268,8 +268,7 @@ def _supported(net):
     return True
 
 
-def _features(net, input):
-    image = input["image"]
+def accepts_image(net, image):
     if (
         not net.training
         or not torch.is_grad_enabled()
@@ -280,18 +279,26 @@ def _features(net, input):
         or torch.npu.conv.allow_hf32
         or torch.are_deterministic_algorithms_enabled()
     ):
-        return ResNet.forward(net, input)
+        return False
     import torch_npu
 
-    if torch_npu.get_npu_format(image) not in (0, 2):
+    return torch_npu.get_npu_format(image) in (0, 2)
+
+
+def backbone_levels(net, image):
+    x = pack(net.layer0(image))
+    for stage in (net.layer1, net.layer2, net.layer3, net.layer4):
+        x = _stage(stage, x)
+        yield x
+
+
+def _features(net, input):
+    image = input["image"]
+    if not accepts_image(net, image):
         return ResNet.forward(net, input)
     try:
         with torch.npu.device(image.device):
-            x = pack(net.layer0(image))
-            outputs = []
-            for stage in (net.layer1, net.layer2, net.layer3, net.layer4):
-                x = _stage(stage, x)
-                outputs.append(unpack(x))
+            outputs = [unpack(x) for x in backbone_levels(net, image)]
             return {"features": outputs, "strides": net.get_outstrides()}
     except (ValueError, RuntimeError) as exc:
         net.forward = partial(ResNet.forward, net)
