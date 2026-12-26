@@ -123,6 +123,8 @@ def _forward(bn, input):
 
 
 def optimize_resnet_training(model):
+    from .resnet_packed_train import optimize_final_stages
+
     for trunk in model.modules():
         if not isinstance(trunk, ResNet) or list(trunk.out_layers) != [4]:
             continue
@@ -137,3 +139,4 @@ def optimize_resnet_training(model):
                 and layer.momentum is not None
             ):
                 layer.forward = partial(_forward, layer)
+        optimize_final_stages(trunk)
