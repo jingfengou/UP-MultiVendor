@@ -1,6 +1,5 @@
 # Import from third library
 import torch
-
 from up.utils.general.global_flag import ALIGNED_FLAG
 
 
@@ -15,7 +14,7 @@ def get_rois_target_levels(levels, base_scale, rois, base_level=0, minus_min_lvl
     """
     w = rois[:, 3] - rois[:, 1] + ALIGNED_FLAG.offset
     h = rois[:, 4] - rois[:, 2] + ALIGNED_FLAG.offset
-    scale = (w * h) ** 0.5
+    scale = (w * h)**0.5
     eps = 1e-6
     target_levels = (base_level + (scale / base_scale + eps).log2()).floor()
     target_levels = target_levels.to(dtype=torch.int64)
@@ -27,9 +26,7 @@ def get_rois_target_levels(levels, base_scale, rois, base_level=0, minus_min_lvl
 
 
 def map_rois_to_level(levels, base_scale, rois, base_level=0, minus_min_lvl=False):
-    target_lvls = get_rois_target_levels(
-        levels, base_scale, rois, base_level, minus_min_lvl
-    )
+    target_lvls = get_rois_target_levels(levels, base_scale, rois, base_level, minus_min_lvl)
     rois_by_level, rois_ix_by_level = [], []
     if minus_min_lvl:
         min_lvl = min(levels)
@@ -39,7 +36,7 @@ def map_rois_to_level(levels, base_scale, rois, base_level=0, minus_min_lvl=Fals
         rois_by_level.append(rois[ix])
         rois_ix_by_level.append(ix)
     map_from_inds = torch.cat(rois_ix_by_level)
-    map_back_inds = torch.zeros((rois.shape[0],), dtype=torch.int64, device=rois.device)
+    map_back_inds = torch.zeros((rois.shape[0], ), dtype=torch.int64, device=rois.device)
     seq_inds = torch.arange(rois.shape[0], device=rois.device)
     map_back_inds[map_from_inds] = seq_inds
     return rois_by_level, map_back_inds
