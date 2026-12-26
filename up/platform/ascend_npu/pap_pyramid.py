@@ -12,6 +12,7 @@ from up.utils.general.log_helper import default_logger as logger
 
 from . import pap_backbone, pap_rpn
 from .packed_conv import Packed
+from .pap_upsample import upsample_add
 from .subsample import subsample_packed
 
 
@@ -64,13 +65,7 @@ def _levels(neck, features):
     for i in reversed(range(4)):
         x = lateral[i]
         if i < 3:
-            # A nearest-neighbour 2x resize followed by an add needs no
-            # intermediate image. Broadcast one value over each 2x2 block.
-            upper = lateral[i + 1]
-            n, c, h, w, r = upper.shape
-            x = (
-                x.view(n, c, h, 2, w, 2, r) + upper.view(n, c, h, 1, w, 1, r)
-            ).reshape_as(x)
+            x = upsample_add(x, lateral[i + 1])
             lateral[i] = x
         levels.append(_conv(getattr(neck, f"p{i + 2}_conv"), x))
     levels.reverse()
