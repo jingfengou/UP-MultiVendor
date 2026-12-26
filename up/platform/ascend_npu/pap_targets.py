@@ -193,6 +193,105 @@ def _sampling_streams(device):
     return tuple(torch.npu.Stream(device=device) for _ in range(8))
 
 
+_COMPACT = r"""
+#include "kernel_operator.h"
+using namespace AscendC;
+namespace {
+template <HardEvent E>
+__aicore__ inline void barrier() {
+    SetFlag<E>(EVENT_ID0);
+    WaitFlag<E>(EVENT_ID0);
+}
+}
+__global__ __aicore__ void pap_compact(GM_ADDR positive, GM_ADDR negative,
+                                       GM_ADDR col, GM_ADDR output, uint32_t width) {
+    constexpr uint32_t tile = 8192;
+    uint32_t id = GetBlockIdx();
+    GlobalTensor<uint8_t> valid;
+    valid.SetGlobalBuffer((__gm__ uint8_t*)(id % 2 ? negative : positive) + id / 2 * width);
+    GlobalTensor<int32_t> src, dst;
+    src.SetGlobalBuffer((__gm__ int32_t*)col + (id % 2) * width);
+    dst.SetGlobalBuffer((__gm__ int32_t*)output + id * width);
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> ub;
+    pipe.InitBuffer(ub, 12 * tile);
+    auto x = ub.Get<uint8_t>();
+    auto bits = x[tile];
+    auto vals = x[2 * tile].ReinterpretCast<half>();
+    auto index = x[4 * tile].ReinterpretCast<int32_t>();
+    auto picked = x[8 * tile].ReinterpretCast<int32_t>();
+    uint32_t write = 0;
+    for (uint32_t start = 0; start < width; start += tile) {
+        uint32_t n = min(tile, width - start);
+        if (start) barrier<HardEvent::V_MTE2>();
+        DataCopy(x,valid[start],n);
+        DataCopy(index,src[start],n);
+        barrier<HardEvent::MTE2_V>();
+        Cast(vals,x,RoundMode::CAST_NONE,n);
+        PipeBarrier<PIPE_V>();
+        CompareScalar(bits,vals,half(0),CMPMODE::GT,(n+255)/256*256);
+        PipeBarrier<PIPE_V>();
+        if (start) barrier<HardEvent::MTE3_V>();
+        uint64_t count = 0;
+        GatherMask(picked,index,bits.ReinterpretCast<uint32_t>(),true,n,{1,1,8,0},count);
+        barrier<HardEvent::V_MTE3>();
+        if (count && count <= n) {
+            DataCopyExtParams copy{1,static_cast<uint32_t>(count*4),0,0,0};
+            DataCopyPad(dst[write],picked,copy);
+            write += count;
+        }
+    }
+}
+extern "C" void compact(void* stream, unsigned char* p, unsigned char* n,
+                        unsigned char* idx, unsigned char* out, uint32_t batch, uint32_t width) {
+    pap_compact<<<batch*2, nullptr, stream>>>(p,n,idx,out,width);
+}
+"""
+
+
+@lru_cache(maxsize=1)
+def _build_compact():
+    return compile_kernel(
+        _COMPACT, "compact", [ctypes.c_void_p] * 5 + [ctypes.c_uint32] * 2
+    )
+
+
+def _compact(positive, negative):
+    batch, width = positive.shape
+    if (
+        positive.device.type != "npu"
+        or not 0 < batch <= 24
+        or not 0 < width <= 131072
+        or width % 64
+        or not positive.is_contiguous()
+        or not negative.is_contiguous()
+        or torch.npu.get_device_name(positive.device) != "Ascend910B2C"
+    ):
+        return None
+    import torch_npu
+
+    if any(torch_npu.get_npu_format(x) not in (0, 2) for x in (positive, negative)):
+        return None
+    kernel = _build_compact()
+    if kernel is None:
+        return None
+    with torch.npu.device(positive.device):
+        columns = torch.arange(2 * width, dtype=torch.int32, device=positive.device)
+        table = torch.empty(
+            (2 * batch, width), dtype=torch.int32, device=positive.device
+        )
+        kernel(
+            active_stream(),
+            positive.data_ptr(),
+            negative.data_ptr(),
+            columns.data_ptr(),
+            table.data_ptr(),
+            batch,
+            width,
+        )
+        return table
+
+
 def _sample(matches, sampler):
     # Issue randperm in UP's image/positive/negative order, using the same device RNG.
     pos, neg = matches >= 0, matches == -1
@@ -201,7 +300,6 @@ def _sample(matches, sampler):
     max_pos = int(limit * sampler.positive_percent)
     sizes = []
     starts = []
-    offset = 0
     runtime = get_runtime()
     current = torch.npu.current_stream(matches.device)
     streams = _sampling_streams(matches.device)
@@ -216,15 +314,27 @@ def _sample(matches, sampler):
                 issued += 1
             else:
                 q = torch.arange(total, device=matches.device)
-            starts.append((q, offset))
-            offset += total
+            starts.append((q, total))
     # Compact the candidate table while independent permutations run. The
     # consumer waits for all the streams before reading the selected indices.
-    candidates = torch.cat((pos, neg), 1).nonzero()
+    table = _compact(pos, neg)
+    if table is None:
+        candidates = torch.cat((pos, neg), 1).nonzero()
     for stream in streams[:issued]:
         current.wait_stream(stream)
-    starts = [q + base for q, base in starts]
-    return candidates.index_select(0, torch.cat(starts)), sizes
+    # GatherMask emits positive and negative columns into fixed-width rows.
+    # The nonzero fallback uses the same random draws and variable row lengths.
+    offset = 0
+    indices = []
+    width = matches.size(1)
+    for q, total in starts:
+        indices.append(q + offset)
+        offset += total if table is None else width
+    linear = torch.cat(indices)
+    if table is None:
+        return candidates.index_select(0, linear), sizes
+    columns = table.view(-1).index_select(0, linear).long()
+    return torch.stack((linear // (2 * width), columns), 1), sizes
 
 
 def rpn_targets(anchors, inputs, matcher, sampler):
