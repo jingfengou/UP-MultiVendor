@@ -27,8 +27,23 @@ class Backend(RuntimeBackend):
             self.device
         )
 
+    @property
+    def use_fused_inference(self):
+        return self.purpose == "inference" and self.is_mlu590
+
+    def optimize_fused_inference(self, module, *, options=None):
+        if self.use_fused_inference:
+            from .inference import optimize_fused_inference
+
+            optimize_fused_inference(module)
+
     def optimize_model(self, model):
         if not self.is_mlu590:
+            return
+        if self.purpose == "inference":
+            from .inference import prepare_detr_inference
+
+            prepare_detr_inference(model)
             return
         if self.purpose != "training":
             return
