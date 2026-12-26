@@ -2,6 +2,7 @@
 
 import ctypes
 import os
+import platform
 import shutil
 import subprocess
 import sysconfig
@@ -60,14 +61,24 @@ def compile_kernel(source, name, argtypes):
     return launch
 
 
-def compile_host(source, name, *, pytorch=False):
+def compile_host(source, name, *, pytorch=False, opdev=False):
     """Build against the CANN toolkit and, if needed, the active PyTorch ABI."""
     home = os.getenv("ASCEND_HOME_PATH") or os.getenv("ASCEND_TOOLKIT_HOME")
     if not home:
         return None
     flags = [f"-I{home}/include"]
     libs = [f"-L{home}/lib64", "-lascendcl"]
-    if pytorch:
+    if opdev:
+        # The standalone operator executor exports the pre-C++11 libstdc++ ABI.
+        flags.extend(
+            [
+                "-D_GLIBCXX_USE_CXX11_ABI=0",
+                f"-I{home}/include/aclnn",
+                f"-I{home}/{platform.machine()}-linux/pkg_inc",
+            ]
+        )
+        libs.extend(["-lacl_op_compiler", "-lacl_op_executor"])
+    elif pytorch:
         import torch_npu
 
         pt = Path(torch.__file__).parent

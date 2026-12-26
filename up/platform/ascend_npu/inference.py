@@ -76,7 +76,9 @@ def optimize_fused_inference(module):
         def features(image):
             return forward({"image": image})["features"][0]
 
-        module._feature_graph = _Replay(module, features)
+        from .packed_resnet import prepare_classifier
+
+        module._feature_graph = _Replay(module, prepare_classifier(module, features))
 
         def classify(batch):
             return {
