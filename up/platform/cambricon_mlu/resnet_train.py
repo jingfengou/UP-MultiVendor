@@ -5,6 +5,7 @@ from torch import nn
 
 from up.models.backbones.resnet import Bottleneck, ResNet
 from up.tasks.cls.models.heads.cls_head import BaseClsHead
+from up.tasks.cls.models.postprocess.cls_postprocess import BaseClsPostProcess
 
 from . import _bn, _resnet
 
@@ -148,6 +149,31 @@ class _TrainingStage(nn.Sequential):
         return x
 
 
+class _TrainingTop1(BaseClsPostProcess):
+    """Keep the count on the device so nonzero() cannot stall the backward pass."""
+
+    def __init__(self, source):
+        nn.Module.__init__(self)
+        self.prefix = source.prefix
+        self.cls_loss = source.cls_loss
+        self.multilabel = source.multilabel
+
+    def get_acc(self, logits, targets):
+        if (
+            logits.device.type != "mlu"
+            or logits.ndim != 2
+            or logits.dtype != torch.float32
+            or targets.shape != logits.shape[:1]
+            or not targets.numel()
+        ):
+            return super().get_acc(logits, targets)
+        valid = targets.ne(-1)
+        match = logits.topk(1, dim=1).indices.flatten().eq(targets)
+        hits = (match & valid).float().sum().reshape(1)
+        count = valid.float().sum().clamp_min_(1)
+        return hits.mul_(torch.full_like(count, 100.0) / count)
+
+
 def optimize_resnet_training(model):
     """Leave detection backbones, frozen norms and other depths untouched."""
     if not hasattr(_bn, "train_forward") or not any(
@@ -170,3 +196,11 @@ def optimize_resnet_training(model):
         net.to(memory_format=torch.channels_last)
         for i, stage in enumerate(stages, 1):
             setattr(net, f"layer{i}", _TrainingStage(*stage))
+        post = getattr(model, "post_process", None)
+        if (
+            type(post) is BaseClsPostProcess
+            and post.training
+            and not post.multilabel
+            and _no_hooks(post)
+        ):
+            model.post_process = _TrainingTop1(post)
