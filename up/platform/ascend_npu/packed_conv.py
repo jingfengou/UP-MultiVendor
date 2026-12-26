@@ -7,6 +7,7 @@ import torch
 from torch.nn import functional as F
 
 from .compiler import _get_stream, active_stream, compile_host
+from .pointwise import project
 
 _SOURCE = r"""
 #include <acl/acl.h>
@@ -154,7 +155,14 @@ def pack_weight(weight):
     )
 
 
-def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False):
+def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False, relu=False):
+    if (
+        dx is None
+        and dw is None
+        and not hf32
+        and project(x, weight, bias, y, shape, relu)
+    ):
+        return
     launch = build_conv()
     if launch is None:
         raise RuntimeError("CANN operator executor unavailable")
@@ -167,9 +175,11 @@ def _launch(x, weight, bias, y, shape, dx=None, dw=None, *, hf32=False):
         status = launch(*args, workspace.data_ptr(), status, *shape, int(hf32))
     if status:
         raise RuntimeError(f"CANN packed convolution {shape} failed ({status})")
+    if relu:
+        y.relu_()
 
 
-def _conv(x, weight, bias, spec, *, hf32=False):
+def _conv(x, weight, bias, spec, *, hf32=False, relu=False):
     n, groups, h, w, lanes = x.shape
     c, o, k, s, p = spec
     if (
@@ -182,11 +192,11 @@ def _conv(x, weight, bias, spec, *, hf32=False):
     ):
         raise ValueError("Incompatible CANN activation layout")
     y = x.new_empty((n, o // 8, (h + 2 * p - k) // s + 1, (w + 2 * p - k) // s + 1, 8))
-    _launch(x, weight, bias, y, (n, c, h, w, o, k, s, p), hf32=hf32)
+    _launch(x, weight, bias, y, (n, c, h, w, o, k, s, p), hf32=hf32, relu=relu)
     return y
 
 
-def bake(module, hf32=False):
+def bake(module, hf32=False, *, relu=False):
     import torch_npu
 
     weight = module.weight
@@ -220,4 +230,6 @@ def bake(module, hf32=False):
     ):
         raise ValueError("Unsupported packed filter")
     spec = c, o, k, module.stride[0], module.padding[0]
-    return partial(_conv, weight=pack_weight(weight), bias=bias, spec=spec, hf32=hf32)
+    return partial(
+        _conv, weight=pack_weight(weight), bias=bias, spec=spec, hf32=hf32, relu=relu
+    )

@@ -246,7 +246,9 @@ def prepare_classifier(net, fallback):
         for layer in (net.layer1, net.layer2, net.layer3, net.layer4):
             for b in layer:
                 proj = bake(b.downsample[0]) if b.downsample is not None else None
-                blocks.append((bake(b.conv1), bake(b.conv2), bake(b.conv3), proj))
+                blocks.append(
+                    (bake(b.conv1, relu=True), bake(b.conv2), bake(b.conv3), proj)
+                )
     except ValueError:
         return fallback
 
@@ -279,7 +281,7 @@ def prepare_classifier(net, fallback):
                 pool(active_stream(), first.data_ptr(), z.data_ptr(), len(image) * 8)
                 for a, b, c, proj in blocks:
                     skip = z if proj is None else proj(z)
-                    value = c(torch.relu_(b(torch.relu_(a(z)))))
+                    value = c(torch.relu_(b(a(z))))
                     if value.shape != skip.shape:
                         raise RuntimeError("Unexpected residual shape")
                     z = torch.empty_like(value)
