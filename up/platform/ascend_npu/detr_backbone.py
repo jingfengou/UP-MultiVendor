@@ -14,6 +14,7 @@ from up.utils.general.log_helper import default_logger as logger
 from .compiler import active_stream, compile_kernel
 from .cube_conv import build_cube
 from .detr_projection import Projection, build_gradient
+from .detr_stem import stem
 from .packed_conv import build_conv, pack, unpack
 from .subsample import subsample_packed
 
@@ -210,7 +211,7 @@ def _features(body, coefficients, image):
         return fallback(image)
     try:
         with torch.npu.device(image.device):
-            x = pack(body.maxpool(body.relu(body.bn1(body.conv1(image)))))
+            x = pack(stem(body, image, coefficients))
             for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
                 for b in layer:
                     y = _Affine.apply(
