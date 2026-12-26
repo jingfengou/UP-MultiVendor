@@ -68,6 +68,23 @@ class _Replay:
         return self.output.clone()
 
 
+def _nearest2x(layer, image):
+    if (
+        image.device.type != "npu"
+        or image.ndim != 4
+        or not image.is_contiguous()
+        or image.dtype != torch.float32
+        or torch.is_grad_enabled()
+    ):
+        return nn.Upsample.forward(layer, image)
+    n, c, h, w = image.shape
+    return (
+        image.view(n, c, h, 1, w, 1)
+        .expand(n, c, h, 2, w, 2)
+        .reshape(n, c, 2 * h, 2 * w)
+    )
+
+
 def optimize_fused_inference(module):
     """The caller has already loaded the checkpoint and fused trainable BN."""
     forward = module.forward
@@ -92,6 +109,14 @@ def optimize_fused_inference(module):
         if not head.end2end:
             return
         head.export = True
+        for layer in module.network.modules():
+            if (
+                type(layer) is nn.Upsample
+                and layer.mode == "nearest"
+                and layer.scale_factor == 2.0
+                and not layer.recompute_scale_factor
+            ):
+                layer.forward = partial(_nearest2x, layer)
 
         def predictions(image):
             return forward({"img": image})["official_predictions"]
