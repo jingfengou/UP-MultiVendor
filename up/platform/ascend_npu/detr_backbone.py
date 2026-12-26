@@ -196,7 +196,8 @@ def _features(body, coefficients, image):
         or image.ndim != 4
         or image.shape[1] != 3
         or not 0 < len(image) <= 8
-        or min(image.shape[2:]) < 32
+        # Avoid a one-pixel last stage, where CANN changes its reduction order.
+        or min(image.shape[2:]) < 64
         or max(image.shape[2:]) > 1536
         or torch.is_autocast_enabled("npu")
         or not torch.npu.conv.allow_hf32
