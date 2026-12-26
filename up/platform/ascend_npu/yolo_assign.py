@@ -1,5 +1,7 @@
 """Contiguous candidate indices for the Ascend YOLO26 detection heads."""
 
+from copy import copy
+
 import torch
 from torch.nn import functional as F
 
@@ -15,6 +17,8 @@ from up.tasks.det.plugins.yolo26.models.model import YOLO26ForUP
 class _FlatAssign(TaskAlignedAssigner):
     """Use one ordered list of offsets for both the confidence and IoU tables."""
 
+    _shared = None
+
     def assign(self, scores, boxes, anchors, labels, targets, valid):
         from .yolo_owner import assign
 
@@ -23,13 +27,7 @@ class _FlatAssign(TaskAlignedAssigner):
             return result
         return super().assign(scores, boxes, anchors, labels, targets, valid)
 
-    def _sparse_metrics(
-        self, scores, boxes, anchors, class_ids, targets, valid, expanded, kernels=None
-    ):
-        if scores.device.type != "npu" or kernels is not None:
-            return super()._sparse_metrics(
-                scores, boxes, anchors, class_ids, targets, valid, expanded, kernels
-            )
+    def _candidates(self, anchors, class_ids, targets, valid, expanded):
         x, y = anchors.unbind(-1)
         left, top, right, bottom = expanded.unbind(-1)
         inside = (x - left[..., None]) > self.eps
@@ -41,12 +39,42 @@ class _FlatAssign(TaskAlignedAssigner):
         # Linear offsets preserve the image, target, anchor traversal order.
         mask = inside & valid.bool()
         offsets = mask.flatten().nonzero().flatten().contiguous()
-        target = offsets // mask.size(2)
-        image = target // mask.size(1)
-        anchor = offsets - target * mask.size(2) + image * mask.size(2)
+        batch, count, points = mask.shape
+        if points == 8400 and 0 < batch <= 48 and 0 < count <= 256:
+            # Divide by 8,400 = 16 * 525. Dropping four bits preserves floor
+            # division and leaves an exactly representable FP32 integer.
+            # Check both boundaries in int32 to correct reciprocal rounding.
+            q = offsets.int()
+            target = ((q >> 4).float() / 525.0).int()
+            target -= (target * points > q).int()
+            target += (target * points + points <= q).int()
+            base = torch.arange(batch, device=q.device, dtype=torch.int32)
+            starts = base[:, None].expand(-1, count).reshape(-1) * points
+            anchor = q - target * points + starts.index_select(0, target)
+        else:
+            target = offsets // points
+            image = target // count
+            anchor = offsets - target * points + image * points
         labels = class_ids.flatten().index_select(0, target)
-        confidence = scores.flatten().index_select(0, anchor * self.classes + labels)
         actual = targets.reshape(-1, 4).index_select(0, target)
+        row = anchor.long() * self.classes + labels
+        return inside, offsets, anchor, row, actual
+
+    def _sparse_metrics(
+        self, scores, boxes, anchors, class_ids, targets, valid, expanded, kernels=None
+    ):
+        if scores.device.type != "npu" or kernels is not None:
+            return super()._sparse_metrics(
+                scores, boxes, anchors, class_ids, targets, valid, expanded, kernels
+            )
+        if self._shared:
+            inside, offsets, anchor, row, actual = self._shared[0]
+        else:
+            data = self._candidates(anchors, class_ids, targets, valid, expanded)
+            if self._shared is not None:
+                self._shared.append(data)
+            inside, offsets, anchor, row, actual = data
+        confidence = scores.flatten().index_select(0, row)
         predicted = boxes.reshape(-1, 4).index_select(0, anchor)
         iou = complete_iou(actual, predicted).squeeze(-1).clamp_(0).to(boxes.dtype)
         metric = confidence.pow(0.5) * iou.pow(6.0)
@@ -86,7 +114,7 @@ class _PositiveLoss(DetectionLoss):
             a.classes, a.strides, a.stride_ratio, a.topk, a.final_topk, sparse=True
         )
 
-    def __call__(self, predictions, batch, geometry=None):
+    def __call__(self, predictions, batch, geometry=None, candidates=None):
         if predictions["scores"].device.type != "npu":
             return super().__call__(predictions, batch, geometry)
         losses = torch.zeros(3, device=self.device)
@@ -97,7 +125,11 @@ class _PositiveLoss(DetectionLoss):
         anchors, strides, size, labels, boxes, valid = geometry
         left, right = distances.chunk(2, dim=-1)
         predicted_boxes = torch.cat((anchors - left, anchors + right), dim=-1)
-        target_boxes, target_scores, foreground = self.assigner(
+        assigner = self.assigner
+        if candidates is not None:
+            assigner = copy(assigner)
+            assigner._shared = candidates
+        target_boxes, target_scores, foreground = assigner(
             scores.detach().sigmoid(),
             (predicted_boxes.detach() * strides).type(boxes.dtype),
             anchors * strides,
@@ -156,8 +188,12 @@ class _SharedLoss(EndToEndLoss):
         if layout(first) != layout(second):
             return super().__call__(predictions, batch)
         geometry = self.one2many.geometry(first, batch)
-        many, _ = self.one2many(first, batch, geometry)
-        one, metrics = self.one2one(second, batch, geometry)
+        a, b = self.one2many.assigner, self.one2one.assigner
+        # A per-call buffer never outlives these two heads or their batch.
+        same = (a.classes, a.stride_ratio, a.eps) == (b.classes, b.stride_ratio, b.eps)
+        candidates = [] if same and a.strides == b.strides else None
+        many, _ = self.one2many(first, batch, geometry, candidates)
+        one, metrics = self.one2one(second, batch, geometry, candidates)
         return many * self.o2m + one * self.o2o, metrics
 
 
