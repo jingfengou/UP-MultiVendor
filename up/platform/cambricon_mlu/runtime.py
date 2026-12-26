@@ -1,5 +1,6 @@
 """Cambricon MLU runtime entry selected by runtime.platform=cambricon_mlu."""
 
+import gc
 import warnings
 from importlib.util import find_spec
 
@@ -16,6 +17,11 @@ if torch.__version__.split("+")[0] == "2.11.0" and find_spec("torch_mlu") is not
     _tested_mlu_version = torch_mlu.__version__.split("+")[0] == "1.33.1"
     if _tested_mlu_version and find_spec(__package__ + "._sampling") is not None:
         from ._sampling import randperm_prefix as _randperm_prefix
+
+
+def _freeze_annotations(worker_id):
+    # Called once in the data worker after seeding. New objects still use ordinary GC.
+    gc.freeze()
 
 
 class Backend(RuntimeBackend):
@@ -36,6 +42,18 @@ class Backend(RuntimeBackend):
             from .inference import optimize_fused_inference
 
             optimize_fused_inference(module)
+
+    def optimize_train_loader(self, loader):
+        if self.purpose != "training" or not self.is_mlu590:
+            return
+        from up.tasks.det.plugins.detr.data.data_builder import DetrLoader
+
+        # Spawned workers would otherwise rescan the full COCO annotation graph
+        # during an epoch, stalling other ranks at their next collective.
+        if isinstance(loader, DetrLoader):
+            data = loader.loader
+            if data.num_workers and data.worker_init_fn is None:
+                data.worker_init_fn = _freeze_annotations
 
     def optimize_model(self, model):
         if not self.is_mlu590:
