@@ -22,6 +22,22 @@ class Backend(RuntimeBackend):
     """Use torch_mlu for device management and CNCL for collectives."""
 
     @property
+    def is_mlu590(self):
+        return _tested_mlu_version and "MLU590" in self.module.get_device_name(
+            self.device
+        )
+
+    def optimize_model(self, model):
+        if not self.is_mlu590:
+            return
+        if self.purpose != "training":
+            return
+        if find_spec(__package__ + "._bn") is not None:
+            from .resnet_train import optimize_resnet_training
+
+            optimize_resnet_training(model)
+
+    @property
     def dataloader_pin_memory(self):
         return False
 
