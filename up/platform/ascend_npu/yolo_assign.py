@@ -13,6 +13,8 @@ from up.tasks.det.plugins.yolo26.models.loss import (
 )
 from up.tasks.det.plugins.yolo26.models.model import YOLO26ForUP
 
+from .yolo_bce import classification_loss
+
 
 class _FlatAssign(TaskAlignedAssigner):
     """Use one ordered list of offsets for both the confidence and IoU tables."""
@@ -138,7 +140,10 @@ class _PositiveLoss(DetectionLoss):
             valid,
         )
         normalizer = max(target_scores.sum(), 1)
-        losses[1] = self.bce(scores, target_scores.to(scores.dtype)).sum() / normalizer
+        losses[1] = (
+            classification_loss(self.bce, scores, target_scores.to(scores.dtype))
+            / normalizer
+        )
         # Gather before the stride and distance arithmetic on the positive rows.
         positive = foreground.reshape(-1).nonzero().reshape(-1).contiguous()
         if len(positive):
