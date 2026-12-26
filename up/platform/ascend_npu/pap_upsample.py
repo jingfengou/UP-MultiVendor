@@ -6,6 +6,7 @@ from functools import lru_cache
 import torch
 
 from .compiler import active_stream, compile_kernel
+from .subsample import _plain_grid
 
 _SOURCE = r"""
 #include "kernel_operator.h"
@@ -75,12 +76,10 @@ class _Add(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad):
         n, c, h, w, k = grad.shape
-        import torch_npu
-
-        if torch.is_grad_enabled() or torch_npu.get_npu_format(grad) not in (0, 2):
+        src = grad.contiguous()
+        if torch.is_grad_enabled() or not _plain_grid(src):
             return grad, grad.reshape(n, c, h // 2, 2, w // 2, 2, k).sum((3, 5))
         with torch.npu.device(grad.device):
-            src = grad.contiguous()
             out = grad.new_empty((n, c, h // 2, w // 2, k))
             _build()(active_stream(), src.data_ptr(), out.data_ptr(), w)
         return grad, out
