@@ -67,6 +67,7 @@ def extensions():
             ("rpn", "mluops"),
             ("pap_rank", "cnrt"),
             ("roi_align", "cnrt"),
+            ("resnet", "cnrt"),
             ("detr", "cnrt"),
             ("yolo", "cnrt"),
         ):

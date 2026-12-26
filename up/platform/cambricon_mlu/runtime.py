@@ -56,7 +56,10 @@ class Backend(RuntimeBackend):
             from .yolo_train import optimize_yolo_training
 
             self._yolo_detection = optimize_yolo_training(model)
-        if find_spec(__package__ + "._bn") is not None:
+        if (
+            find_spec(__package__ + "._bn") is not None
+            and find_spec(__package__ + "._resnet") is not None
+        ):
             from .resnet_train import optimize_resnet_training
 
             optimize_resnet_training(model)

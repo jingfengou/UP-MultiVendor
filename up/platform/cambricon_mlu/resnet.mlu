@@ -1,0 +1,39 @@
+#include <bang.h>
+#include <cnrt.h>
+namespace {
+constexpr int kWidth = 16384;
+__mlu_global__ void add_relu(float* out, const float* src, const float* skip, int n) {
+    __nram__ float a[3][kWidth], b[3][kWidth], zero[kWidth];
+    __bang_write_value(zero, kWidth, 0.f);
+    // Rotate three buffers so that reads, compute and writes overlap.
+    int pos[3], len[3];
+    int load = 0, calc = 2, save = 1;
+    int chunks = (n + kWidth - 1) / kWidth;
+    for (int i = taskId; i < chunks + 2 * taskDim; i += taskDim) {
+        if (i >= 2 * taskDim) __memcpy_async(out + pos[save], a[save], len[save] * 4, NRAM2GDRAM);
+        if (i < chunks) {
+            int p = i * kWidth;
+            int w = n - p < kWidth ? n - p : kWidth;
+            pos[load] = p;
+            len[load] = w;
+            __memcpy_async(a[load], src + p, w * 4, GDRAM2NRAM);
+            __memcpy_async(b[load], skip + p, w * 4, GDRAM2NRAM);
+        }
+        if (i >= taskDim && i < chunks + taskDim) {
+            const int w = (len[calc] + 63) / 64 * 64;
+            __bang_add(a[calc], a[calc], b[calc], w);
+            __bang_maximum(a[calc], a[calc], zero, w);
+        }
+        __sync();
+        int t = save;
+        save = calc;
+        calc = load;
+        load = t;
+    }
+}
+} // namespace
+extern "C" void residual_f32(float* out, const float* a, const float* b, int n,
+                             cnrtQueue_t stream) {
+    cnrtDim3_t dim = {32, 1, 1};
+    add_relu<<<dim, cnrtFuncTypeBlock, stream>>>(out, a, b, n);
+}

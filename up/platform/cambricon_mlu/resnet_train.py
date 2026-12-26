@@ -6,7 +6,23 @@ from torch import nn
 from up.models.backbones.resnet import Bottleneck, ResNet
 from up.tasks.cls.models.heads.cls_head import BaseClsHead
 
-from . import _bn
+from . import _bn, _resnet
+
+
+class _ResidualReLU(torch.autograd.Function):
+    """Keep the original final BN reduction and fuse only the two pointwise operations."""
+
+    @staticmethod
+    def forward(ctx, x, skip):
+        out = _resnet.residual_relu(x, skip)
+        ctx.save_for_backward(out)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad):
+        (out,) = ctx.saved_tensors
+        dy = torch.ops.aten.threshold_backward(grad, out, 0)
+        return dy, dy
 
 
 class _TrainBNReLU(torch.autograd.Function):
@@ -92,6 +108,13 @@ class _TrainingBlock(Bottleneck):
         y = _activate(self.conv2(y), self.norm2)
         y = self.norm3(self.conv3(y))
         skip = self.downsample(x) if self.downsample is not None else x
+        if (
+            y.shape == skip.shape
+            and y.is_contiguous(memory_format=torch.channels_last)
+            and skip.is_contiguous(memory_format=torch.channels_last)
+            and 0 < y.numel() < 2**31 - 16385
+        ):
+            return _ResidualReLU.apply(y, skip)
         return self.relu(y.add_(skip))
 
 
