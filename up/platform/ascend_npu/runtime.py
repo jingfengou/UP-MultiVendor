@@ -17,6 +17,12 @@ class _Stride2Subsample(torch.autograd.Function):
     def forward(ctx, x):
         h, w = x.shape[2], x.shape[3]
         ctx.hw = (h, w)
+        from .subsample import sample
+
+        result = sample(x)
+        ctx.tiled = result is not None
+        if ctx.tiled:
+            return result
         ph, pw = h & 1, w & 1
         if ph or pw:
             x = F.pad(x, (0, pw, 0, ph))
@@ -27,6 +33,10 @@ class _Stride2Subsample(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_out):
         h, w = ctx.hw
+        if ctx.tiled and not torch.is_grad_enabled():
+            from .subsample import restore
+
+            return restore(grad_out, h, w)
         n, c, ho, wo = grad_out.shape
         dx = torch.stack((grad_out, torch.zeros_like(grad_out)), dim=-1).reshape(
             n, c, ho, wo * 2
