@@ -112,8 +112,12 @@ class Backend(RuntimeBackend):
                 self.native_ops.rpn_proposals_aligned = rpn_proposals_aligned
             if self.purpose == "training":
                 from .pap_loss import optimize_pap_loss
+                from .pap_targets import build_iou, roi_targets, rpn_targets
 
                 optimize_pap_loss(model)
+                if build_iou() is not None:
+                    self.native_ops.rpn_targets = rpn_targets
+                    self.native_ops.roi_targets = roi_targets
 
     @property
     def yolo_kernels(self):

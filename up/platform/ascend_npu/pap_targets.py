@@ -1,0 +1,293 @@
+"""Batched FP32 target assignment for aligned PAP training on Ascend 910B2C."""
+
+import ctypes
+from functools import lru_cache
+
+import torch
+from torch.nn import functional as F
+from torch.nn.utils.rnn import pad_sequence
+
+from up.runtime import get_runtime
+from up.tasks.det.models.utils.bbox_helper import bbox2offset, normalize_offset
+from up.utils.general.global_flag import ALIGNED_FLAG
+
+from .compiler import compile_kernel
+from .overlap import overlap
+
+_SOURCE = r"""
+#include "kernel_operator.h"
+using namespace AscendC;
+
+namespace {
+constexpr uint32_t tile = 2048;
+template <HardEvent E>
+__aicore__ inline void barrier() {
+    SetFlag<E>(EVENT_ID0);
+    WaitFlag<E>(EVENT_ID0);
+}
+}
+
+// Coordinates are planar, GT records have eight FP32 words including a validity flag.
+// One block processes the same candidates against all GT boxes of one image.
+__global__ __aicore__ void pap_iou(
+    GM_ADDR coords, GM_ADDR groundTruth, GM_ADDR output,
+    uint32_t perImage, uint32_t width, uint32_t count) {
+    uint32_t id = GetBlockIdx();
+    uint32_t batch = id / (width / tile);
+    uint32_t start = (id % (width / tile)) * tile;
+    GlobalTensor<float> boxes, gt, result;
+    boxes.SetGlobalBuffer((__gm__ float*)coords + batch * perImage * 4 * width + start);
+    gt.SetGlobalBuffer((__gm__ float*)groundTruth + batch * count * 8);
+    result.SetGlobalBuffer((__gm__ float*)output + batch * count * width + start);
+    TPipe pipe;
+    TBuf<TPosition::VECCALC> storage;
+    pipe.InitBuffer(storage, (8 * tile + count * 8) * sizeof(float));
+    auto x1 = storage.Get<float>();
+    auto y1 = x1[tile];
+    auto x2 = x1[2 * tile];
+    auto y2 = x1[3 * tile];
+    auto area = x1[4 * tile];
+    auto w = x1[5 * tile];
+    auto h = x1[6 * tile];
+    auto tmp = x1[7 * tile];
+    auto g = x1[8 * tile];
+    DataCopy(g, gt, count * 8);
+    DataCopy(x1,boxes,tile);
+    DataCopy(y1,boxes[width],tile);
+    DataCopy(x2,boxes[2 * width],tile);
+    DataCopy(y2,boxes[3 * width],tile);
+    barrier<HardEvent::MTE2_V>();
+    barrier<HardEvent::MTE2_S>();
+    // Match the inclusive-coordinate arithmetic in ascend_npu.overlap.
+    Sub(w,x2,x1,tile);
+    Adds(w,w,1.0f,tile);
+    Sub(h,y2,y1,tile);
+    Adds(h,h,1.0f,tile);
+    Mul(area,w,h,tile);
+    for (uint32_t i = 0; i < count; ++i) {
+        if (i) barrier<HardEvent::MTE3_V>();
+        if (g.GetValue(i*8+4) == 0.0f) {
+            Duplicate(h,0.0f,tile);
+        } else {
+            const float left=g.GetValue(i*8), top=g.GetValue(i*8+1);
+            const float right=g.GetValue(i*8+2), bottom=g.GetValue(i*8+3);
+            const float size=(right-left+1.0f)*(bottom-top+1.0f);
+            Mins(w,x2,right,tile);
+            Maxs(tmp,x1,left,tile);
+            Sub(w,w,tmp,tile);
+            Adds(w,w,1.0f,tile);
+            Maxs(w,w,0.0f,tile);
+            Mins(h,y2,bottom,tile);
+            Maxs(tmp,y1,top,tile);
+            Sub(h,h,tmp,tile);
+            Adds(h,h,1.0f,tile);
+            Maxs(h,h,0.0f,tile);
+            Mul(w,w,h,tile);
+            Adds(tmp,area,size,tile);
+            Sub(tmp,tmp,w,tile);
+            Maxs(tmp,tmp,1.0f,tile);
+            Div(h,w,tmp,tile);
+        }
+        barrier<HardEvent::V_MTE3>();
+        DataCopy(result[i*width],h,tile);
+    }
+}
+extern "C" void batch_iou(void* stream, unsigned char* coords, unsigned char* gt,
+                           unsigned char* out, uint32_t perImage, uint32_t batch,
+                           uint32_t width, uint32_t count) {
+    pap_iou<<<batch*(width/tile), nullptr, stream>>>(coords,gt,out,perImage,width,count);
+}
+"""
+
+
+@lru_cache(maxsize=1)
+def build_iou():
+    return compile_kernel(
+        _SOURCE, "batch_iou", [ctypes.c_void_p] * 4 + [ctypes.c_uint32] * 4
+    )
+
+
+def _ground_truth(images):
+    gt = pad_sequence(images, batch_first=True)
+    if not gt.size(1):
+        gt = gt.new_zeros((len(images), 1, 5))
+    valid = (gt[..., 2:4] - gt[..., :2] + ALIGNED_FLAG.offset > 1).all(-1)
+    # Preserve filter_by_size ordering, including holes inside an image.
+    width = gt.size(1)
+    order = (torch.arange(width, device=gt.device) + (~valid).long() * width).argsort(1)
+    return gt.gather(1, order[..., None].expand_as(gt)), valid.gather(1, order)
+
+
+def _supported(boxes, inputs):
+    images = inputs["gt_bboxes"]
+    if not images or not len(boxes) or ALIGNED_FLAG.offset != 0:
+        return False
+    return (
+        boxes.device.type == "npu"
+        and boxes.dtype == torch.float32
+        and all(
+            g.device == boxes.device
+            and g.dtype == boxes.dtype
+            and g.ndim == 2
+            and g.size(1) == 5
+            for g in images
+        )
+    )
+
+
+def _ious(boxes, gt, valid):
+    batch, count = gt.shape[:2]
+    n = boxes.size(1)
+    width = n + (-n) % 2048
+    if (
+        count > 256
+        or batch * width * count > 128 * 1024**2
+        or batch * (width // 2048) > 65535
+    ):
+        return None
+    coords = F.pad(boxes[..., :4].transpose(1, 2).contiguous(), (0, width - n))
+    packed = F.pad(torch.cat((gt[..., :4], valid[..., None].float()), -1), (0, 3))
+    result = boxes.new_empty(batch, count, width)
+    with torch.npu.device(boxes.device):
+        stream = torch.npu.current_stream()
+        stream.synchronize()
+        build_iou()(
+            stream,
+            coords.data_ptr(),
+            packed.data_ptr(),
+            result.data_ptr(),
+            int(len(boxes) > 1),
+            batch,
+            width,
+            count,
+        )
+    return result[..., :n]
+
+
+def _match(boxes, gt, valid, regions, matcher):
+    scores = _ious(boxes, gt, valid)
+    if scores is None:
+        return None
+    best, indices = scores.max(1)
+    pos = best > matcher.positive_iou_thresh
+    if matcher.allow_low_quality_match:
+        low = (scores >= scores.amax(2, keepdim=True) - 1e-3) & valid[..., None]
+        if matcher.low_quality_thresh > 0:
+            low &= scores > matcher.low_quality_thresh
+        pos |= low.any(1)
+    matches = torch.where(
+        pos, indices, torch.where(best < matcher.negative_iou_thresh, -1, -2)
+    )
+    if regions is not None:
+        for image, ignore in enumerate(regions):
+            if ignore is None or not ignore.numel():
+                continue
+            candidates = boxes[0 if len(boxes) == 1 else image]
+            iof = overlap(candidates, ignore, "IoF")
+            ignored = iof.amax(1) > matcher.ignore_iou_thresh
+            matches[image].masked_fill_(ignored & (matches[image] < 0), -2)
+    return matches
+
+
+def _sample(matches, sampler):
+    # Issue randperm in UP's image/positive/negative order, using the same device RNG.
+    pos, neg = matches >= 0, matches == -1
+    counts = torch.stack((pos.sum(1), neg.sum(1)), 1).tolist()
+    limit = sampler.batch_size
+    max_pos = int(limit * sampler.positive_percent)
+    sizes = []
+    starts = []
+    offset = 0
+    runtime = get_runtime()
+    for p, n in counts:
+        sizes.append(min(max_pos, p))
+        for total, keep in [(p, max_pos), (n, limit - sizes[-1])]:
+            if total > keep:
+                q = runtime.randperm_prefix(total, keep, matches.device)
+            else:
+                q = torch.arange(total, device=matches.device)
+            starts.append(q + offset)
+            offset += total
+    candidates = torch.cat((pos, neg), 1).nonzero()
+    return candidates.index_select(0, torch.cat(starts)), sizes
+
+
+def rpn_targets(anchors, inputs, matcher, sampler):
+    if not _supported(anchors, inputs) or not 0 < sampler.positive_percent < 1:
+        return None
+    gt, valid = _ground_truth(inputs["gt_bboxes"])
+    matches = _match(anchors[None], gt, valid, inputs.get("gt_ignores"), matcher)
+    if matches is None:
+        return None
+    pairs, sizes = _sample(matches, sampler)
+    image, column = pairs.unbind(1)
+    positive = column < len(anchors)
+    b, indices = pairs[positive].unbind(1)
+    matched = matches[b, indices]
+    cls = torch.full_like(matches, -1)
+    labels = torch.zeros_like(column)
+    loc = anchors.new_zeros((*matches.shape, 4))
+    if len(indices):
+        selected = gt[b, matched]
+        labels[positive] = selected[:, 4].long().clamp_max(1)
+        loc[b, indices] = bbox2offset(anchors[indices], selected[:, :4])
+        inputs.setdefault("_pap_targets", {})["rpn"] = (b, selected[:, :4])
+    cls[image, column % len(anchors)] = labels
+    sampled = cls >= 0
+    return (
+        cls,
+        loc,
+        sampled,
+        sampled & (matches >= 0),
+        list(indices.split(sizes)),
+        list(matched.split(sizes)),
+    )
+
+
+def roi_targets(proposals, inputs, matcher, normalize):
+    batch = len(inputs["gt_bboxes"])
+    if not _supported(proposals, inputs) or len(proposals) % batch:
+        return None
+    rows = proposals.reshape(batch, -1, proposals.size(1))
+    expected = torch.arange(batch, device=rows.device, dtype=rows.dtype)[:, None]
+    if not torch.equal(rows[..., 0], expected.expand_as(rows[..., 0])):
+        return None
+    gt, valid = _ground_truth(inputs["gt_bboxes"])
+    boxes = torch.cat((rows[..., 1:5], gt[..., :4]), 1)
+    bounds = []
+    for info in inputs["image_info"]:
+        h, w = info[:2]
+        dw, dh = info[6:8] if len(info) > 6 else (0, 0)
+        bounds.append([w + dw, h + dh] * 2)
+    boxes = torch.minimum(boxes.clamp_min_(0), boxes.new_tensor(bounds)[:, None])
+    matches = _match(boxes, gt, valid, inputs.get("gt_ignores"), matcher)
+    if matches is None:
+        return None
+    matches[:, rows.size(1) :].masked_fill_(~valid, -2)
+    pos = matches >= 0
+    sizes = pos.sum(1).tolist()
+    pairs = torch.cat((pos, matches == -1), 1).nonzero()
+    image, column = pairs.unbind(1)
+    chosen = boxes[image, column % boxes.size(1)]
+    rois = torch.cat((image.float()[:, None], chosen), 1)
+    positive = (column < boxes.size(1)).nonzero().flatten()
+    b, indices = pairs.index_select(0, positive).unbind(1)
+    matched = matches[b, indices]
+    pos_boxes = chosen.index_select(0, positive)
+    selected = gt[b, matched]
+    labels = image.new_zeros(len(image))
+    targets = boxes.new_zeros((len(image), 4))
+    weights = targets.clone()
+    pos_labels = selected[:, 4].long()
+    if len(indices):
+        inputs.setdefault("_pap_targets", {})["roi"] = (b, selected[:, :4])
+        labels[positive] = pos_labels
+        delta = bbox2offset(pos_boxes, selected[:, :4])
+        targets[positive] = normalize_offset(
+            delta, normalize["means"], normalize["stds"]
+        )
+        weights[positive] = 1
+    record = list(
+        zip(*(v.split(sizes) for v in (indices, matched, pos_boxes, pos_labels)))
+    )
+    return record, rois, labels, targets, weights
