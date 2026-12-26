@@ -104,6 +104,10 @@ class Backend(RuntimeBackend):
             if build_suppression() is not None:
                 self.native_ops.grouped_nms = grouped_nms
                 self.native_ops.rpn_proposals_aligned = rpn_proposals_aligned
+            if self.purpose == "training":
+                from .pap_loss import optimize_pap_loss
+
+                optimize_pap_loss(model)
 
     @property
     def yolo_kernels(self):
