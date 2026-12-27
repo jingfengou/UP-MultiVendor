@@ -315,4 +315,7 @@ def optimize_pap_loss(model):
         return
     for module in model.modules():
         if type(getattr(module, "pap_loss", None)) is ParameterizedAPLoss:
+            from .pap_quality import optimize_quality
+
             module.pap_loss = _AscendAPLoss(module.pap_loss)
+            optimize_quality(module)
