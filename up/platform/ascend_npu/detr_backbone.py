@@ -1,7 +1,7 @@
 """DETR's C8 training path. Keep frozen affine transforms after each convolution."""
 
 from collections import OrderedDict
-from functools import partial
+from functools import lru_cache, partial
 
 import torch
 from torch import nn
@@ -57,6 +57,60 @@ def _point(x, conv):
     return Projection.apply(x, conv.weight)
 
 
+def _stage_path(body, coefficients, image):
+    x = pack(stem(body, image, coefficients))
+    branch = x
+    last = body.layer4[-1]
+    for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
+        for b in layer:
+            y = _Affine.apply(_point(x, b.conv1), coefficients(b.bn1), None, False)
+            if b.conv2.stride == (1, 1):
+                y = Projection.apply(y, b.conv2.weight)
+            else:
+                # Strided spatial filters use CANN's native input gradient.
+                y = pack(b.conv2(unpack(y)))
+            y = _Affine.apply(y, coefficients(b.bn2), None, False)
+            skip = branch
+            if b.downsample is not None:
+                conv, norm = b.downsample
+                skip = _Affine.apply(_point(skip, conv), coefficients(norm), None, True)
+            y = _point(y, b.conv3)
+            if b is last:
+                x = _Affine.apply(y, coefficients(b.bn3), skip, False)
+            else:
+                x, branch = _Fork.apply(y, coefficients(b.bn3), skip)
+    return unpack(x)
+
+
+@lru_cache(maxsize=8)
+def _backbone_streams(device):
+    return tuple(torch.npu.Stream(device=device) for _ in range(3))
+
+
+def _split_batch(body, coefficients, image):
+    # This trunk uses only frozen statistics. Keep every image intact, and
+    # leave the transformer, dropout and losses on the full original batch.
+    main = torch.npu.current_stream(image.device)
+    streams = _backbone_streams(image.device)
+    for module in body.modules():
+        if type(module) is FrozenBatchNorm2d:
+            coefficients(module)
+    for stream in streams:
+        stream.wait_stream(main)
+    parts = []
+    try:
+        for stream, chunk in zip((main, *streams), image.chunk(4), strict=True):
+            with torch.npu.stream(stream):
+                chunk.record_stream(stream)
+                part = _stage_path(body, coefficients, chunk)
+                part.record_stream(main)
+                parts.append(part)
+    finally:
+        for stream in streams:
+            main.wait_stream(stream)
+    return torch.cat(parts)
+
+
 def _features(body, coefficients, image):
     fallback = partial(IntermediateLayerGetter.forward, body)
     if (
@@ -81,32 +135,24 @@ def _features(body, coefficients, image):
         return fallback(image)
     try:
         with torch.npu.device(image.device):
-            x = pack(stem(body, image, coefficients))
-            branch = x
-            last = body.layer4[-1]
-            for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
-                for b in layer:
-                    y = _Affine.apply(
-                        _point(x, b.conv1), coefficients(b.bn1), None, False
-                    )
-                    if b.conv2.stride == (1, 1):
-                        y = Projection.apply(y, b.conv2.weight)
-                    else:
-                        # Strided spatial filters use CANN's native input gradient.
-                        y = pack(b.conv2(unpack(y)))
-                    y = _Affine.apply(y, coefficients(b.bn2), None, False)
-                    skip = branch
-                    if b.downsample is not None:
-                        conv, norm = b.downsample
-                        skip = _Affine.apply(
-                            _point(skip, conv), coefficients(norm), None, True
-                        )
-                    y = _point(y, b.conv3)
-                    if b is last:
-                        x = _Affine.apply(y, coefficients(b.bn3), skip, False)
-                    else:
-                        x, branch = _Fork.apply(y, coefficients(b.bn3), skip)
-            return OrderedDict([("0", unpack(x))])
+            if (
+                len(image) == 8
+                and min(image.shape[-2:]) >= 512
+                and image.is_contiguous()
+                and not image.requires_grad
+                and torch.npu.get_device_name(image.device) == "Ascend910B2C"
+                and not any(
+                    m._forward_hooks
+                    or m._forward_pre_hooks
+                    or m._backward_hooks
+                    or m._backward_pre_hooks
+                    for m in body.modules()
+                )
+            ):
+                output = _split_batch(body, coefficients, image)
+            else:
+                output = _stage_path(body, coefficients, image)
+            return OrderedDict([("0", output)])
     except (ValueError, RuntimeError) as exc:
         body.forward = fallback
         logger.warning("Using standard DETR backbone after projection error: %s", exc)
