@@ -154,6 +154,21 @@ def optimize_pap_pyramid(model):
             and getattr(net.roi_head.forward, "func", None) is pap_rpn._forward
             and _supported(net.neck)
         ):
+            # Build the optional C8 kernels with the rest of the pyramid. Each
+            # cached builder owns its fallback. No example batch is consumed.
+            from .filter_layout import _kernel as build_layout
+            from .pap_targets import _build_compact as build_compact
+            from .pap_upsample import _build as build_upsample
+            from .subsample import _packed_kernel as build_sample
+
+            for build in (
+                build_layout,
+                build_sample,
+                build_merge,
+                build_upsample,
+                build_compact,
+            ):
+                build()
             net.forward = partial(_forward, net)
             optimize_pool(net)
             children = tuple(net.children())
