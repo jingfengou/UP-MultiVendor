@@ -132,6 +132,8 @@ override@:
     kwargs:
       num_topk: 100000
       positive_chunk_size: 128
+  # Match the PAP author's PseudoSampler. GT is a target, never an extra RoI.
+  base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.add_gt_as_proposals: false
   base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.sampler: {type: keep_all}
   base.net.bbox_head.kwargs.cfg.class_activation: sigmoid
   base.net.bbox_head_post_process.type: pap_bbox_post

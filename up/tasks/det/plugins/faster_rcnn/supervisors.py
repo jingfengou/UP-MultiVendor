@@ -16,7 +16,10 @@ from up.utils.general.registry_factory import BBOX_SUPERVISOR_REGISTRY
 
 @BBOX_SUPERVISOR_REGISTRY.register("faster")
 class BboxSupervisor:
-    def __init__(self, bbox_normalize, matcher, sampler):
+    def __init__(self, bbox_normalize, matcher, sampler, add_gt_as_proposals=True):
+        if not isinstance(add_gt_as_proposals, bool):
+            raise TypeError("add_gt_as_proposals must be a bool")
+        self.add_gt_as_proposals = add_gt_as_proposals
         self.normalize = bbox_normalize
         self.matcher = build_matcher(matcher)
         self.sampler = build_roi_sampler(sampler)
@@ -31,7 +34,13 @@ class BboxSupervisor:
         ):
             assign = getattr(get_runtime().native_ops, "roi_targets", None)
             if assign is not None:
-                targets = assign(proposals, input, self.matcher, self.normalize)
+                targets = assign(
+                    proposals,
+                    input,
+                    self.matcher,
+                    self.normalize,
+                    add_gt_as_proposals=self.add_gt_as_proposals,
+                )
                 if targets is not None:
                     return targets
         chunks, labels, targets, weights, record = [], [], [], [], []
@@ -42,9 +51,9 @@ class BboxSupervisor:
         for image, gt in enumerate(input["gt_bboxes"]):
             boxes = proposals[proposals[:, 0] == image, 1:5]
             gt, _ = filter_by_size(gt, 1)
-            boxes = clip_bbox(
-                torch.cat((boxes, gt[:, :4])).float(), input["image_info"][image]
-            )
+            if self.add_gt_as_proposals:
+                boxes = torch.cat((boxes, gt[:, :4]))
+            boxes = clip_bbox(boxes.float(), input["image_info"][image])
             if boxes.shape[0] == 0:
                 record.append(None)
                 continue

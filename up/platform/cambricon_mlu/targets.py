@@ -103,7 +103,7 @@ def rpn_targets(anchors, inputs, matcher, sampler):
     )
 
 
-def roi_targets(proposals, inputs, matcher, normalize):
+def roi_targets(proposals, inputs, matcher, normalize, *, add_gt_as_proposals=True):
     batch = len(inputs["gt_bboxes"])
     if (
         not _supported(proposals, inputs)
@@ -120,17 +120,21 @@ def roi_targets(proposals, inputs, matcher, normalize):
         gt, valid = cache["ground_truth"]
     else:
         gt, valid = _ground_truth(inputs["gt_bboxes"])
-    if gt.size(0) * gt.size(1) * (rows.size(1) + gt.size(1)) > 8 * 1024**2:
+    count = rows.size(1) + (gt.size(1) if add_gt_as_proposals else 0)
+    if gt.size(0) * gt.size(1) * count > 8 * 1024**2:
         return None
-    boxes = torch.cat((rows[..., 1:5], gt[..., :4]), 1)
+    boxes = rows[..., 1:5]
+    if add_gt_as_proposals:
+        boxes = torch.cat((boxes, gt[..., :4]), 1)
     bounds = []
     for info in inputs["image_info"]:
         h, w = info[:2]
         dw, dh = info[6:8] if len(info) > 6 else (0, 0)
         bounds.append([w + dw, h + dh] * 2)
-    boxes = torch.minimum(boxes.clamp_min_(0), boxes.new_tensor(bounds)[:, None])
+    boxes = torch.minimum(boxes.clamp_min(0), boxes.new_tensor(bounds)[:, None])
     matches = _match(boxes, gt, valid, inputs.get("gt_ignores"), matcher)
-    matches[:, rows.size(1) :].masked_fill_(~valid, -2)
+    if add_gt_as_proposals:
+        matches[:, rows.size(1) :].masked_fill_(~valid, -2)
     pos = matches >= 0
     sizes = pos.sum(1).tolist()
     pairs = torch.cat((pos, matches == -1), 1).nonzero()

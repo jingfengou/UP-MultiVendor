@@ -197,6 +197,10 @@ jobs:
           for platform in ("metax_cuda", "cambricon_mlu"):
               path, = Path(platform, "runs/pap").glob("*/final_policy.yaml")
               cfg = yaml.safe_load(path.read_text())
+              pre = next(m for m in cfg["net"] if m["name"] == "bbox_head_pre_process")
+              sampling = pre["kwargs"]["cfg"]["bbox_supervisor"]["kwargs"]
+              assert sampling["sampler"]["type"] == "keep_all"
+              assert sampling["add_gt_as_proposals"] is False
               assert cfg["runtime"]["platform"] == platform
               assert cfg["runtime"]["expected_world_size"] == 4
               assert cfg["dataset"]["train"]["batch_sampler"]["kwargs"]["batch_size"] == 16
