@@ -14,6 +14,7 @@ from . import pap_backbone, pap_rpn
 from .packed_conv import Packed
 from .pap_overlap import assignment_stream, optimize_assignment
 from .pap_pool import optimize_pool, project_pair
+from .pap_pyramid_grad import build_merge, split
 from .pap_upsample import upsample_add
 from .subsample import subsample_packed
 
@@ -111,10 +112,18 @@ def _forward(model, input):
             )
             features = pap_backbone.backbone_levels(model.backbone, image)
             levels = _levels(model.neck, features)
+            # RPN consumes C8. ROIAlign consumes contiguous pixels. Merge
+            # their two gradients in one pass on the two largest levels.
+            if build_merge() is not None:
+                pairs = [
+                    split(x) if x.size(2) in (64, 128) else (x, _channels_last(x))
+                    for x in levels
+                ]
+                levels, pixels = map(list, zip(*pairs, strict=True))
+            else:
+                pixels = [_channels_last(x) for x in levels]
             output = pap_rpn.packed_predictions(model.roi_head, levels)
-            # ROIAlign consumes contiguous pixels. Preserve the public NCHW
-            # dimensions and restore ordinary features before any later stage.
-            output["features"] = [_channels_last(x) for x in levels]
+            output["features"] = pixels
             output["strides"] = model.neck.get_outstrides()
     except (RuntimeError, ValueError) as exc:
         model.forward = partial(ModelHelper.forward, model)
