@@ -51,7 +51,8 @@ __global__ __aicore__ void bn_silu(GM_ADDR X,GM_ADDR Y,GM_ADDR G,GM_ADDR M,GM_AD
     SetFlag<HardEvent::MTE2_V>(0);WaitFlag<HardEvent::MTE2_V>(0);
     Adds(iv,iv,eps,c);
     Sqrt(iv,iv,c);
-    Duplicate(one,1.f,c);
+    // Reuse a 64-lane vector of ones instead of filling a full activation tile.
+    Duplicate(one,1.f,512);
     Div(iv,one,iv,c);
     for(int i=0;i<2;++i)SetFlag<HardEvent::MTE3_MTE2>(i);
     // Repeat one 16-channel vector into four adjacent 64-byte segments.
@@ -65,18 +66,21 @@ __global__ __aicore__ void bn_silu(GM_ADDR X,GM_ADDR Y,GM_ADDR G,GM_ADDR M,GM_AD
         auto pre=pics[3*L*id],post=pre[L],up=post[L];
         auto ab=sum[id*128]; auto mb=ab[64];
         WaitFlag<HardEvent::MTE3_MTE2>(id);
+        // Start the sigmoid while loading the input and the upstream gradient.
         DataCopy(post,y[i*L],L);
+        SetFlag<HardEvent::MTE2_V>(id);WaitFlag<HardEvent::MTE2_V>(id);
         DataCopy(up,g[i*L],L);
         DataCopy(pre,x[i*L],L);
-        SetFlag<HardEvent::MTE2_V>(id);WaitFlag<HardEvent::MTE2_V>(id);
+        SetFlag<HardEvent::MTE2_V>(id);
         Cast(a,post,RoundMode::CAST_NONE,L);
-        Cast(f,up,RoundMode::CAST_NONE,L);
         Muls(t,a,-1.f,L);
         Exp(t,t,L);
         Adds(t,t,1.f,L);
-        Duplicate(u,1.f,L);
-        Div(t,u,t,L);
-        Sub(u,u,t,L);
+        BinaryRepeatParams rep(1,1,1,8,0,8);
+        Div(t,one,t,64,L/64,rep);
+        Sub(u,one,t,64,L/64,rep);
+        WaitFlag<HardEvent::MTE2_V>(id);
+        Cast(f,up,RoundMode::CAST_NONE,L);
         Mul(u,a,u,L);
         Adds(u,u,1.f,L);
         Mul(t,t,u,L);
