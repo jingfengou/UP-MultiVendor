@@ -66,6 +66,15 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
         unsigned y0=spatial ? (t/tilesN/cols%rows)*tileH : 0;
         unsigned x0=spatial ? (t/tilesN%cols)*tileW : 0;
         unsigned validH=(oh-y0<tileH?oh-y0:tileH),validW=(ow-x0<tileW?ow-x0:tileW);
+        if constexpr(spatial && M==112 && N==64 && !Depth) {
+            // A last tile shorter than 49 would serialize every consecutive Mmad.
+            // Move the boundary left so the final two tiles each have 49 or more pixels.
+            const unsigned tail=ow%M;
+            if(ow>M && tail && tail<=48){
+                if(x0+tail==ow){x0=ow-64;validW=64;}
+                else if(x0+M+tail==ow)validW=M+tail-64;
+            }
+        }
         unsigned col=(t%tilesN)*N;
         unsigned row=spatial ? y0*ow+x0 : (t/tilesN%rows)*M;
         unsigned valid=spatial ? validH*validW : (size-row<M?size-row:M);
