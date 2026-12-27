@@ -54,6 +54,8 @@ __global__ __aicore__ void bn_silu(GM_ADDR X,GM_ADDR Y,GM_ADDR G,GM_ADDR M,GM_AD
     Duplicate(one,1.f,c);
     Div(iv,one,iv,c);
     for(int i=0;i<2;++i)SetFlag<HardEvent::MTE3_MTE2>(i);
+    // Repeat one 16-channel vector into four adjacent 64-byte segments.
+    UnaryRepeatParams spread(1,1,2,0);
     unsigned turn=0,jobs=batch*(area/R)*(c/16);
     for(unsigned i=GetBlockIdx();i<jobs;i+=GetBlockNum()){
         unsigned channel=(i/(area/R))%(c/16)*16;
@@ -82,10 +84,10 @@ __global__ __aicore__ void bn_silu(GM_ADDR X,GM_ADDR Y,GM_ADDR G,GM_ADDR M,GM_AD
         Cast(post,f,RoundMode::CAST_RINT,L);
         Cast(a,pre,RoundMode::CAST_NONE,L);
         Cast(f,post,RoundMode::CAST_NONE,L);
-        for(int j=0;j<4;++j) Adds(mb[16*j],mu[channel],0.f,16);
+        Adds(mb,mu[channel],0.f,16,4,spread);
         BinaryRepeatParams stride(1,1,1,8,8,0);
         Sub(a,a,mb,64,L/64,stride);
-        for(int j=0;j<4;++j) Adds(mb[16*j],iv[channel],0.f,16);
+        Adds(mb,iv[channel],0.f,16,4,spread);
         Mul(a,a,mb,64,L/64,stride);
         Mul(a,a,f,L);
         sum16<R>(a);
@@ -145,6 +147,7 @@ __global__ __aicore__ void bn_silu_dx(GM_ADDR X,GM_ADDR G,GM_ADDR Mean,GM_ADDR V
     Muls(v,dw,-1.f,c);
     Div(v,v,std,c);
     for(int i=0;i<2;++i)SetFlag<HardEvent::MTE3_MTE2>(i);
+    UnaryRepeatParams spread(1,1,2,0);
     uint32_t turn=0,prev=~0u;
     BinaryRepeatParams rep(1,1,1,8,8,0);
     for(unsigned i=GetBlockIdx();i<n*c*area/L;i+=GetBlockNum()){
@@ -154,11 +157,9 @@ __global__ __aicore__ void bn_silu_dx(GM_ADDR X,GM_ADDR G,GM_ADDR Mean,GM_ADDR V
         WaitFlag<HardEvent::MTE3_MTE2>(id);
         DataCopy(h,x[i*L],L);DataCopy(k,g[i*L],L);
         if(ch!=prev){
-            for(int j=0;j<4;++j){
-                Adds(r[16*j],v[ch],0.f,16);
-                Adds(s[16*j],u[ch],0.f,16);
-                Adds(t[16*j],scale[ch],0.f,16);
-            }
+            Adds(r,v[ch],0.f,16,4,spread);
+            Adds(s,u[ch],0.f,16,4,spread);
+            Adds(t,scale[ch],0.f,16,4,spread);
             prev=ch;
         }
         SetFlag<HardEvent::MTE2_V>(id);WaitFlag<HardEvent::MTE2_V>(id);
