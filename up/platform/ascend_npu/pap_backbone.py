@@ -31,14 +31,14 @@ template<unsigned R> __aicore__ inline void reduce8(const LocalTensor<float>& v)
 }
 template<int Mode, unsigned Rows>
 __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR AB,
-                                    GM_ADDR DX,GM_ADDR SK,GM_ADDR Partial,unsigned parts,unsigned c,unsigned area){
+                                    GM_ADDR DX,GM_ADDR SK,GM_ADDR Partial,GM_ADDR Second,unsigned parts,unsigned c,unsigned area){
     constexpr unsigned Count=Rows*8, L=Count+64;
     TPipe pipe;
     TBuf<TPosition::VECCALC> mem;
     pipe.InitBuffer(mem,(8*L+2*c)*4+2*(Count/8));
     auto buf=mem.Get<float>();
     auto ab=buf[8*L];auto flags=ab[2*c].ReinterpretCast<uint8_t>();
-    GlobalTensor<float> x,dy,coeff,dx,skip,part;
+    GlobalTensor<float> x,dy,coeff,dx,skip,part,other;
     GlobalTensor<uint8_t> mask;
     x.SetGlobalBuffer((__gm__ float*)X);
     dy.SetGlobalBuffer((__gm__ float*)DY);
@@ -46,6 +46,7 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
     coeff.SetGlobalBuffer((__gm__ float*)AB);
     dx.SetGlobalBuffer((__gm__ float*)DX);
     skip.SetGlobalBuffer((__gm__ float*)SK);
+    if constexpr(Mode==3) other.SetGlobalBuffer((__gm__ float*)Second);
     part.SetGlobalBuffer((__gm__ float*)Partial);
     DataCopy(ab,coeff,2*c);
     unsigned take=area>=Rows?Rows:area;
@@ -70,11 +71,13 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
         WaitFlag<HardEvent::MTE3_MTE2>(id);
         DataCopyPad(a,x[offset],read,pad);
         DataCopyPad(g,dy[offset],read,pad);
+        if constexpr(Mode==3) DataCopyPad(y,other[offset],read,pad);
         if constexpr(Mode){
             unsigned pos=(offset/(area*8))*pitch+(offset%(area*8))/8;
             DataCopyPad(bits,mask[pos],masks,maskPad);
         }
         SetFlag<HardEvent::MTE2_V>(id);WaitFlag<HardEvent::MTE2_V>(id);
+        if constexpr(Mode==3) Add(g,g,y,Count);
         Sub(a,a,ab[ch],64,Count/64,broad);
         if constexpr (Mode){
             Select(z,bits,g,0.f,SELMODE::VSEL_TENSOR_SCALAR_MODE,Count);
@@ -90,7 +93,7 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
         reduce8<Rows/2>(g);
         SetFlag<HardEvent::V_MTE3>(id);WaitFlag<HardEvent::V_MTE3>(id);
         DataCopyPad(dx[offset],y,write);
-        if constexpr(Mode==2)DataCopyPad(skip[offset],z,write);
+        if constexpr(Mode>=2)DataCopyPad(skip[offset],z,write);
         DataCopy(part[t*8],a,8);
         DataCopy(part[parts*c+t*8],g,8);
         SetFlag<HardEvent::MTE3_MTE2>(id);
@@ -98,10 +101,10 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
     for(int i=0;i<2;++i)WaitFlag<HardEvent::MTE3_MTE2>(i);
 }
 extern "C" void papgrad(void* stream,unsigned char* x,unsigned char* dy,unsigned char* out,
-             unsigned char* ab,unsigned char* dx,unsigned char* skip,unsigned char* p,
+             unsigned char* ab,unsigned char* dx,unsigned char* skip,unsigned char* p,unsigned char* other,
              unsigned chunks,unsigned c,unsigned area,unsigned mode){
-#define GO(m,r) pap_dx<m,r><<<48,nullptr,stream>>>(x,dy,out,ab,dx,skip,p,chunks,c,area)
-    if(mode==0){GO(0,512);}else if(mode==1){GO(1,512);}else{GO(2,512);}
+#define GO(m,r) pap_dx<m,r><<<48,nullptr,stream>>>(x,dy,out,ab,dx,skip,p,other,chunks,c,area)
+    if(mode==0){GO(0,512);}else if(mode==1){GO(1,512);}else if(mode==2){GO(2,512);}else{GO(3,512);}
 #undef GO
 }
 """
@@ -110,13 +113,13 @@ extern "C" void papgrad(void* stream,unsigned char* x,unsigned char* dy,unsigned
 @lru_cache(maxsize=1)
 def _build_grad():
     return compile_kernel(
-        _GRAD, "papgrad", [ctypes.c_void_p] * 8 + [ctypes.c_uint32] * 4
+        _GRAD, "papgrad", [ctypes.c_void_p] * 9 + [ctypes.c_uint32] * 4
     )
 
 
 class _FixedStats(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, x, weight, bias, mean, var, eps, skip, activate):
+    def forward(ctx, x, weight, bias, mean, var, eps, skip, activate, fork):
         n, groups, h, w, _ = x.shape
         if n != 16 or w != h or h not in (16, 32, 64, 128) or not 0 < groups <= 256:
             raise ValueError("Unsupported PAP feature grid")
@@ -139,21 +142,26 @@ class _FixedStats(torch.autograd.Function):
         ctx.save_for_backward(x, weight, mean, var, mask)
         ctx.eps = eps
         ctx.mode = 2 if skip is not None else int(activate)
+        if fork:
+            ctx.mode = 3
+            return y, y.view_as(y)
         return y
 
     @staticmethod
-    def backward(ctx, grad):
+    def backward(ctx, grad, second=None):
         x, weight, mean, var, mask = ctx.saved_tensors
         n, groups, h, w, lanes = x.shape
         channels = groups * lanes
         count = n * h * w // 512
         with torch.npu.device(x.device):
             grad = grad.contiguous()
+            if second is not None:
+                second = second.contiguous()
             inv = (var + ctx.eps).rsqrt()
             coeff = torch.cat((mean, weight * inv))
             parts = x.new_empty((2, count, channels))
             dx = torch.empty_like(x)
-            dskip = torch.empty_like(x) if ctx.mode == 2 else None
+            dskip = torch.empty_like(x) if ctx.mode >= 2 else None
             _build_grad()(
                 active_stream(),
                 x.data_ptr(),
@@ -163,6 +171,7 @@ class _FixedStats(torch.autograd.Function):
                 dx.data_ptr(),
                 dskip.data_ptr() if dskip is not None else None,
                 parts.data_ptr(),
+                second.data_ptr() if second is not None else None,
                 count,
                 channels,
                 h * w,
@@ -170,10 +179,10 @@ class _FixedStats(torch.autograd.Function):
             )
             # Only the affine weights are trainable. Running statistics stay fixed.
             dw, db = parts.sum(1).unbind()
-            return dx, dw * inv, db, None, None, None, dskip, None
+            return dx, dw * inv, db, None, None, None, dskip, None, None
 
 
-def _pair(x, conv, norm, skip=None, *, activate=True):
+def _pair(x, conv, norm, skip=None, *, activate=True, fork=False):
     stride = conv.stride[0]
     if stride == 2 and conv.kernel_size == (1, 1):
         x = subsample_packed(x)
@@ -188,17 +197,26 @@ def _pair(x, conv, norm, skip=None, *, activate=True):
         norm.eps,
         skip,
         activate,
+        fork,
     )
 
 
 def _stage(layer, x):
+    # The last output is also read by the pyramid. Keep its gradients
+    # independent, but combine the two uses within each stage on chip.
+    branch = x
     for b in layer:
         y = _pair(x, b.conv1, b.norm1)
         y = _pair(y, b.conv2, b.norm2)
         skip = (
-            _pair(x, *b.downsample, activate=False) if b.downsample is not None else x
+            _pair(branch, *b.downsample, activate=False)
+            if b.downsample is not None
+            else branch
         )
-        x = _pair(y, b.conv3, b.norm3, skip)
+        if b is layer[-1]:
+            x = _pair(y, b.conv3, b.norm3, skip)
+        else:
+            x, branch = _pair(y, b.conv3, b.norm3, skip, fork=True)
     return x
 
 
