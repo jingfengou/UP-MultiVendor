@@ -12,6 +12,7 @@ from up.tasks.det.plugins.faster_rcnn.heads import BboxFCPre
 from up.utils.general.global_flag import ALIGNED_FLAG
 
 from .pap_roi import _run, build_roi, roi_align
+from .subsample import _plain_grid
 
 
 class _Levels(torch.autograd.Function):
@@ -119,8 +120,9 @@ def _eligible(module, data):
         or tuple(data["strides"].tolist()[:4]) != (4, 8, 16, 32)
     ):
         return False
-    import torch_npu
 
+    # Views of the packed FPN can retain their NCDHW tag. Require exact
+    # unpadded storage as well as channels-last strides before direct access.
     features = data["features"]
     return len(features) >= 4 and all(
         x.device.type == "npu"
@@ -128,7 +130,7 @@ def _eligible(module, data):
         and x.dtype == torch.float32
         and x.shape == (16, 256, 128 >> i, 128 >> i)
         and x.is_contiguous(memory_format=torch.channels_last)
-        and torch_npu.get_npu_format(x) in (0, 2)
+        and _plain_grid(x)
         for i, x in enumerate(features[:4])
     )
 
