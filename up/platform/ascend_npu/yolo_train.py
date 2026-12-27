@@ -79,6 +79,48 @@ class MuonGraph:
         # MuSGD consumes every result before the next group reuses this workspace.
         return self.outputs
 
+    def prepare_inputs(self, optimizer, group):
+        """Group the two Nesterov lerps without changing the BF16 polynomial."""
+        if (
+            self.graph is None
+            or not group["nesterov"]
+            or not group["params"]
+            or not isinstance(group["momentum"], (int, float))
+            or not hasattr(torch, "_foreach_lerp_")
+            or not hasattr(torch, "_foreach_lerp")
+            or torch.are_deterministic_algorithms_enabled()
+        ):
+            return None
+        import torch_npu
+
+        params = group["params"]
+        device = params[0].device
+        if (
+            device.type != "npu"
+            or torch.npu.get_device_name(device) != "Ascend910B2C"
+            or torch_npu.__version__.split("+")[0] != "2.7.1.post2"
+        ):
+            return None
+        grads = [p.grad for p in params]
+        buffers = [optimizer.state.get(p, {}).get("momentum_buffer") for p in params]
+        if any(
+            t is None
+            or t.device != device
+            or t.dtype != torch.float32
+            or t.ndim not in (2, 4)
+            or t.shape != p.shape
+            or not t.is_contiguous()
+            for p, g, b in zip(params, grads, buffers, strict=True)
+            for t in (g, b)
+        ):
+            return None
+        # Mutate momentum only after all fallback decisions. These are the
+        # original two lerps, in order, with the current step's momentum.
+        momentum = group["momentum"]
+        torch._foreach_lerp_(buffers, grads, 1 - momentum)
+        updates = torch._foreach_lerp(grads, buffers, momentum)
+        return [x.view(len(x), -1) if x.ndim == 4 else x for x in updates]
+
     @staticmethod
     def step_group(optimizer, group, transformed):
         """Batch only the SGD arithmetic, preserving per-parameter LR and Muon order."""
