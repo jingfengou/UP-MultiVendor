@@ -61,6 +61,21 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
     unsigned rows=spatial ? (oh+tileH-1)/tileH : (size+M-1)/M;
     unsigned cols=spatial ? (ow+tileW-1)/tileW : 1;
     unsigned tilesN=out/N;
+    // When every pass visits the same output tile, its filter can stay in L1.
+    // Bound the resident slice to 288 KiB, leaving space for both input buffers.
+    const unsigned repeat=channels/8*(spatial?9:1);
+    const bool pin=!Residual && !Depth && !Planar && !split &&
+            ((HF && count==2 && out<=1024) || (!HF && count==16 && spatial && channels<=128)) &&
+            GetBlockNum()%tilesN==0 && repeat*N<=9216 && count*rows*cols*tilesN>=96;
+    TQue<TPosition::B1,1> resident;
+    LocalTensor<float> filter;
+    if(pin){
+        p.InitBuffer(resident,1,repeat*N*8*sizeof(float));
+        auto block=resident.AllocTensor<float>();
+        DataCopyParams cp{(uint16_t)repeat,N,(uint16_t)(out-N),0};
+        DataCopy(block,w[GetBlockIdx()%tilesN*N*8],cp);
+        resident.EnQue(block);filter=resident.DeQue<float>();
+    }
     for(unsigned t=GetBlockIdx();t<count*rows*cols*tilesN;t+=GetBlockNum()){
         unsigned item=t/(rows*cols*tilesN);
         unsigned y0=spatial ? (t/tilesN/cols%rows)*tileH : 0;
@@ -91,7 +106,7 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
         if(add)DataCopy(dd,bias[col],N);
         for(unsigned k=0;k<(Depth ? N : channels)+(Residual ? N:0);k+=width) {
             const bool tail = Residual && k>=channels;
-            auto ar=a1.AllocTensor<float>(),br=b1.AllocTensor<float>();
+            auto ar=a1.AllocTensor<float>();
             if constexpr (spatial) {
                 DataCopyParams cpA{(uint16_t)h,(uint16_t)wid,(uint16_t)(W-wid),0};
                 DataCopy(ar,x[item*pitch+(k+(Depth ? col:0))*inSize+(sy*W+sx)*8],cpA);
@@ -111,11 +126,18 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
                     }
                 }
             }
-            DataCopyParams rightB{K/8,N,static_cast<uint16_t>(out-N),0};
-            if(tail)DataCopy(br,eye[(k-channels)*N],K*N);
-            else DataCopy(br,w[k*(spatial ? 9 : 1)*out+col*8],rightB);
-            a1.EnQue(ar);b1.EnQue(br);
-            auto aa=a1.DeQue<float>(),bb=b1.DeQue<float>();
+            a1.EnQue(ar);
+            LocalTensor<float> bb;
+            if(pin)bb=filter[k*(spatial?9:1)*N];
+            else {
+                auto br=b1.AllocTensor<float>();
+                DataCopyParams rightB{K/8,N,static_cast<uint16_t>(out-N),0};
+                if(tail)DataCopy(br,eye[(k-channels)*N],K*N);
+                else DataCopy(br,w[k*(spatial ? 9 : 1)*out+col*8],rightB);
+                b1.EnQue(br);
+                bb=b1.DeQue<float>();
+            }
+            auto aa=a1.DeQue<float>();
             auto au=a2.AllocTensor<float>(),bu=b2.AllocTensor<float>();
 
             LoadData2DParams loadB(0,K*N/128,1,0,0,false,0);
@@ -131,7 +153,7 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
                 DataCopy(d,dd,cp);
             }
             a2.EnQue(au);b2.EnQue(bu);
-            a1.FreeTensor(aa);b1.FreeTensor(bb);
+            a1.FreeTensor(aa);if(!pin)b1.FreeTensor(bb);
             auto a=a2.DeQue<float>(),b=b2.DeQue<float>();
             MmadParams mm;
             mm.isBias=(k==0&&add);
@@ -165,6 +187,7 @@ __global__ __aicore__ void cube_conv(GM_ADDR X,GM_ADDR Weights,GM_ADDR Bias,GM_A
         c0.FreeTensor(ans);
         if(add){fence<HardEvent::M_MTE1>();fence<HardEvent::MTE1_MTE2>();}
     }
+    if(pin)resident.FreeTensor(filter);
     SetHF32Mode(false);
     SetHF32TransMode(false);
 }
