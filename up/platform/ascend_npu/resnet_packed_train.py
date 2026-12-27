@@ -8,6 +8,7 @@ from torch import nn
 
 from up.models.backbones.resnet import Bottleneck, ResNet
 
+from . import packed_conv, projection_gradient
 from .compiler import active_stream, compile_kernel
 from .cube_conv import build_cube
 from .packed_conv import Packed, build_conv, pack, unpack
@@ -428,12 +429,42 @@ class _Norm(torch.autograd.Function):
         return dx, dz if ctx.skip else None, dw, db, None, None
 
 
+class _Projection(Packed):
+    """Reuse C8 activations and compute dW with FP32, never DETR's HF32."""
+
+    @staticmethod
+    def backward(ctx, grad):
+        x, weight, _ = ctx.saved_tensors
+        g = grad.contiguous()
+        if not all(ctx.needs_input_grad[:2]) or not _plain_grid(g):
+            return Packed.backward(ctx, grad)
+        with torch.npu.device(x.device):
+            o, c = weight.shape[:2]
+            transposed = packed_conv.training_filter(weight, transpose=True)
+            dx = packed_conv._conv(g, transposed, None, (o, c, 1, 1, 0))
+            dw = projection_gradient.weight_gradient(x, g, hf32=False).view_as(weight)
+        return dx, dw, None, None
+
+
 def _pair(x, conv, bn, skip=None, *, project=False):
     stride = conv.stride[0]
     if stride == 2 and conv.kernel_size == (1, 1):
         x = subsample_packed(x)
         stride = 1
-    y = Packed.apply(x, conv.weight, stride, conv.padding[0])
+    op = Packed
+    if (
+        conv.kernel_size == (1, 1)
+        and stride == 1
+        and conv.padding == (0, 0)
+        and len(x) == 64
+        and x.size(2) == x.size(3)
+        and (conv.in_channels, conv.out_channels, x.size(2))
+        in ((512, 256, 28), (1024, 256, 14), (256, 1024, 14))
+        and _plain_grid(x)
+        and projection_gradient.build_gradient(hf32=False) is not None
+    ):
+        op = _Projection
+    y = op.apply(x, conv.weight, stride, conv.padding[0])
     return _Norm.apply(y, skip, bn.weight, bn.bias, bn, project)
 
 
@@ -540,4 +571,5 @@ def optimize_final_stages(net):
     if _supported(net) and all(
         build() is not None for build in (build_conv, build_cube, _build)
     ):
+        projection_gradient.build_gradient(hf32=False)
         net.forward = partial(_features, net)
