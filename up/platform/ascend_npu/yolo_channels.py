@@ -200,6 +200,10 @@ def _concat(m, tensors):
 
 
 def optimize_channels(model):
+    from up.tasks.det.plugins.yolo26.models.head import Detect
+
+    from .yolo_scores import optimize_scores
+
     for network in model.modules():
         if type(network) is not YOLO26Network or network.task != "detect":
             continue
@@ -212,3 +216,5 @@ def optimize_channels(model):
                 m.forward = partial(_c3k, m)
             elif type(m) is Concat:
                 m.forward = partial(_concat, m)
+            elif type(m) is Detect:
+                optimize_scores(m)
