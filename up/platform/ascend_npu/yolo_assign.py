@@ -32,16 +32,20 @@ class _FlatAssign(TaskAlignedAssigner):
         return super().assign(scores, boxes, anchors, labels, targets, valid)
 
     def _candidates(self, anchors, class_ids, targets, valid, expanded):
-        x, y = anchors.unbind(-1)
-        left, top, right, bottom = expanded.unbind(-1)
-        inside = (x - left[..., None]) > self.eps
-        inside.logical_and_((right[..., None] - x) > self.eps)
-        inside.logical_and_((y - top[..., None]) > self.eps)
-        inside.logical_and_((bottom[..., None] - y) > self.eps)
+        from .yolo_anchor import inside_grid
+
+        inside = inside_grid(anchors, expanded, self.eps)
+        if inside is None:
+            x, y = anchors.unbind(-1)
+            left, top, right, bottom = expanded.unbind(-1)
+            inside = (x - left[..., None]) > self.eps
+            inside.logical_and_((right[..., None] - x) > self.eps)
+            inside.logical_and_((y - top[..., None]) > self.eps)
+            inside.logical_and_((bottom[..., None] - y) > self.eps)
 
         # Slicing the three strided columns from nonzero is expensive on CANN.
         # Linear offsets preserve the image, target, anchor traversal order.
-        mask = inside & valid.bool()
+        mask = inside.bool() & valid.bool()
         offsets = mask.flatten().nonzero().flatten().contiguous()
         batch, count, points = mask.shape
         if points == 8400 and 0 < batch <= 48 and 0 < count <= 256:
