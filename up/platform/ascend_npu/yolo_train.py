@@ -23,24 +23,61 @@ class MuonGraph:
 
         if self.orthogonalize is not orthogonalize:
             return self._run(self.inputs)
-        # Keep each GEMM independent. Stacked bmm can choose different BF16
-        # reduction trees. Only group the two elementwise polynomial updates.
+        import torch_npu
+
+        # Stack only the YOLO26s shapes verified against individual BF16 GEMMs.
+        # Transposing or stacking other shapes can change the reduction order.
+        batchable = {
+            (4, 32),
+            (32, 64),
+            (32, 288),
+            (32, 1152),
+            (32, 2304),
+            (32, 4608),
+            (64, 64),
+            (128, 128),
+            (256, 256),
+            (512, 512),
+            (256, 384),
+            (64, 128),
+            (128, 256),
+            (128, 512),
+            (80, 128),
+        }
+        if (
+            torch_npu.__version__.split("+")[0] != "2.7.1.post2"
+            or torch.npu.get_device_name(self.inputs[0].device) != "Ascend910B2C"
+        ):
+            batchable.clear()
+        groups = defaultdict(list)
         values = []
         transposed = []
-        for matrix in self.inputs:
+        for i, matrix in enumerate(self.inputs):
             x = matrix.bfloat16()
             x /= x.norm() + 1e-7
             flip = x.size(0) > x.size(1)
             values.append(x.T if flip else x)
             transposed.append(flip)
+            if tuple(x.shape) in batchable:
+                groups[tuple(x.shape)].append(i)
+        batches = [indices for indices in groups.values() if len(indices) > 1]
+        joined = {i for indices in batches for i in indices}
+        singles = [i for i in range(len(values)) if i not in joined]
+        work = [values[i] for i in singles]
+        work.extend(torch.stack([values[i] for i in indices]) for indices in batches)
         for _ in range(5):
-            gram = [x @ x.T for x in values]
+            gram = [x @ x.transpose(-1, -2) for x in work]
             left = torch._foreach_mul(gram, -4.7750)
             right = torch._foreach_mul(gram, 2.0315)
             products = [r @ g for r, g in zip(right, gram, strict=True)]
             polynomial = torch._foreach_add(left, products)
-            projections = [p @ x for p, x in zip(polynomial, values, strict=True)]
-            values = torch._foreach_add(torch._foreach_mul(values, 3.4445), projections)
+            projections = [p @ x for p, x in zip(polynomial, work, strict=True)]
+            work = torch._foreach_add(torch._foreach_mul(work, 3.4445), projections)
+        for i, value in zip(singles, work[: len(singles)], strict=True):
+            values[i] = value
+        for indices, batch in zip(batches, work[len(singles) :], strict=True):
+            for i, value in zip(indices, batch.unbind(), strict=True):
+                values[i] = value
         return [x.T if flip else x for x, flip in zip(values, transposed, strict=True)]
 
     def _capture(self, matrices):
