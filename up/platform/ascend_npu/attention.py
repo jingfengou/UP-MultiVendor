@@ -2,6 +2,7 @@
 
 import ctypes
 import math
+from contextvars import ContextVar
 from functools import lru_cache, partial
 
 import torch
@@ -126,6 +127,37 @@ class _MaskedSoftmax(torch.autograd.Function):
         ), None
 
 
+_encoder_padding = ContextVar("detr_encoder_padding", default=None)
+
+
+def _encoder_forward(encoder, src, mask=None, src_key_padding_mask=None, pos=None):
+    """Keep the expanded padding alive for one encoder call, across its layers."""
+    if not encoder.training:
+        return type(encoder).forward(encoder, src, mask, src_key_padding_mask, pos)
+    token = _encoder_padding.set(())
+    try:
+        return type(encoder).forward(encoder, src, mask, src_key_padding_mask, pos)
+    finally:
+        _encoder_padding.reset(token)
+
+
+def _expand_padding(mask, length, batch):
+    return mask[:, None, None, :].expand(batch, 1, length, length).contiguous()
+
+
+def _padding(mask, length, batch):
+    if mask.is_inference():
+        return _expand_padding(mask, length, batch)
+    item = _encoder_padding.get()
+    if item is None:
+        return _expand_padding(mask, length, batch)
+    if item and item[0] is mask and item[1] == mask._version:
+        return item[2]
+    padding = _expand_padding(mask, length, batch)
+    _encoder_padding.set((mask, mask._version, padding))
+    return padding
+
+
 def _attention(
     layer,
     query,
@@ -193,7 +225,7 @@ def _attention(
         q, k, v = projected
         # FlashAttentionScore requires the entire query axis in the padding
         # mask. One mask per batch item is shared by all eight heads.
-        padding = mask[:, None, None, :].expand(batch, 1, length, length).contiguous()
+        padding = _padding(mask, length, batch)
         q = q * math.sqrt(1.0 / dim)
         if token is not None:
             from .detr_dropout import apply_dropout
@@ -266,7 +298,10 @@ def _post(block, src, src_mask=None, src_key_padding_mask=None, pos=None):
 def optimize_padding(encoder):
     import torch_npu
 
-    from up.tasks.det.plugins.detr.official.transformer import TransformerEncoderLayer
+    from up.tasks.det.plugins.detr.official.transformer import (
+        TransformerEncoder,
+        TransformerEncoderLayer,
+    )
 
     if _kernel() is None:
         return
@@ -291,3 +326,15 @@ def optimize_padding(encoder):
                 and torch_npu.__version__.split("+")[0].startswith("2.7.1")
             ):
                 block.forward_post = partial(_post, block)
+
+    if (
+        type(encoder) is TransformerEncoder
+        and encoder.training
+        and "forward" not in vars(encoder)
+        and all(
+            type(block) is TransformerEncoderLayer
+            and getattr(block.forward_post, "func", None) is _post
+            for block in encoder.layers
+        )
+    ):
+        encoder.forward = partial(_encoder_forward, encoder)
