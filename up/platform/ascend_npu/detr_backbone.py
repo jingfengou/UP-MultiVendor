@@ -108,7 +108,7 @@ def _shared_filters(body):
             filters[w] = (
                 training_filter(w),
                 training_filter(w, transpose=True)
-                if not strided and layer is not body.layer1
+                if layer is not body.layer1
                 else None,
             )
     return filters

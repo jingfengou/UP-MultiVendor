@@ -5,7 +5,7 @@ from functools import lru_cache
 
 import torch
 
-from . import packed_conv
+from . import packed_conv, subsample
 from .compiler import active_stream, compile_kernel
 
 _GRAD = r"""
@@ -118,6 +118,17 @@ def weight_gradient(x, grad):
     return result[0] if pieces == 1 else result.sum(0)
 
 
+def _downsample_dx(grad, transposed, h, w):
+    """Apply the adjoint of the stride-two grid, then the HF32 filter."""
+    n, groups, _, _, lanes = grad.shape
+    channels = groups * lanes
+    dense = grad.new_empty((n, groups, h, w, lanes))
+    subsample._launch(grad, dense, h, w, True, subsample._packed_kernel)
+    return packed_conv._conv(
+        dense, transposed, None, (channels, channels, 3, 1, 1), hf32=True
+    )
+
+
 class Projection(torch.autograd.Function):
     """C8 projections and spatial convolutions with the original gradient precision."""
 
@@ -159,8 +170,13 @@ class Projection(torch.autograd.Function):
         dx = dw = None
         with torch.npu.device(x.device):
             grad = grad.contiguous()
-            if ctx.stride == 2:
-                # Use the original precision and gradient kernels for downsampling.
+            if ctx.stride == 2 and (
+                transposed is None
+                or max(h, w) > 512
+                or not subsample._plain_grid(grad)
+                or subsample._packed_kernel() is None
+            ):
+                # Fall back to CANN when the grid kernel is unavailable.
                 dx, dw, _ = torch.ops.aten.convolution_backward.default(
                     packed_conv.unpack(grad),
                     packed_conv.unpack(x),
@@ -183,13 +199,16 @@ class Projection(torch.autograd.Function):
             if ctx.needs_input_grad[0]:
                 if transposed is None:
                     transposed = packed_conv.training_filter(weight, transpose=True)
-                dx = packed_conv._conv(
-                    grad, transposed, None, (o, c, k, 1, k // 2), hf32=True
-                )
+                if ctx.stride == 2:
+                    dx = _downsample_dx(grad, transposed, h, w)
+                else:
+                    dx = packed_conv._conv(
+                        grad, transposed, None, (o, c, k, 1, k // 2), hf32=True
+                    )
             if ctx.needs_input_grad[1]:
                 if k == 1 and h * w <= 65535:
                     dw = weight_gradient(x, grad).view_as(weight)
-                elif k == 3 and c == 512:
+                elif k == 3 and c == 512 and ctx.stride == 1:
                     # For stage 4 the packed filter-gradient kernel rounds
                     # differently. Keep the recipe's planar weight gradient.
                     dw = torch.ops.aten.convolution_backward.default(
@@ -213,8 +232,8 @@ class Projection(torch.autograd.Function):
                         blocked,
                         None,
                         grad,
-                        (batch, c, h, w, o, k, 1, k // 2),
+                        (batch, c, h, w, o, k, ctx.stride, k // 2),
                         dw=buf,
                     )
                     dw = packed_conv.restore_filter(buf, weight)
-        return (dx, dw, None) if len(ctx.needs_input_grad) == 3 else (dx, dw)
+        return (dx, dw, None, None)[: len(ctx.needs_input_grad)]
