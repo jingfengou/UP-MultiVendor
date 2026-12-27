@@ -122,6 +122,39 @@ class MuonGraph:
         return [x.view(len(x), -1) if x.ndim == 4 else x for x in updates]
 
     @staticmethod
+    def _apply_muon(optimizer, group, transformed):
+        # All the 1x1 and square filters of YOLO26s have a unit aspect factor.
+        # Keep BF16 results until the original FP32 weight addition, and never
+        # move the SGD weight decay ahead of this update.
+        params = group["params"]
+        if (
+            not group["use_muon"]
+            or len(params) < 16
+            or torch.are_deterministic_algorithms_enabled()
+            or torch.npu.get_device_name(params[0].device) != "Ascend910B2C"
+            or any(
+                p.grad.ndim not in (2, 4)
+                or p.grad.size(-2) > p.grad.size(-1)
+                or v.dtype != torch.bfloat16
+                or v.device != p.device
+                or v.numel() != p.numel()
+                or not p.is_contiguous()
+                for p, v in zip(params, transformed, strict=True)
+            )
+        ):
+            return False
+        batches = defaultdict(list)
+        for i, (p, u) in enumerate(zip(params, transformed, strict=True)):
+            batches[optimizer._lr(group, i)].append((p, u))
+        for lr, batch in batches.items():
+            weights, values = map(list, zip(*batch, strict=True))
+            buf = torch.cat([v.reshape(-1) for v in values]).float()
+            pieces = buf.split([w.numel() for w in weights])
+            updates = [u.view_as(w) for u, w in zip(pieces, weights, strict=True)]
+            torch._foreach_add_(weights, updates, alpha=-(lr * optimizer.muon))
+        return True
+
+    @staticmethod
     def step_group(optimizer, group, transformed):
         """Batch only the SGD arithmetic, preserving per-parameter LR and Muon order."""
         params = group["params"]
@@ -140,15 +173,17 @@ class MuonGraph:
             for p in params
         ):
             return False
+        applied = MuonGraph._apply_muon(optimizer, group, transformed)
         batches = defaultdict(list)
         for i, p in enumerate(params):
             lr = optimizer._lr(group, i)
             if group["use_muon"]:
-                grad = p.grad
-                update = transformed[i].mul_(
-                    max(1, grad.size(-2) / grad.size(-1)) ** 0.5
-                )
-                p.add_(update.reshape_as(p), alpha=-(lr * optimizer.muon))
+                if not applied:
+                    grad = p.grad
+                    update = transformed[i].mul_(
+                        max(1, grad.size(-2) / grad.size(-1)) ** 0.5
+                    )
+                    p.add_(update.reshape_as(p), alpha=-(lr * optimizer.muon))
                 lr *= optimizer.sgd
             batches[lr].append((p, p.grad, optimizer.state[p][key]))
         momentum = group["momentum"]
