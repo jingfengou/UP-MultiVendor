@@ -14,6 +14,7 @@ from up.tasks.det.plugins.yolo26.models.loss import (
 from up.tasks.det.plugins.yolo26.models.model import YOLO26ForUP
 
 from .yolo_bce import classification_loss
+from .yolo_ciou import ciou
 from .yolo_scatter import write_pairs
 
 
@@ -79,7 +80,7 @@ class _FlatAssign(TaskAlignedAssigner):
             inside, offsets, anchor, row, actual = data
         confidence = scores.flatten().index_select(0, row)
         predicted = boxes.reshape(-1, 4).index_select(0, anchor)
-        iou = complete_iou(actual, predicted).squeeze(-1).clamp_(0).to(boxes.dtype)
+        iou = ciou(actual, predicted).squeeze(-1).clamp_(0).to(boxes.dtype)
         metric = confidence.pow(0.5) * iou.pow(6.0)
         overlaps = boxes.new_zeros(inside.shape)
         alignment = metric.new_zeros(inside.shape)
