@@ -68,6 +68,8 @@ def _stage_path(body, coefficients, image, filters=None):
             )
             if b.conv2.stride == (1, 1):
                 y = Projection.apply(y, b.conv2.weight, filters)
+            elif filters is not None and b.conv2.in_channels in (128, 512):
+                y = Projection.apply(y, b.conv2.weight, filters, 2)
             else:
                 # Strided spatial filters use CANN's native input gradient.
                 y = pack(b.conv2(unpack(y)))
@@ -97,15 +99,16 @@ def _shared_filters(body):
     filters = {}
     for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
         for m in layer.modules():
-            if type(m) is not nn.Conv2d or (
-                m.kernel_size == (3, 3) and m.stride == (2, 2)
-            ):
+            if type(m) is not nn.Conv2d:
+                continue
+            strided = m.kernel_size == (3, 3) and m.stride == (2, 2)
+            if strided and m.in_channels not in (128, 512):
                 continue
             w = m.weight
             filters[w] = (
                 training_filter(w),
                 training_filter(w, transpose=True)
-                if layer is not body.layer1
+                if not strided and layer is not body.layer1
                 else None,
             )
     return filters

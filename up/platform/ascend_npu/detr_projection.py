@@ -119,13 +119,15 @@ def weight_gradient(x, grad):
 
 
 class Projection(torch.autograd.Function):
-    """C8 stride-one projection or spatial convolution, including its input adjoint."""
+    """C8 projections and spatial convolutions with the original gradient precision."""
 
     @staticmethod
-    def forward(ctx, x, weight, filters=None):
+    def forward(ctx, x, weight, filters=None, stride=1):
         o, c, k, r = weight.shape
         if (
-            k not in (1, 3)
+            stride not in (1, 2)
+            or (stride == 2 and (k != 3 or c not in (128, 512)))
+            or k not in (1, 3)
             or r != k
             or (k == 3 and (c != o or c > 512))
             or c not in (64, 128, 256, 512, 1024, 2048)
@@ -145,8 +147,9 @@ class Projection(torch.autograd.Function):
                 transposed.record_stream(stream)
         else:
             blocked = packed_conv.training_filter(weight)
+        ctx.stride = stride
         ctx.save_for_backward(x, weight, blocked, transposed)
-        return packed_conv._conv(x, blocked, None, (c, o, k, 1, k // 2), hf32=True)
+        return packed_conv._conv(x, blocked, None, (c, o, k, stride, k // 2), hf32=True)
 
     @staticmethod
     def backward(ctx, grad):
@@ -156,6 +159,27 @@ class Projection(torch.autograd.Function):
         dx = dw = None
         with torch.npu.device(x.device):
             grad = grad.contiguous()
+            if ctx.stride == 2:
+                # Use the original precision and gradient kernels for downsampling.
+                dx, dw, _ = torch.ops.aten.convolution_backward.default(
+                    packed_conv.unpack(grad),
+                    packed_conv.unpack(x),
+                    weight,
+                    None,
+                    [2, 2],
+                    [1, 1],
+                    [1, 1],
+                    False,
+                    [0, 0],
+                    1,
+                    [ctx.needs_input_grad[0], ctx.needs_input_grad[1], False],
+                )
+                return (
+                    packed_conv.pack(dx) if ctx.needs_input_grad[0] else None,
+                    dw,
+                    None,
+                    None,
+                )
             if ctx.needs_input_grad[0]:
                 if transposed is None:
                     transposed = packed_conv.training_filter(weight, transpose=True)
