@@ -100,6 +100,12 @@ class Backend(RuntimeBackend):
 
             optimize_fused_inference(module)
 
+    def optimize_train_loader(self, loader):
+        if self.purpose == "training" and self.is_910b2c:
+            from .classification import overlap_reads
+
+            overlap_reads(getattr(loader, "loader", loader))
+
     def optimize_model(self, model):
         if not self.is_910b2c:
             return
