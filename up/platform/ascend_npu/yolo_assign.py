@@ -101,23 +101,6 @@ class _FlatAssign(TaskAlignedAssigner):
         )
 
 
-class _Positive(torch.autograd.Function):
-    """Foreground indices from nonzero are unique, so backward needs no accumulation."""
-
-    @staticmethod
-    def forward(ctx, values, positive):
-        ctx.shape = values.shape
-        ctx.save_for_backward(positive)
-        return values.index_select(0, positive)
-
-    @staticmethod
-    def backward(ctx, incoming):
-        (index,) = ctx.saved_tensors
-        grad = incoming.new_zeros(ctx.shape)
-        grad.index_copy_(0, index, incoming)
-        return grad, None
-
-
 class _PositiveLoss(DetectionLoss):
     def __init__(self, loss):
         vars(self).update(vars(loss))
@@ -168,7 +151,7 @@ class _PositiveLoss(DetectionLoss):
                 gt = target.reshape(-1, 4).index_select(0, positive) / pos_stride
                 weight = target_scores.sum(-1)
             weights = weight.view(-1, 1).index_select(0, positive)
-            pred = _Positive.apply(predicted_boxes.reshape(-1, 4), positive)
+            pred = predicted_boxes.reshape(-1, 4).index_select(0, positive)
             iou = complete_iou(pred, gt)
             losses[0] = ((1.0 - iou) * weights).sum() / normalizer
             left, right = gt.chunk(2, dim=-1)
@@ -176,7 +159,7 @@ class _PositiveLoss(DetectionLoss):
                 torch.cat((points - left, right - points), dim=-1) * pos_stride
             )
             predicted_distances = (
-                _Positive.apply(distances.view(-1, 4), positive) * pos_stride
+                distances.view(-1, 4).index_select(0, positive) * pos_stride
             )
             for tensor in (target_distances, predicted_distances):
                 tensor[..., 0::2] /= size[1]
