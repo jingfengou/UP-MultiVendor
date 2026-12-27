@@ -208,22 +208,6 @@ class Projection(torch.autograd.Function):
             if ctx.needs_input_grad[1]:
                 if k == 1 and h * w <= 65535:
                     dw = weight_gradient(x, grad).view_as(weight)
-                elif k == 3 and c == 512 and ctx.stride == 1:
-                    # For stage 4 the packed filter-gradient kernel rounds
-                    # differently. Keep the recipe's planar weight gradient.
-                    dw = torch.ops.aten.convolution_backward.default(
-                        packed_conv.unpack(grad),
-                        packed_conv.unpack(x),
-                        weight,
-                        None,
-                        [1, 1],
-                        [1, 1],
-                        [1, 1],
-                        False,
-                        [0, 0],
-                        1,
-                        [False, True, False],
-                    )[1]
                 else:
                     # The pointwise DMA stride is a 16-bit count of 32-byte blocks.
                     buf = torch.empty_like(blocked)
