@@ -14,6 +14,7 @@ from up.tasks.det.plugins.yolo26.models.loss import (
 from up.tasks.det.plugins.yolo26.models.model import YOLO26ForUP
 
 from .yolo_bce import classification_loss
+from .yolo_scatter import write_pairs
 
 
 class _FlatAssign(TaskAlignedAssigner):
@@ -82,8 +83,9 @@ class _FlatAssign(TaskAlignedAssigner):
         metric = confidence.pow(0.5) * iou.pow(6.0)
         overlaps = boxes.new_zeros(inside.shape)
         alignment = metric.new_zeros(inside.shape)
-        overlaps.view(-1)[offsets] = iou
-        alignment.view(-1)[offsets] = metric
+        if not write_pairs(offsets, iou, metric, overlaps, alignment):
+            overlaps.view(-1)[offsets] = iou
+            alignment.view(-1)[offsets] = metric
         return (
             inside.to(torch.promote_types(anchors.dtype, expanded.dtype)),
             overlaps,
