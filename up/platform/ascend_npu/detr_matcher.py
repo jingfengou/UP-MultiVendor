@@ -52,7 +52,8 @@ class DecoderMatcher(HungarianMatcher):
         labels = torch.cat([t["labels"] for t in targets])
         truth = torch.cat([t["boxes"] for t in targets])
         logits = torch.cat([layer["pred_logits"] for layer in layers], 1)
-        probability = logits.softmax(-1)[image, :, labels]
+        # Keep each target's scores across all layers and queries contiguous.
+        probability = logits.softmax(-1).transpose(1, 2).contiguous()[image, labels]
         all_boxes = torch.cat([layer["pred_boxes"] for layer in layers], 1)
         boxes = all_boxes.index_select(0, image)
         cost = self.cost_bbox * torch.cdist(boxes, truth[:, None], p=1).squeeze(-1)
