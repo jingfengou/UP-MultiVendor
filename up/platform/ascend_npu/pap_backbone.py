@@ -17,7 +17,7 @@ from .packed_conv import Packed, build_conv, pack, unpack
 from .subsample import subsample_packed
 
 # A tile contains 512 spatial positions from one eight-channel group.
-# At 16x16 two images share a tile. Larger maps use contiguous pieces.
+# At 16x16, pair images only for even batches. Odd tails use one image per tile.
 _GRAD = r"""
 #include "kernel_operator.h"
 using namespace AscendC;
@@ -102,9 +102,11 @@ __global__ __aicore__ void pap_dx(GM_ADDR X, GM_ADDR DY, GM_ADDR Output, GM_ADDR
 }
 extern "C" void papgrad(void* stream,unsigned char* x,unsigned char* dy,unsigned char* out,
              unsigned char* ab,unsigned char* dx,unsigned char* skip,unsigned char* p,unsigned char* other,
-             unsigned chunks,unsigned c,unsigned area,unsigned mode){
-#define GO(m,r) pap_dx<m,r><<<48,nullptr,stream>>>(x,dy,out,ab,dx,skip,p,other,chunks,c,area)
-    if(mode==0){GO(0,512);}else if(mode==1){GO(1,512);}else if(mode==2){GO(2,512);}else{GO(3,512);}
+             unsigned batch,unsigned c,unsigned area,unsigned mode){
+#define GO(m,r) pap_dx<m,r><<<48,nullptr,stream>>>(x,dy,out,ab,dx,skip,p,other,batch*area/(r),c,area)
+#define RUN(r) if(mode==0){GO(0,r);}else if(mode==1){GO(1,r);}else if(mode==2){GO(2,r);}else{GO(3,r);}
+    if(area==256 && batch%2){RUN(256)}else{RUN(512)}
+#undef RUN
 #undef GO
 }
 """
@@ -121,7 +123,12 @@ class _FixedStats(torch.autograd.Function):
     @staticmethod
     def forward(ctx, x, weight, bias, mean, var, eps, skip, activate, fork):
         n, groups, h, w, _ = x.shape
-        if n != 16 or w != h or h not in (16, 32, 64, 128) or not 0 < groups <= 256:
+        if (
+            not 1 <= n <= 16
+            or w != h
+            or h not in (16, 32, 64, 128)
+            or not 0 < groups <= 256
+        ):
             raise ValueError("Unsupported PAP feature grid")
         if any(
             v.device != x.device
@@ -152,7 +159,7 @@ class _FixedStats(torch.autograd.Function):
         x, weight, mean, var, mask = ctx.saved_tensors
         n, groups, h, w, lanes = x.shape
         channels = groups * lanes
-        count = n * h * w // 512
+        count = n if h == 16 and n % 2 else n * h * w // 512
         with torch.npu.device(x.device):
             grad = grad.contiguous()
             if second is not None:
@@ -172,7 +179,7 @@ class _FixedStats(torch.autograd.Function):
                 dskip.data_ptr() if dskip is not None else None,
                 parts.data_ptr(),
                 second.data_ptr() if second is not None else None,
-                count,
+                n,
                 channels,
                 h * w,
                 ctx.mode,
@@ -269,7 +276,9 @@ def accepts_image(net, image):
         not net.training
         or not torch.is_grad_enabled()
         or image.device.type != "npu"
-        or image.shape != (16, 3, 512, 512)
+        or image.ndim != 4
+        or not 1 <= len(image) <= 16
+        or image.shape[1:] != (3, 512, 512)
         or image.dtype != torch.float32
         or torch.is_autocast_enabled("npu")
         or torch.npu.conv.allow_hf32
