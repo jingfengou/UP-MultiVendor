@@ -31,7 +31,7 @@ __aicore__ inline void barrier() {
 // One block processes the same candidates against all GT boxes of one image.
 __global__ __aicore__ void pap_iou(
     GM_ADDR coords, GM_ADDR groundTruth, GM_ADDR output,
-    uint32_t perImage, uint32_t width, uint32_t count) {
+    uint32_t perImage, uint32_t width, uint32_t count, uint32_t continuous) {
     uint32_t id = GetBlockIdx();
     uint32_t batch = id / (width / tile);
     uint32_t start = (id % (width / tile)) * tile;
@@ -58,34 +58,35 @@ __global__ __aicore__ void pap_iou(
     DataCopy(y2,boxes[3 * width],tile);
     barrier<HardEvent::MTE2_V>();
     barrier<HardEvent::MTE2_S>();
-    // Match the inclusive-coordinate arithmetic in ascend_npu.overlap.
+    // Legacy callers use inclusive pixels. Continuous RoIs exclude both +1 terms.
+    const float offset = continuous ? 0.0f : 1.0f;
     Sub(w,x2,x1,tile);
-    Adds(w,w,1.0f,tile);
+    if (!continuous) Adds(w,w,1.0f,tile);
     Sub(h,y2,y1,tile);
-    Adds(h,h,1.0f,tile);
+    if (!continuous) Adds(h,h,1.0f,tile);
     Mul(area,w,h,tile);
     for (uint32_t i = 0; i < count; ++i) {
         if (i) barrier<HardEvent::MTE3_V>();
         if (g.GetValue(i*8+4) == 0.0f) {
-            Duplicate(h,0.0f,tile);
+            Duplicate(h,continuous ? -1.0f : 0.0f,tile);
         } else {
             const float left=g.GetValue(i*8), top=g.GetValue(i*8+1);
             const float right=g.GetValue(i*8+2), bottom=g.GetValue(i*8+3);
-            const float size=(right-left+1.0f)*(bottom-top+1.0f);
+            const float size=(right-left+offset)*(bottom-top+offset);
             Mins(w,x2,right,tile);
             Maxs(tmp,x1,left,tile);
             Sub(w,w,tmp,tile);
-            Adds(w,w,1.0f,tile);
+            if (!continuous) Adds(w,w,1.0f,tile);
             Maxs(w,w,0.0f,tile);
             Mins(h,y2,bottom,tile);
             Maxs(tmp,y1,top,tile);
             Sub(h,h,tmp,tile);
-            Adds(h,h,1.0f,tile);
+            if (!continuous) Adds(h,h,1.0f,tile);
             Maxs(h,h,0.0f,tile);
             Mul(w,w,h,tile);
             Adds(tmp,area,size,tile);
             Sub(tmp,tmp,w,tile);
-            Maxs(tmp,tmp,1.0f,tile);
+            Maxs(tmp,tmp,continuous ? 1e-6f : 1.0f,tile);
             Div(h,w,tmp,tile);
         }
         barrier<HardEvent::V_MTE3>();
@@ -94,8 +95,8 @@ __global__ __aicore__ void pap_iou(
 }
 extern "C" void batch_iou(void* stream, unsigned char* coords, unsigned char* gt,
                            unsigned char* out, uint32_t perImage, uint32_t batch,
-                           uint32_t width, uint32_t count) {
-    pap_iou<<<batch*(width/tile), nullptr, stream>>>(coords,gt,out,perImage,width,count);
+                           uint32_t width, uint32_t count, uint32_t continuous) {
+    pap_iou<<<batch*(width/tile), nullptr, stream>>>(coords,gt,out,perImage,width,count,continuous);
 }
 """
 
@@ -103,7 +104,7 @@ extern "C" void batch_iou(void* stream, unsigned char* coords, unsigned char* gt
 @lru_cache(maxsize=1)
 def build_iou():
     return compile_kernel(
-        _SOURCE, "batch_iou", [ctypes.c_void_p] * 4 + [ctypes.c_uint32] * 4
+        _SOURCE, "batch_iou", [ctypes.c_void_p] * 4 + [ctypes.c_uint32] * 5
     )
 
 
@@ -135,7 +136,7 @@ def _supported(boxes, inputs):
     )
 
 
-def _ious(boxes, gt, valid):
+def _ious(boxes, gt, valid, *, continuous=False):
     batch, count = gt.shape[:2]
     n = boxes.size(1)
     width = n + (-n) % 2048
@@ -159,14 +160,18 @@ def _ious(boxes, gt, valid):
             batch,
             width,
             count,
+            int(continuous),
         )
     return result[..., :n]
 
 
 def _match(boxes, gt, valid, regions, matcher):
-    scores = _ious(boxes, gt, valid)
+    assign = getattr(matcher, "assign", None)
+    scores = _ious(boxes, gt, valid, continuous=assign is not None)
     if scores is None:
         return None
+    if assign is not None:
+        return assign(scores)[0]
     best, indices = scores.max(1)
     pos = best > matcher.positive_iou_thresh
     if matcher.allow_low_quality_match:
@@ -369,7 +374,7 @@ def rpn_targets(anchors, inputs, matcher, sampler):
     )
 
 
-def roi_targets(proposals, inputs, matcher, normalize):
+def roi_targets(proposals, inputs, matcher, normalize, *, add_gt_as_proposals=True):
     batch = len(inputs["gt_bboxes"])
     if not _supported(proposals, inputs) or len(proposals) % batch:
         return None
@@ -378,17 +383,20 @@ def roi_targets(proposals, inputs, matcher, normalize):
     if not torch.equal(rows[..., 0], expected.expand_as(rows[..., 0])):
         return None
     gt, valid = _ground_truth(inputs["gt_bboxes"])
-    boxes = torch.cat((rows[..., 1:5], gt[..., :4]), 1)
+    boxes = rows[..., 1:5]
+    if add_gt_as_proposals:
+        boxes = torch.cat((boxes, gt[..., :4]), 1)
     bounds = []
     for info in inputs["image_info"]:
         h, w = info[:2]
         dw, dh = info[6:8] if len(info) > 6 else (0, 0)
         bounds.append([w + dw, h + dh] * 2)
-    boxes = torch.minimum(boxes.clamp_min_(0), boxes.new_tensor(bounds)[:, None])
+    boxes = torch.minimum(boxes.clamp_min(0), boxes.new_tensor(bounds)[:, None])
     matches = _match(boxes, gt, valid, inputs.get("gt_ignores"), matcher)
     if matches is None:
         return None
-    matches[:, rows.size(1) :].masked_fill_(~valid, -2)
+    if add_gt_as_proposals:
+        matches[:, rows.size(1) :].masked_fill_(~valid, -2)
     pos = matches >= 0
     sizes = pos.sum(1).tolist()
     pairs = torch.cat((pos, matches == -1), 1).nonzero()
