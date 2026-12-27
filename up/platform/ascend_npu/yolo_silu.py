@@ -298,7 +298,8 @@ def _forward(unit, x):
         and 0 < y.size(1) <= 512
         and y.size(2) == y.size(3)
         and y.size(2) in (20, 40, 80, 160, 320)
-        and y.numel() >= 6553600
+        # Include the 32 x 256 x 20 x 20 maps, but keep smaller ones native.
+        and y.numel() >= 3_200_000
         and _blocked(y)
         and all(
             _channels(t, y)
