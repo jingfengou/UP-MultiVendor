@@ -119,6 +119,10 @@ class Backend(RuntimeBackend):
 
                 if not self._allow_internal_format:
                     optimize_padding(task.detector.transformer.encoder)
+                    if self.purpose == "training":
+                        from .detr_decoder import optimize_decoder
+
+                        optimize_decoder(task.detector.transformer.decoder)
 
         if self.use_fused_inference:
             from .inference import prepare_detection
