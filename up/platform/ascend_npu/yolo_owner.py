@@ -114,7 +114,7 @@ def _resolve(slots, overlaps):
     return owner
 
 
-def assign(criterion, scores, boxes, anchors, labels, targets, valid):
+def assign(criterion, scores, boxes, anchors, labels, targets, valid, *, compact=False):
     batch, count = targets.shape[:2]
     if (
         scores.device.type != "npu"
@@ -181,8 +181,13 @@ def assign(criterion, scores, boxes, anchors, labels, targets, valid):
             / (best_value.gather(1, owner) + criterion.eps)
         )
     index = owner + torch.arange(batch, device=metric.device)[:, None] * count
-    target_boxes = targets.reshape(-1, 4)[index]
-    target_labels = ids.reshape(-1)[index]
+    flat = index.flatten().int()
+    target_labels = ids.flatten().index_select(0, flat).view_as(owner)
     target_scores = metric.new_zeros((batch, 8400, criterion.classes))
     target_scores.scatter_(2, target_labels.unsqueeze(-1), weights.unsqueeze(-1))
+    if compact:
+        # Each row has just one class entry. Keep its weight and map only
+        # foreground anchors to box coordinates in the loss.
+        return flat, target_scores, active, weights
+    target_boxes = targets.reshape(-1, 4).index_select(0, flat).view(batch, 8400, 4)
     return target_boxes, target_scores, active

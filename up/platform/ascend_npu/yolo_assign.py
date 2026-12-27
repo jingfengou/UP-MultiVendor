@@ -22,11 +22,14 @@ class _FlatAssign(TaskAlignedAssigner):
     """Use one ordered list of offsets for both the confidence and IoU tables."""
 
     _shared = None
+    _compact = False
 
     def assign(self, scores, boxes, anchors, labels, targets, valid):
         from .yolo_owner import assign
 
-        result = assign(self, scores, boxes, anchors, labels, targets, valid)
+        result = assign(
+            self, scores, boxes, anchors, labels, targets, valid, compact=self._compact
+        )
         if result is not None:
             return result
         return super().assign(scores, boxes, anchors, labels, targets, valid)
@@ -134,11 +137,10 @@ class _PositiveLoss(DetectionLoss):
         anchors, strides, size, labels, boxes, valid = geometry
         left, right = distances.chunk(2, dim=-1)
         predicted_boxes = torch.cat((anchors - left, anchors + right), dim=-1)
-        assigner = self.assigner
-        if candidates is not None:
-            assigner = copy(assigner)
-            assigner._shared = candidates
-        target_boxes, target_scores, foreground = assigner(
+        assigner = copy(self.assigner)
+        assigner._shared = candidates
+        assigner._compact = True
+        result = assigner(
             scores.detach().sigmoid(),
             (predicted_boxes.detach() * strides).type(boxes.dtype),
             anchors * strides,
@@ -146,6 +148,7 @@ class _PositiveLoss(DetectionLoss):
             boxes,
             valid,
         )
+        target, target_scores, foreground = result[:3]
         normalizer = max(target_scores.sum(), 1)
         losses[1] = (
             classification_loss(self.bce, scores, target_scores.to(scores.dtype))
@@ -157,8 +160,14 @@ class _PositiveLoss(DetectionLoss):
             anchors_idx = positive % anchors.shape[0]
             pos_stride = strides.index_select(0, anchors_idx)
             points = anchors.index_select(0, anchors_idx)
-            gt = target_boxes.reshape(-1, 4).index_select(0, positive) / pos_stride
-            weights = target_scores.sum(-1).view(-1, 1).index_select(0, positive)
+            if len(result) == 4:
+                rows = target.index_select(0, positive)
+                gt = boxes.reshape(-1, 4).index_select(0, rows) / pos_stride
+                weight = result[3]
+            else:
+                gt = target.reshape(-1, 4).index_select(0, positive) / pos_stride
+                weight = target_scores.sum(-1)
+            weights = weight.view(-1, 1).index_select(0, positive)
             pred = _Positive.apply(predicted_boxes.reshape(-1, 4), positive)
             iou = complete_iou(pred, gt)
             losses[0] = ((1.0 - iou) * weights).sum() / normalizer
