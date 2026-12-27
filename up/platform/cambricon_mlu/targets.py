@@ -4,6 +4,7 @@ import torch
 from torch.nn.utils.rnn import pad_sequence
 
 from up.platform import torch_native
+from up.tasks.det.models.utils.mmdet_matcher import MMDetMaxIoUMatcher
 from up.utils.general.global_flag import ALIGNED_FLAG
 
 from . import _rpn, _sampling
@@ -22,6 +23,10 @@ def _ground_truth(images):
 
 
 def _match(boxes, gt, valid, regions, matcher):
+    if type(matcher) is MMDetMaxIoUMatcher:
+        scores = matcher.overlaps(boxes, gt)
+        scores.masked_fill_(~valid.unsqueeze(-1), -1)
+        return matcher.assign(scores)[0]
     matches = _rpn.batch_match(
         boxes,
         gt,

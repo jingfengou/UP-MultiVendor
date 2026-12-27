@@ -10,6 +10,7 @@ from up.tasks.det.models.utils.bbox_helper import (
 )
 from up.tasks.det.models.utils.box_sampler import KeepBatchRoiSampler, build_roi_sampler
 from up.tasks.det.models.utils.matcher import MaxIoUMatcher, build_matcher
+from up.tasks.det.models.utils.mmdet_matcher import MMDetMaxIoUMatcher
 from up.utils.general.fp16_helper import to_float32
 from up.utils.general.log_helper import default_logger as logger
 from up.utils.general.registry_factory import ROI_SUPERVISOR_REGISTRY
@@ -170,7 +171,7 @@ class RpnSupervisor(RetinaSupervisor):
             and self.bbox_encode
             and self.border < 0
             and (input.get("neg_targets") is None or not any(input["neg_targets"]))
-            and type(self.matcher) is MaxIoUMatcher
+            and type(self.matcher) in (MaxIoUMatcher, MMDetMaxIoUMatcher)
             and type(self.sampler) is KeepBatchRoiSampler
             and mlvl_anchors[0].device.type != "cpu"
         ):

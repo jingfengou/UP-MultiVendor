@@ -11,6 +11,7 @@ from up.tasks.det.models.utils.bbox_helper import (
 )
 from up.tasks.det.models.utils.box_sampler import KeepAllRoiSampler, build_roi_sampler
 from up.tasks.det.models.utils.matcher import MaxIoUMatcher, build_matcher
+from up.tasks.det.models.utils.mmdet_matcher import MMDetMaxIoUMatcher
 from up.utils.general.registry_factory import BBOX_SUPERVISOR_REGISTRY
 
 
@@ -28,7 +29,7 @@ class BboxSupervisor:
     def get_targets(self, input):
         proposals = input["dt_bboxes"]
         if (
-            type(self.matcher) is MaxIoUMatcher
+            type(self.matcher) in (MaxIoUMatcher, MMDetMaxIoUMatcher)
             and type(self.sampler) is KeepAllRoiSampler
             and proposals.device.type != "cpu"
         ):

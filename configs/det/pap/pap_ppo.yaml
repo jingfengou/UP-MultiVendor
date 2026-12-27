@@ -127,6 +127,8 @@ override@:
     means: [0.0, 0.0, 0.0, 0.0]
     stds: [0.1, 0.1, 0.2, 0.2]
   base.net.rpn_post_process.kwargs.cfg.roi_supervisor.kwargs.return_pos_inds: true
+  base.net.rpn_post_process.kwargs.cfg.roi_supervisor.kwargs.matcher.type: mmdet_max_iou
+  base.net.rpn_post_process.kwargs.cfg.roi_supervisor.kwargs.matcher.kwargs.ignore_iou_thresh: -1
   base.net.rpn_post_process.kwargs.cfg.pap_loss: &pap_loss
     type: parameterized_ap
     kwargs:
@@ -134,6 +136,8 @@ override@:
       positive_chunk_size: 128
   # Match the PAP author's PseudoSampler. GT is a target, never an extra RoI.
   base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.add_gt_as_proposals: false
+  base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.matcher.type: mmdet_max_iou
+  base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.matcher.kwargs.ignore_iou_thresh: -1
   base.net.bbox_head_pre_process.kwargs.cfg.bbox_supervisor.kwargs.sampler: {type: keep_all}
   base.net.bbox_head.kwargs.cfg.class_activation: sigmoid
   base.net.bbox_head_post_process.type: pap_bbox_post
