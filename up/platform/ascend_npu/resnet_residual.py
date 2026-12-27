@@ -9,74 +9,60 @@ from torch import nn
 from up.models.backbones.resnet import Bottleneck
 
 from .compiler import active_stream, compile_kernel
+from .subsample import _plain_grid
 
 _RESIDUAL = r"""
 #include "kernel_operator.h"
 using namespace AscendC;
-
-template<int TILE,bool Back>
-__global__ __aicore__ void residual_relu(GM_ADDR first, GM_ADDR other, GM_ADDR gate, GM_ADDR out, uint32_t count) {
-    GlobalTensor<float> x,y,z,g;
-    g.SetGlobalBuffer((__gm__ float*)gate,count);
-    x.SetGlobalBuffer((__gm__ float*)first,count);
-    y.SetGlobalBuffer((__gm__ float*)other,count);
-    z.SetGlobalBuffer((__gm__ float*)out,count);
+// Mode 0 stores one bit per output; Mode 1 gates a sum; Mode 2 gates one gradient.
+template<int Mode>
+__global__ __aicore__ void fork_bit(GM_ADDR X,GM_ADDR Y,GM_ADDR Bits,GM_ADDR Out,uint32_t count){
+    constexpr uint32_t K=7168;
+    GlobalTensor<float> x,y,output;
+    GlobalTensor<uint8_t> flags;
+    x.SetGlobalBuffer((__gm__ float*)X,count);
+    y.SetGlobalBuffer((__gm__ float*)Y,count);
+    output.SetGlobalBuffer((__gm__ float*)Out,count);
+    flags.SetGlobalBuffer((__gm__ uint8_t*)Bits,count/8);
     TPipe pipe;
-    TQue<QuePosition::VECIN,2> xq,yq,gq;
-    TBuf<TPosition::VECCALC> buf;
-    TQue<QuePosition::VECOUT,2> zq;
-    pipe.InitBuffer(xq,2,TILE*sizeof(float));
-    pipe.InitBuffer(yq,2,TILE*sizeof(float));
-    pipe.InitBuffer(zq,2,TILE*sizeof(float));
-    if constexpr(Back){
-        pipe.InitBuffer(gq,2,TILE*sizeof(float));
-        pipe.InitBuffer(buf,TILE*4+TILE/8);
-    }
-    for (uint32_t off=GetBlockIdx()*TILE;off<count;off+=TILE*GetBlockNum()) {
-        uint32_t n=count-off;
-        if(n>TILE)n=TILE;
-        auto a=xq.AllocTensor<float>();
-        auto b=yq.AllocTensor<float>();
+    TBuf<TPosition::VECCALC> arena;
+    pipe.InitBuffer(arena,6*K*4+K/4);
+    auto buf=arena.Get<float>();
+    auto bits=buf[6*K].ReinterpretCast<uint8_t>();
+    for(unsigned i=0;i<2;i++)SetFlag<HardEvent::MTE3_MTE2>(i);
+    unsigned turn=0;
+    for(unsigned off=GetBlockIdx()*K;off<count;off+=K*GetBlockNum()){
+        auto n=count-off;
+        if(n>K)n=K;
+        unsigned id=turn++&1;
+        auto a=buf[id*3*K],b=a[K],z=b[K];
+        auto mask=bits[id*(K/8)];
+        WaitFlag<HardEvent::MTE3_MTE2>(id);
         DataCopy(a,x[off],n);
-        DataCopy(b,y[off],n);
-        if constexpr(Back) {
-            auto temp=gq.AllocTensor<float>();
-            DataCopy(temp,g[off],n);
-            gq.EnQue(temp);
-        }
-        xq.EnQue(a);
-        yq.EnQue(b);
-        auto u=xq.DeQue<float>();
-        auto v=yq.DeQue<float>();
-        auto w=zq.AllocTensor<float>();
-        if constexpr(Back){
-            auto saved=gq.DeQue<float>();
-            auto tmp=buf.Get<float>();
-            auto bits=tmp[TILE].ReinterpretCast<uint8_t>();
-            const unsigned len=(n+255U)/256U*256U;
-            CompareScalar(bits,saved,0.0f,CMPMODE::GT,len);
-            Add(tmp,u,v,n);
-            Select(w,bits,tmp,0.0f,SELMODE::VSEL_TENSOR_SCALAR_MODE,len);
-            gq.FreeTensor(saved);
+        if constexpr(Mode!=2)DataCopy(b,y[off],n);
+        if constexpr(Mode!=0)DataCopy(mask,flags[off/8],n/8);
+        SetFlag<HardEvent::MTE2_V>(id);
+        WaitFlag<HardEvent::MTE2_V>(id);
+        if constexpr(Mode!=2)Add(a,a,b,n);
+        if constexpr(Mode==0){
+            Relu(z,a,n);
+            CompareScalar(mask,a,0.f,CMPMODE::GT,n);
         }else{
-            Add(w,u,v,n);
-            Relu(w,w,n);
+            Select(z,mask,a,0.0f,SELMODE::VSEL_TENSOR_SCALAR_MODE,n);
         }
-        zq.EnQue(w);
-        xq.FreeTensor(u);
-        yq.FreeTensor(v);
-        auto r=zq.DeQue<float>();
-        DataCopy(z[off],r,n);
-        zq.FreeTensor(r);
+        SetFlag<HardEvent::V_MTE3>(id);
+        WaitFlag<HardEvent::V_MTE3>(id);
+        DataCopy(output[off],z,n);
+        if constexpr(Mode==0)DataCopy(flags[off/8],mask,n/8);
+        SetFlag<HardEvent::MTE3_MTE2>(id);
     }
+    for(unsigned i=0;i<2;i++)WaitFlag<HardEvent::MTE3_MTE2>(i);
 }
-extern "C" void residual(void* st,unsigned char* x,unsigned char* y,unsigned char* gate,
-                     unsigned char* z,uint32_t n){
-    constexpr int width=4096;
-    int blocks=(n+width-1)/width;
-    if(blocks>48)blocks=48;
-    if (gate) residual_relu<width,true><<<blocks,nullptr,st>>>(x,y,gate,z,n);
-    else residual_relu<width,false><<<blocks,nullptr,st>>>(x,y,gate,z,n);
+extern "C" void forkbn(void* stream,unsigned char* x,unsigned char*y,unsigned char* gate,unsigned char* z,unsigned count,unsigned mode){
+    if(!count||count%256||count>0x40000000u)return;
+    if(!mode)fork_bit<0><<<48,nullptr,stream>>>(x,y,gate,z,count);
+    else if(mode==1)fork_bit<1><<<48,nullptr,stream>>>(x,y,gate,z,count);
+    else fork_bit<2><<<48,nullptr,stream>>>(x,y,gate,z,count);
 }
 """
 
@@ -84,73 +70,68 @@ extern "C" void residual(void* st,unsigned char* x,unsigned char* y,unsigned cha
 @lru_cache(maxsize=1)
 def _kernel():
     return compile_kernel(
-        _RESIDUAL, "residual", [ctypes.c_void_p] * 5 + [ctypes.c_uint32]
+        _RESIDUAL, "forkbn", [ctypes.c_void_p] * 5 + [ctypes.c_uint32] * 2
     )
 
 
-def _combine(x, y, gate=None):
-    import torch_npu
+def _plain(x):
+    x = x.contiguous()
+    if not _plain_grid(x):
+        x = torch.empty(x.shape, dtype=x.dtype, device=x.device).copy_(x)
+    return x
 
-    x, y = x.contiguous(), y.contiguous()
-    inputs = (x, y) if gate is None else (x, y, gate)
-    if (
-        not 0 < x.numel() < 2**31
-        or x.numel() % 8
-        or any(
-            a.shape != x.shape
-            or a.device != x.device
-            or a.dtype != torch.float32
-            or not a.is_contiguous()
-            or torch_npu.get_npu_format(a) not in (0, 2)
-            for a in inputs
-        )
-    ):
-        return (
-            torch.relu(x + y)
-            if gate is None
-            else torch.ops.aten.threshold_backward(x + y, gate, 0)
-        )
+
+def _apply(x, y, mask=None):
+    x = _plain(x)
+    mode = 0 if mask is None else 1 if y is not None else 2
+    if mask is None:
+        mask = x.new_empty((x.numel() // 8,), dtype=torch.uint8)
+    y = x if y is None else _plain(y)
     z = torch.empty_like(x)
+    if not all(_plain_grid(t) for t in (x, y, z, mask)):
+        raise ValueError("Expected unpadded tensors for the residual gate")
     with torch.npu.device(x.device):
         _kernel()(
             active_stream(),
             x.data_ptr(),
             y.data_ptr(),
-            gate.data_ptr() if gate is not None else None,
+            mask.data_ptr(),
             z.data_ptr(),
             x.numel(),
+            mode,
         )
-    return z
+    return z, mask
 
 
-class _Fork(torch.autograd.Function):
-    """Combine both incoming gradients in registers before applying the ReLU mask."""
+class _Gate(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x, skip, pair):
+        out, mask = _apply(x, skip)
+        ctx.save_for_backward(mask)
+        return (out, out.view_as(out)) if pair else out
 
     @staticmethod
-    def forward(ctx, x, skip):
-        y = _combine(x, skip)
-        ctx.save_for_backward(y)
-        return y, y.view_as(y)
-
-    @staticmethod
-    def backward(ctx, first, second):
-        (y,) = ctx.saved_tensors
-        grad = _combine(first, second, y)
-        return grad, grad
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, first, second=None):
+        (mask,) = ctx.saved_tensors
+        grad, _ = _apply(first, second, mask)
+        return grad, grad, None
 
 
-class _Residual(torch.autograd.Function):
-    @staticmethod
-    def forward(ctx, x, skip):
-        y = _combine(x, skip)
-        ctx.save_for_backward(y)
-        return y
-
-    @staticmethod
-    def backward(ctx, grad):
-        (y,) = ctx.saved_tensors
-        d = torch.ops.aten.threshold_backward(grad, y, 0)
-        return d, d
+def _residual(x, skip, pair):
+    # CANN reads a 32-byte aligned bit mask. Other layouts keep native autograd.
+    if (
+        x.shape == skip.shape
+        and x.device == skip.device
+        and x.device.type == "npu"
+        and x.dtype == skip.dtype == torch.float32
+        and x.shape in ((64, 256, 56, 56), (64, 512, 28, 28))
+        and _plain_grid(x)
+        and _plain_grid(skip)
+    ):
+        return _Gate.apply(x, skip, pair)
+    out = torch.relu(x + skip)
+    return (out, out) if pair else out
 
 
 def _stage(blocks, x):
@@ -171,9 +152,11 @@ def _stage(blocks, x):
         y = b.norm3(b.conv3(y))
         if b.downsample is not None:
             skip = b.downsample(skip)
-        if i + 1 == len(blocks):
-            return _Residual.apply(y, skip)
-        x, skip = _Fork.apply(y, skip)
+        pair = i + 1 != len(blocks)
+        out = _residual(y, skip, pair)
+        if not pair:
+            return out
+        x, skip = out
 
 
 def _projection(conv, x):
