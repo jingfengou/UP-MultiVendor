@@ -377,7 +377,12 @@ class Packed(torch.autograd.Function):
                 if (c, o, stride, padding) != (256, 256, 1, 1):
                     raise ValueError("Unexpected RPN filter")
                 out = torch.empty_like(x)
-                _launch(x, blocked, bias, out, ctx.shape, native=True)
+                # Full 32- and 64-pixel levels fit the spatial tile. Leave
+                # large maps, tiny levels and partial batches on native CANN.
+                use_tile = (
+                    len(x) == 16 and x.size(2) == x.size(3) and x.size(2) in (32, 64)
+                )
+                _launch(x, blocked, bias, out, ctx.shape, native=not use_tile)
                 return out
         return _conv(x, blocked, bias, (c, o, k, stride, padding))
 
