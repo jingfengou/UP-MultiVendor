@@ -203,12 +203,14 @@ def optimize_channels(model):
     from up.tasks.det.plugins.yolo26.models.head import Detect
 
     from .yolo_scores import optimize_scores
+    from .yolo_silu import optimize_silu
 
     for network in model.modules():
         if type(network) is not YOLO26Network or network.task != "detect":
             continue
         if not hasattr(torch.ops.npu, "empty_with_format") or _kernel() is None:
             return
+        optimize_silu(network)
         for m in network.modules():
             if type(m) is C3k2 and len(m.m) == 1:
                 m.forward = partial(_c3k2, m)
