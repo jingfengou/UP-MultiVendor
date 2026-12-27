@@ -192,11 +192,30 @@ jobs:
           done
           python - <<'PY'
           from pathlib import Path
+          import torch
           import yaml
+          from up.tasks.det.plugins.faster_rcnn.supervisors import build_bbox_supervisor
 
           for platform in ("metax_cuda", "cambricon_mlu"):
               path, = Path(platform, "runs/pap").glob("*/final_policy.yaml")
               cfg = yaml.safe_load(path.read_text())
+              pre = next(m for m in cfg["net"] if m["name"] == "bbox_head_pre_process")
+              sampling = pre["kwargs"]["cfg"]["bbox_supervisor"]["kwargs"]
+              assert sampling["sampler"]["type"] == "keep_all"
+              assert sampling["add_gt_as_proposals"] is False
+              supervisor = build_bbox_supervisor(pre["kwargs"]["cfg"]["bbox_supervisor"])
+              gt = torch.tensor([[0., 0., 10., 10., 1.]])
+              # IoU exactly 0.5, an exact RPN hit, and a negative. No synthetic fourth RoI.
+              boxes = torch.tensor([[0., 0., 5., 10.], [0., 0., 10., 10.], [30., 30., 40., 40.]])
+              match = supervisor.matcher.match(boxes, gt)
+              assert match.tolist() == [0, 0, -1]
+              rois = torch.cat([torch.zeros(3, 1), boxes], 1)
+              inputs = {"gt_bboxes": [gt], "dt_bboxes": rois, "image_info": [[48, 48]]}
+              _, selected, labels, _, _ = supervisor.get_targets(inputs)
+              assert torch.equal(selected, rois) and labels.tolist() == [1, 1, 0]
+              rpn = next(m for m in cfg["net"] if m["name"] == "rpn_post_process")
+              rpn_cfg = rpn["kwargs"]["cfg"]["roi_supervisor"]["kwargs"]
+              assert rpn_cfg["matcher"]["type"] == "mmdet_max_iou"
               assert cfg["runtime"]["platform"] == platform
               assert cfg["runtime"]["expected_world_size"] == 4
               assert cfg["dataset"]["train"]["batch_sampler"]["kwargs"]["batch_size"] == 16
