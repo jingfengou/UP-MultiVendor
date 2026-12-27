@@ -271,22 +271,25 @@ class _AscendAPLoss(ParameterizedAPLoss):
             return super().forward(scores, labels, quality, valid_mask)
         if valid_mask is not None:
             labels = labels.masked_fill(~valid_mask.expand_as(labels), -1)
-        valid = torch.stack(
+        ignored = labels == -1
+        positive_mask = labels == 1
+        finite_scores, finite_quality, valid_labels, has_ignore = torch.stack(
             (
                 torch.isfinite(scores).all(),
                 torch.isfinite(quality).all(),
-                ((labels == -1) | (labels == 0) | (labels == 1)).all(),
+                (ignored | (labels == 0) | positive_mask).all(),
+                ignored.any(),
             )
-        )
-        if not valid.all():
+        ).tolist()
+        if not (finite_scores and finite_quality and valid_labels):
             return super().forward(scores, labels, quality)
         scores, labels, quality = scores.flatten(), labels.flatten(), quality.flatten()
-        pos = (labels == 1).nonzero().flatten()
+        pos = positive_mask.flatten().nonzero().flatten()
         if not pos.numel():
             return (scores.sum() + quality.sum()) * 0
         positive, target = scores[pos], quality[pos]
-        if (labels == -1).any():
-            ids = (labels != -1).nonzero().flatten()
+        if has_ignore:
+            ids = (~ignored.flatten()).nonzero().flatten()
             scores, quality = scores[ids], quality[ids]
         if scores.numel() > self.num_topk:
             scores, ids = scores.topk(self.num_topk)
