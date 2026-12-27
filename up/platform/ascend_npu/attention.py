@@ -171,6 +171,9 @@ def _attention(
     length, batch, width = query.shape
     heads, dim = layer.num_heads, layer.head_dim
     # Match DETR's three distinct projections, pre-matmul scaling and RNG order.
+    from .detr_dropout import prepare
+
+    token = prepare(query, layer, need_weights)
     projected = [
         F.linear(t, w, b)
         for t, w, b in zip(
@@ -191,8 +194,15 @@ def _attention(
         # FlashAttentionScore requires the entire query axis in the padding
         # mask. One mask per batch item is shared by all eight heads.
         padding = mask[:, None, None, :].expand(batch, 1, length, length).contiguous()
+        q = q * math.sqrt(1.0 / dim)
+        if token is not None:
+            from .detr_dropout import apply_dropout
+
+            context = apply_dropout(q, k, v, padding, token)
+            return F.linear(context, layer.out_proj.weight, layer.out_proj.bias), None
+
         context = torch_npu.npu_fusion_attention(
-            q * math.sqrt(1.0 / dim),
+            q,
             k,
             v,
             heads,
