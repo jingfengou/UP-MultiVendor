@@ -11,6 +11,9 @@ _SOURCE = r"""
 #include <ATen/ATen.h>
 #include <torch/library.h>
 #include <aclnn/acl_meta.h>
+#include <aclnnop/aclnn_dropout_gen_mask.h>
+#include "torch_npu/csrc/aten/NPUGeneratorImpl.h"
+#include <mutex>
 #include <aclnnop/aclnn_flash_attention_score.h>
 #include <aclnnop/aclnn_flash_attention_score_grad.h>
 #include "torch_npu/csrc/core/npu/NPUStream.h"
@@ -27,6 +30,37 @@ struct View {
     }
     ~View(){aclDestroyTensor(p);}
 };
+
+T encoder_mask(const T& query) {
+    TORCH_CHECK(query.device().type()==c10::DeviceType::PrivateUse1 && query.dim()==3 &&
+                query.size(1)==8 && query.size(2)==256 && query.scalar_type()==at::kFloat &&
+                query.size(0)>=512 && query.size(0)<=2048,"Invalid encoder dropout shape");
+    int64_t n=64*query.size(0)*query.size(0);
+    auto generator=at_npu::detail::getDefaultNPUGenerator(query.device().index());
+    auto* state=generator.get<at_npu::NPUGeneratorImpl>();
+    std::pair<uint64_t,uint64_t> philox;
+    {
+        // torch_npu 2.7.1.post2 advances by 12 for one FP32 dropout draw.
+        // Preserve the state used by the next encoder layer.
+        std::lock_guard<std::mutex> lock(generator.mutex());
+        philox=state->philox_engine_inputs(12);
+    }
+    auto mask=at::empty({(n+127)/128*16},query.options().dtype(at::kByte));
+    View desc(mask);
+    auto shape=aclCreateIntArray(&n,1);
+    TORCH_CHECK(shape,"Could not create dropout mask shape");
+    uint64_t size=0;
+    aclOpExecutor* exec=nullptr;
+    auto rc=aclnnDropoutGenMaskV2GetWorkspaceSize(
+        shape,0.1,philox.first,philox.second,ACL_FLOAT,desc.p,&size,&exec);
+    aclDestroyIntArray(shape);
+    TORCH_CHECK(!rc,"Dropout mask shape error ",rc);
+    auto tmp=at::empty({static_cast<int64_t>(size)},mask.options());
+    auto stream=c10_npu::getCurrentNPUStream().stream(true);
+    rc=aclnnDropoutGenMaskV2(tmp.data_ptr(),size,exec,stream);
+    TORCH_CHECK(!rc,"Dropout mask generation error ",rc);
+    return mask;
+}
 
 void check(const T& q,const T& k,const T& v,const T& mask,const T& drop){
     const int64_t len=q.size(0), n=q.size(1), total=n*8*len*len;
@@ -79,6 +113,8 @@ std::tuple<T,T,T> grad(const T& q,const T& k,const T& v,const T& mask,const T& d
 }
 }
 TORCH_LIBRARY_FRAGMENT(up_ascend_910b,m){
+    m.def("encoder_mask(Tensor query) -> Tensor");
+    m.impl("encoder_mask",c10::DispatchKey::PrivateUse1,TORCH_FN(encoder_mask));
     m.def("drop_attention(Tensor q,Tensor k,Tensor v,Tensor padding,Tensor drop) -> (Tensor, Tensor, Tensor)");
     m.def("drop_attention_grad(Tensor q,Tensor k,Tensor v,Tensor padding,Tensor drop,Tensor y,Tensor m,Tensor sum,Tensor dy) -> (Tensor, Tensor, Tensor)");
     m.impl("drop_attention",c10::DispatchKey::PrivateUse1,TORCH_FN(attn));
@@ -138,19 +174,18 @@ def prepare(query, layer, need_weights):
         or not (query.requires_grad or layer.in_proj_weight.requires_grad)
         or query.shape[1:] != (8, 256)
         or layer.num_heads != 8
-        or not torch_npu.__version__.split("+")[0].startswith("2.7.1")
-        or not hasattr(torch_npu, "npu_dropout_gen_mask")
+        or torch_npu.__version__.split("+")[0] != "2.7.1.post2"
+        or getattr(torch.npu, "is_current_stream_capturing", lambda: True)()
         or torch.npu.get_device_name(query.device) != "Ascend910B2C"
         or _build() is None
     ):
         return None
-    n, b, _ = query.shape
     with torch.npu.device(query.device):
         stream = _aux(query.device)
         with torch.npu.stream(stream):
-            mask = torch_npu.npu_dropout_gen_mask(
-                [b * 8 * n * n], layer.dropout, dtype=query.dtype, device=query.device
-            )
+            # CANN accepts the logical length directly, including odd token counts.
+            # Only the final allocation is padded to a multiple of 128 bits.
+            mask = torch.ops.up_ascend_910b.encoder_mask(query.detach())
     return (mask, stream)
 
 
