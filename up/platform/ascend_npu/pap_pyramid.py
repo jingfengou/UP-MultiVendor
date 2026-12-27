@@ -13,7 +13,7 @@ from up.utils.general.log_helper import default_logger as logger
 from . import pap_backbone, pap_rpn
 from .packed_conv import Packed
 from .pap_overlap import assignment_stream, optimize_assignment
-from .pap_pool import optimize_pool
+from .pap_pool import optimize_pool, project_pair
 from .pap_upsample import upsample_add
 from .subsample import subsample_packed
 
@@ -125,8 +125,13 @@ def _forward(model, input):
         input["_pap_stream"] = stream
         input.setdefault("_pap_targets", {})
     input.update(output)
-    for stage in stages[3:]:
-        input.update(stage(input))
+    i = 3
+    while i < len(stages):
+        if i + 1 < len(stages) and project_pair(stages[i], stages[i + 1], input):
+            i += 2
+        else:
+            input.update(stages[i](input))
+            i += 1
     return input
 
 

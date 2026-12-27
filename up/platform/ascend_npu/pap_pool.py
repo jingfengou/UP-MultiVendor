@@ -8,9 +8,10 @@ from torch.nn import functional as F
 
 from up.extensions import RoIAlignPool
 from up.tasks.det.models.utils.assigner import get_rois_target_levels, map_rois_to_level
-from up.tasks.det.plugins.faster_rcnn.heads import BboxFCPre
+from up.tasks.det.plugins.faster_rcnn.heads import BboxFC, BboxFCPre
 from up.utils.general.global_flag import ALIGNED_FLAG
 
+from .pap_projection import Projection
 from .pap_roi import _run, build_roi, roi_align
 from .subsample import _plain_grid
 
@@ -61,7 +62,7 @@ class _Levels(torch.autograd.Function):
         return None, None, *values
 
 
-def _group(rois, features):
+def _group(rois, features, fc=None):
     batch = features[0].size(0)
     ids, left, top, right, bottom = rois.unbind(1)
     valid = (
@@ -100,8 +101,12 @@ def _group(rois, features):
             )
         else:
             parts.append(None)
-    result = _Levels.apply(table, sizes, *parts)
-    return result, boxes, inverse
+    if fc is not None and len(table) >= 8192:
+        result, projected = Projection.apply(table, sizes, fc.weight, fc.bias, *parts)
+    else:
+        result = _Levels.apply(table, sizes, *parts)
+        projected = None
+    return result, boxes, inverse, projected
 
 
 def _eligible(module, data):
@@ -135,12 +140,13 @@ def _eligible(module, data):
     )
 
 
-def _forward(module, input):
+def _forward(module, input, head=None):
     if not _eligible(module, input):
         return BboxFCPre.forward(module, input)
 
     record, rois, labels, boxes, weight = module.supervisor.get_targets(input)
     features = input["features"]
+    projected = None
     packed = None
     if (
         rois.device == features[0].device
@@ -149,7 +155,7 @@ def _forward(module, input):
         and rois.size(1) == 5
         and 128 <= len(rois) <= 65535
     ):
-        packed = _group(rois, features)
+        packed = _group(rois, features, head.fc6 if head is not None else None)
     if packed is None:
         # Reuse the targets already sampled above, including degenerate boxes.
         parts, inverse = map_rois_to_level(module.levels, module.base_scale, rois)
@@ -163,8 +169,8 @@ def _forward(module, input):
         )
         ordered = torch.cat(parts, 0)
     else:
-        pooled, ordered, inverse = packed
-    return dict(
+        pooled, ordered, inverse, projected = packed
+    result = dict(
         sample_record=record,
         cls_target=labels,
         loc_target=boxes,
@@ -173,6 +179,54 @@ def _forward(module, input):
         rois=ordered,
         recover_inds=inverse,
     )
+    if head is not None:
+        if projected is None:
+            result.update(head(result))
+        else:
+            # A multi-output autograd Function cannot be modified in-place.
+            hidden = head.relu(head.fc7(F.relu(projected)))
+            predictions = (
+                head.fc_rcnn_cls(hidden).float(),
+                head.fc_rcnn_loc(hidden).float(),
+            )
+            result.update(bbox_preds=predictions, deploy_output_node=predictions)
+    return result
+
+
+def project_pair(pre, head, data):
+    if (
+        type(pre) is not BboxFCPre
+        or getattr(pre.forward, "func", None) is not _forward
+        or type(head) is not BboxFC
+        or getattr(head.forward, "__func__", None) is not BboxFC.forward
+        or type(head.fc6) is not torch.nn.Linear
+        or getattr(head.fc6.forward, "__func__", None) is not torch.nn.Linear.forward
+        or type(head.relu) is not torch.nn.ReLU
+        or getattr(head.relu.forward, "__func__", None) is not torch.nn.ReLU.forward
+        or any(
+            not m.training
+            or m._forward_hooks
+            or m._forward_pre_hooks
+            or m._backward_hooks
+            or m._backward_pre_hooks
+            for m in (pre, head, head.fc6, head.relu)
+        )
+        or not _eligible(pre, data)
+        or head.fc6.weight.shape != (1024, 12544)
+        or head.fc6.bias is None
+        or head.fc6.bias.shape != (1024,)
+        or torch.npu.matmul.allow_hf32
+        or any(
+            t.device != data["features"][0].device
+            or t.dtype != torch.float32
+            or not t.is_contiguous()
+            for t in (head.fc6.weight, head.fc6.bias)
+        )
+        or torch.npu.get_device_name(head.fc6.weight.device) != "Ascend910B2C"
+    ):
+        return False
+    data.update(_forward(pre, data, head))
+    return True
 
 
 def optimize_pool(model):
