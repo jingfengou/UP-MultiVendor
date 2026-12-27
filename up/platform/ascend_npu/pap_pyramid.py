@@ -12,6 +12,7 @@ from up.utils.general.log_helper import default_logger as logger
 
 from . import pap_backbone, pap_rpn
 from .packed_conv import Packed
+from .pap_overlap import assignment_stream, optimize_assignment
 from .pap_pool import optimize_pool
 from .pap_upsample import upsample_add
 from .subsample import subsample_packed
@@ -103,6 +104,11 @@ def _forward(model, input):
     image = input["image"]
     try:
         with torch.npu.device(image.device):
+            stream = (
+                assignment_stream(stages[3], input, image.device)
+                if len(stages) > 3
+                else None
+            )
             features = pap_backbone.backbone_levels(model.backbone, image)
             levels = _levels(model.neck, features)
             output = pap_rpn.packed_predictions(model.roi_head, levels)
@@ -115,6 +121,9 @@ def _forward(model, input):
         logger.warning("Using standard PAP pyramid after CANN error: %s", exc)
         return ModelHelper.forward(model, input)
 
+    if stream is not None:
+        input["_pap_stream"] = stream
+        input.setdefault("_pap_targets", {})
     input.update(output)
     for stage in stages[3:]:
         input.update(stage(input))
@@ -133,3 +142,6 @@ def optimize_pap_pyramid(model):
         ):
             net.forward = partial(_forward, net)
             optimize_pool(net)
+            children = tuple(net.children())
+            if len(children) > 3:
+                optimize_assignment(children[3])
