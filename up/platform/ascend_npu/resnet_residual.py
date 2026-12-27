@@ -8,6 +8,7 @@ from torch import nn
 
 from up.models.backbones.resnet import Bottleneck
 
+from . import resnet_projection
 from .compiler import active_stream, compile_kernel
 from .subsample import _plain_grid
 
@@ -165,13 +166,18 @@ def _projection(conv, x):
         and x.device.type == "npu"
         and torch.is_grad_enabled()
         and x.ndim == 4
-        and x.shape[2:] == (56, 56)
+        and x.shape[2:] in ((56, 56), (28, 28))
         and x.dtype == conv.weight.dtype == torch.float32
         and not torch.is_autocast_enabled("npu")
         and not torch.are_deterministic_algorithms_enabled()
         and not torch.npu.conv.allow_hf32
         and not torch.npu.matmul.allow_hf32
     ):
+        projected = resnet_projection.project(x, conv.weight)
+        if projected is not None:
+            return projected
+        if x.size(2) != 56:
+            return nn.Conv2d.forward(conv, x)
         weight = conv.weight.flatten(1)
         return torch.bmm(weight.expand(x.size(0), -1, -1), x.flatten(2)).unflatten(
             2, (56, 56)
@@ -194,6 +200,7 @@ def optimize_residuals(trunk):
         or _kernel() is None
     ):
         return
+    resnet_projection.build()
     for layer in layers:
         layer.forward = partial(_stage, layer)
         for m in layer.modules():
