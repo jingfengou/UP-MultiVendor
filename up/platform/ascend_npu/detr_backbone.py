@@ -14,7 +14,7 @@ from .cube_conv import build_cube
 from .detr_projection import Projection, build_gradient
 from .detr_stem import stem
 from .packed_affine import affine, build_affine
-from .packed_conv import build_conv, pack, unpack
+from .packed_conv import build_conv, pack, training_filter, unpack
 from .subsample import subsample_packed
 
 
@@ -51,21 +51,23 @@ class _Fork(torch.autograd.Function):
         return dx, None, ds
 
 
-def _point(x, conv):
+def _point(x, conv, filters=None):
     if conv.stride == (2, 2):
         x = subsample_packed(x)
-    return Projection.apply(x, conv.weight)
+    return Projection.apply(x, conv.weight, filters)
 
 
-def _stage_path(body, coefficients, image):
+def _stage_path(body, coefficients, image, filters=None):
     x = pack(stem(body, image, coefficients))
     branch = x
     last = body.layer4[-1]
     for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
         for b in layer:
-            y = _Affine.apply(_point(x, b.conv1), coefficients(b.bn1), None, False)
+            y = _Affine.apply(
+                _point(x, b.conv1, filters), coefficients(b.bn1), None, False
+            )
             if b.conv2.stride == (1, 1):
-                y = Projection.apply(y, b.conv2.weight)
+                y = Projection.apply(y, b.conv2.weight, filters)
             else:
                 # Strided spatial filters use CANN's native input gradient.
                 y = pack(b.conv2(unpack(y)))
@@ -73,8 +75,10 @@ def _stage_path(body, coefficients, image):
             skip = branch
             if b.downsample is not None:
                 conv, norm = b.downsample
-                skip = _Affine.apply(_point(skip, conv), coefficients(norm), None, True)
-            y = _point(y, b.conv3)
+                skip = _Affine.apply(
+                    _point(skip, conv, filters), coefficients(norm), None, True
+                )
+            y = _point(y, b.conv3, filters)
             if b is last:
                 x = _Affine.apply(y, coefficients(b.bn3), skip, False)
             else:
@@ -87,6 +91,26 @@ def _backbone_streams(device):
     return tuple(torch.npu.Stream(device=device) for _ in range(3))
 
 
+@torch.no_grad()
+def _shared_filters(body):
+    # Every image uses the same weights and the same order of channels.
+    filters = {}
+    for layer in (body.layer1, body.layer2, body.layer3, body.layer4):
+        for m in layer.modules():
+            if type(m) is not nn.Conv2d or (
+                m.kernel_size == (3, 3) and m.stride == (2, 2)
+            ):
+                continue
+            w = m.weight
+            filters[w] = (
+                training_filter(w),
+                training_filter(w, transpose=True)
+                if layer is not body.layer1
+                else None,
+            )
+    return filters
+
+
 def _split_batch(body, coefficients, image):
     # This trunk uses only frozen statistics. Keep every image intact, and
     # leave the transformer, dropout and losses on the full original batch.
@@ -95,6 +119,7 @@ def _split_batch(body, coefficients, image):
     for module in body.modules():
         if type(module) is FrozenBatchNorm2d:
             coefficients(module)
+    filters = _shared_filters(body)
     for stream in streams:
         stream.wait_stream(main)
     parts = []
@@ -102,7 +127,7 @@ def _split_batch(body, coefficients, image):
         for stream, chunk in zip((main, *streams), image.chunk(4), strict=True):
             with torch.npu.stream(stream):
                 chunk.record_stream(stream)
-                part = _stage_path(body, coefficients, chunk)
+                part = _stage_path(body, coefficients, chunk, filters)
                 part.record_stream(main)
                 parts.append(part)
     finally:

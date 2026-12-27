@@ -122,7 +122,7 @@ class Projection(torch.autograd.Function):
     """C8 stride-one projection or spatial convolution, including its input adjoint."""
 
     @staticmethod
-    def forward(ctx, x, weight):
+    def forward(ctx, x, weight, filters=None):
         o, c, k, r = weight.shape
         if (
             k not in (1, 3)
@@ -136,20 +136,29 @@ class Projection(torch.autograd.Function):
             or weight.device != x.device
         ):
             raise ValueError("Expected a contiguous FP32 bottleneck filter")
-        blocked = packed_conv.training_filter(weight)
-        ctx.save_for_backward(x, weight, blocked)
+        transposed = None
+        if filters is not None:
+            blocked, transposed = filters[weight]
+            stream = torch.npu.current_stream(weight.device)
+            blocked.record_stream(stream)
+            if transposed is not None:
+                transposed.record_stream(stream)
+        else:
+            blocked = packed_conv.training_filter(weight)
+        ctx.save_for_backward(x, weight, blocked, transposed)
         return packed_conv._conv(x, blocked, None, (c, o, k, 1, k // 2), hf32=True)
 
     @staticmethod
     def backward(ctx, grad):
-        x, weight, blocked = ctx.saved_tensors
+        x, weight, blocked, transposed = ctx.saved_tensors
         batch, _, h, w, _ = x.shape
         o, c, k, _ = weight.shape
         dx = dw = None
         with torch.npu.device(x.device):
             grad = grad.contiguous()
             if ctx.needs_input_grad[0]:
-                transposed = packed_conv.training_filter(weight, transpose=True)
+                if transposed is None:
+                    transposed = packed_conv.training_filter(weight, transpose=True)
                 dx = packed_conv._conv(
                     grad, transposed, None, (o, c, k, 1, k // 2), hf32=True
                 )
@@ -184,4 +193,4 @@ class Projection(torch.autograd.Function):
                         dw=buf,
                     )
                     dw = packed_conv.restore_filter(buf, weight)
-        return dx, dw
+        return (dx, dw, None) if len(ctx.needs_input_grad) == 3 else (dx, dw)
