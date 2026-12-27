@@ -199,6 +199,7 @@ class _FrozenBlock(Bottleneck):
 
 def optimize_detr_training(model):
     from .detr_backbone import optimize_backbone
+    from .detr_giou import optimize_giou
 
     for module in model.modules():
         if not isinstance(module, OfficialDetr):
@@ -208,6 +209,7 @@ def optimize_detr_training(model):
             module.criterion.matcher = DecoderMatcher(
                 matcher.cost_class, matcher.cost_bbox, matcher.cost_giou
             ).train(matcher.training)
+            optimize_giou(module.criterion)
         if build_affine() is None:
             continue
         body = module.detector.backbone[0].body
