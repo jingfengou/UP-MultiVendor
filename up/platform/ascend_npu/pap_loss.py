@@ -14,6 +14,7 @@ from up.tasks.det.models.losses.parameterized_ap import (
 )
 
 from .compiler import active_stream, compile_kernel
+from .subsample import _plain_grid
 
 _SOURCE = r"""
 #include "kernel_operator.h"
@@ -100,8 +101,61 @@ __global__ __aicore__ void pap_interpolate(
     }
 }
 
+__global__ __aicore__ void pap_rank_pair(GM_ADDR XX,GM_ADDR P,GM_ADDR CC,
+       GM_ADDR A,GM_ADDR B,GM_ADDR D,uint32_t rows){
+  GlobalTensor<float> x,p,coeff,first,second,derivative;
+  x.SetGlobalBuffer((__gm__ float*)XX);
+  p.SetGlobalBuffer((__gm__ float*)P);
+  coeff.SetGlobalBuffer((__gm__ float*)CC);
+  first.SetGlobalBuffer((__gm__ float*)A);
+  second.SetGlobalBuffer((__gm__ float*)B);
+  derivative.SetGlobalBuffer((__gm__ float*)D);
+  TPipe pipe;
+  TBuf<TPosition::VECCALC> buf;
+  pipe.InitBuffer(buf,(6*tile+1024)*sizeof(float)+3*tile/8);
+  auto delta=buf.Get<float>();
+  auto h1=delta[tile],h2=h1[tile],grad=h2[tile],tmp=grad[tile],slope=tmp[tile];
+  auto co=slope[tile],pos=co[32],sc=pos[128],lanes=sc[32];
+  auto mask=co[1024].ReinterpretCast<uint8_t>();
+  auto ge=mask[tile/8],le=ge[tile/8];
+  DataCopy(co,coeff,32); DataCopy(pos,p,128);
+  Fence<HardEvent::MTE2_S>();
+  // Each repeat subtracts 64 positives from one score. Two repeats
+  // per row cover all 128 positives without storing a dense difference.
+  const BinaryRepeatParams offsets(1,0,1,16,1,0);
+  for(unsigned start=GetBlockIdx()*32;start<rows;start+=32*GetBlockNum()){
+   DataCopy(sc,x[start],32);
+   Fence<HardEvent::MTE2_V>();
+   Brcb(lanes,sc,4,BrcbRepeatParams(1,8));
+   Sub(delta,lanes,pos,64,32,offsets);
+   Sub(delta[64],lanes,pos[64],64,32,offsets);
+   Muls(delta,delta,0.5f,tile);
+   Adds(delta,delta,0.5f,tile);
+   // clamp passes the incoming gradient at both endpoints.
+   CompareScalar(ge,delta,0.f,CMPMODE::GE,tile);
+   CompareScalar(le,delta,1.f,CMPMODE::LE,tile);
+   And(ge.ReinterpretCast<uint16_t>(),ge.ReinterpretCast<uint16_t>(),le.ReinterpretCast<uint16_t>(),tile/16);
+   Maxs(delta,delta,0.f,tile);
+   Mins(delta,delta,1.f,tile);
+   interpolate<false>(delta,co,h1,grad,tmp,slope,mask,tile);
+   interpolate<true>(delta,co[15],h2,grad,tmp,slope,mask,tile);
+   Select(slope,ge,grad,0.0f,SELMODE::VSEL_TENSOR_SCALAR_MODE,tile);
+   // The unscaled difference has derivative +1/2 and -1/2.
+   Muls(slope,slope,.5f,tile);
+   Fence<HardEvent::V_MTE3>();
+   DataCopy(first[start*128],h1,tile);
+   DataCopy(second[start*128],h2,tile);
+   DataCopy(derivative[start*128],slope,tile);
+   Fence<HardEvent::MTE3_V>();
+   Fence<HardEvent::V_MTE2>();
+  }
+}
 extern "C" void evaluate(void* stream, unsigned char* x, unsigned char* coeffs, unsigned char* y1,
-                         unsigned char* y2, unsigned char* slope, uint32_t n) {
+                         unsigned char* y2, unsigned char* slope, unsigned char* positive, uint32_t n) {
+    if (positive) {
+        pap_rank_pair<<<48, nullptr, stream>>>(x, positive, coeffs, y1, y2, slope, n);
+        return;
+    }
     uint32_t blocks = (n + tile - 1) / tile;
     pap_interpolate<<<blocks > 48 ? 48 : blocks, nullptr, stream>>>(x, coeffs, y1, y2, slope, n);
 }
@@ -111,7 +165,7 @@ extern "C" void evaluate(void* stream, unsigned char* x, unsigned char* coeffs, 
 @lru_cache(maxsize=1)
 def build_curves():
     return compile_kernel(
-        _SOURCE, "evaluate", [ctypes.c_void_p] * 6 + [ctypes.c_uint32]
+        _SOURCE, "evaluate", [ctypes.c_void_p] * 7 + [ctypes.c_uint32]
     )
 
 
@@ -139,13 +193,61 @@ def paired_curves(x, coefficients):
             values.data_ptr(),
             table.data_ptr(),
             *(y.data_ptr() for y in outputs),
+            None,
             values.numel(),
         )
     return tuple(y[: x.numel()].view_as(x) for y in outputs)
 
 
+class _Pairs(torch.autograd.Function):
+    """Build 32 by 128 rank tiles without storing the clamped difference."""
+
+    @staticmethod
+    def forward(ctx, scores, positive, rank):
+        with torch.npu.device(scores.device):
+            table = F.pad(rank.flatten(), (0, 2))
+            outputs = [scores.new_empty((len(scores), 128)) for _ in range(3)]
+            build_curves()(
+                active_stream(),
+                scores.data_ptr(),
+                table.data_ptr(),
+                *(y.data_ptr() for y in outputs),
+                positive.data_ptr(),
+                len(scores),
+            )
+        h1, h2, slope = outputs
+        ctx.save_for_backward(slope)
+        ctx.mark_non_differentiable(h1)
+        ctx.set_materialize_grads(False)
+        return h1, h2
+
+    @staticmethod
+    def backward(ctx, ignored, grad):
+        (slope,) = ctx.saved_tensors
+        delta = grad * slope
+        return delta.sum(1), -delta.sum(0), None
+
+
+def _rank(scores, positive, rank):
+    # The original path handles short tails and unaligned scores.
+    if (
+        positive.numel() == 128
+        and 0 < len(scores) <= 131072
+        and len(scores) % 32 == 0
+        and not torch.are_deterministic_algorithms_enabled()
+        and scores.is_contiguous()
+        and _plain_grid(scores)
+    ):
+        # positive is normally a slice of the full positive list.
+        values = positive.clone(memory_format=torch.contiguous_format)
+        if _plain_grid(values):
+            return _Pairs.apply(scores, values, rank)
+    diff = ((scores[:, None] - positive[None]) / 2 + 0.5).clamp(0, 1)
+    return _RankCurves.apply(diff, rank, paired_curves)
+
+
 class _AscendAPLoss(ParameterizedAPLoss):
-    """Use the shared rank backward and keep the original selection and reductions."""
+    """Keep the original selection, chunk size and reductions."""
 
     def __init__(self, source):
         nn.Module.__init__(self)
@@ -199,8 +301,7 @@ class _AscendAPLoss(ParameterizedAPLoss):
         total = scores.new_zeros(())
         for start in range(0, positive.numel(), self.positive_chunk_size):
             end = start + self.positive_chunk_size
-            diff = ((scores[:, None] - positive[None, start:end]) / 2 + 0.5).clamp(0, 1)
-            h1, h2 = _RankCurves.apply(diff, rank, paired_curves)
+            h1, h2 = _rank(scores, positive[start:end], rank)
             numerator = (h2 * (1 - i2) * i3[None, start:end]).sum(0)
             total = total + (1 - i1[start:end] + numerator / (h1.sum(0) + 1e-8)).sum()
         return total / (positive.numel() + 1e-8) * self.loss_weight
