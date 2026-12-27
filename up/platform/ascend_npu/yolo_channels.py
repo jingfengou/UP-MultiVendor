@@ -202,6 +202,7 @@ def _concat(m, tensors):
 def optimize_channels(model):
     from up.tasks.det.plugins.yolo26.models.head import Detect
 
+    from .yolo_attention import optimize_attention
     from .yolo_scores import optimize_scores
     from .yolo_silu import optimize_silu
 
@@ -210,6 +211,7 @@ def optimize_channels(model):
             continue
         if not hasattr(torch.ops.npu, "empty_with_format") or _kernel() is None:
             return
+        optimize_attention(network)
         optimize_silu(network)
         for m in network.modules():
             if type(m) is C3k2 and len(m.m) == 1:
