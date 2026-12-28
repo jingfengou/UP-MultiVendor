@@ -2,7 +2,13 @@
 
 ## 环境要求
 
-需要 Linux、寒武纪驱动和 Docker。默认从寒武纪获取 PyTorch 训练镜像；已取得项目镜像包时，改用[复用预装镜像](#复用预装镜像)。请在服务器的同一个 Bash 终端中导入镜像并启动容器。
+需要 Linux、寒武纪驱动和 Docker。已有项目环境镜像时，按[复用预装镜像](#复用预装镜像)操作。从厂商基础镜像安装时，在服务器的同一 Bash 终端执行下方步骤。
+
+## 复用预装镜像
+
+`up-runtime:mlu590-20261228.1` 提供 PyTorch、平台 SDK、Python 依赖、Vim 和 Git。请按 [Quickstart](../../README.md#使用环境镜像) 选择 MLU590，依次导入镜像，挂载服务器上的 UP 源码、数据和权重，启动容器，再[离线安装 UP](../../README.md#安装)。安装后可[检查 9 个扩展](#验证环境)。
+
+共享盘上的本平台权重在 `/mnt/afs/oujingfeng/up/weights/mlu590`，容器内对应 `$CKPT_DIR`。后面的厂商镜像步骤可跳过。
 
 ## 设置路径
 
@@ -31,48 +37,27 @@ fi
 "${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
 ```
 
-原实验基础镜像 ID 为 `sha256:13220534102365476f79aa447f4bf6d99900b0eb5ecdb93cda56b8e97a0c8e3a`。确认实际标签和版本后直接[启动容器](#选卡并启动容器)。
-
-## 复用预装镜像
-
-<details>
-<summary>可选：导入项目提供的 MLU590 镜像，替代上面的厂商镜像</summary>
-
-项目镜像包含 [UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4)、9 个 MLU590 专用扩展、YOLO26s 源码、示例图片和四份 MLU590 训练权重。已在该镜像的容器内时，直接[验证环境](#验证环境)。
-
-在装有 Docker 的服务器上先执行[设置路径](#设置路径)。首次导入时，将 `BUNDLE` 设为存放镜像包和同名 `.sha256` 文件的目录。已导入镜像时，下列命令只检查版本。
-
-```bash
-BUNDLE=/mnt/afs/oujingfeng/up/images
-IMAGE=up-multivendor:mlu590-20261226.1
-ARCHIVE=up-multivendor-mlu590-20261226.1.tar.gz
-if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
-  (cd "$BUNDLE" && sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE")
-fi
-"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
-```
-
-输出的提交号应为 `00f5e12b4f03f2550fbc503a2fa42220993819f4`。训练或批量推理前先[挂载已有数据](#挂载已有数据)，再[选卡并启动容器](#选卡并启动容器)。单图推理可直接启动容器，运行[内置权重示例](../../README.md#推理)。结果保存在服务器的 `$HOME/up-work/runs/` 下。
-
-</details>
+原实验基础镜像 ID 为 `sha256:13220534102365476f79aa447f4bf6d99900b0eb5ecdb93cda56b8e97a0c8e3a`。训练或推理前按需[挂载已有数据和权重](#挂载已有数据)。
 
 ## 挂载已有数据
 
-单图推理可跳过数据集挂载。如需读取共享盘上的图片、权重或训练与验证数据，请在**启动容器前**选择下列一种挂载方式。已启动的容器需要重新创建，先保存容器内未放在 `/work` 下的文件。
-
-已有项目共享盘访问权限时，在服务器上运行以下命令。数据目录包含指向同一共享盘其他目录的软链接，因此把共享盘只读挂到容器的 `/data`。
+使用厂商基础镜像时，启动容器前设置下面的挂载参数。共享盘含跨目录软链接，请保留 `/mnt/afs` 的目录结构。使用环境镜像时按 [Quickstart](../../README.md#使用环境镜像) 设置即可。
 
 ```bash
+HOST_CKPT=/mnt/afs/oujingfeng/up/weights/mlu590
 DATA_ARGS=(--mount "type=bind,src=/mnt/afs,dst=/data,readonly"
-           -e DATA_ROOT=/data/oujingfeng/up)
+           --mount "type=bind,src=$HOST_CKPT,dst=/checkpoints,readonly"
+           -e DATA_ROOT=/data/oujingfeng/up -e CKPT_DIR=/checkpoints)
 ```
 
-使用[自备数据](DATA.md#已有数据)时，改用下面的命令。将 `HOST_DATA` 换成包含 `datasets/` 和 `pretrained/` 的目录，确保软链接目标也在容器内可读。
+[自备数据](DATA.md#已有数据)时，改用下面的命令。将 `HOST_DATA` 换成包含 `datasets/` 和 `pretrained/` 的目录，`HOST_CKPT` 指向训练好的权重目录。只训练时可以挂载空权重目录。
 
 ```bash
 HOST_DATA=/path/to/up-data
-DATA_ARGS=(--mount "type=bind,src=$HOST_DATA,dst=/data/up,readonly"
-           -e DATA_ROOT=/data/up)
+HOST_CKPT=/path/to/checkpoints
+DATA_ARGS=(--mount "type=bind,src=$HOST_DATA,dst=/data,readonly"
+           --mount "type=bind,src=$HOST_CKPT,dst=/checkpoints,readonly"
+           -e DATA_ROOT=/data -e CKPT_DIR=/checkpoints)
 ```
 
 ## 选卡并启动容器
@@ -91,7 +76,7 @@ done
   -e PLATFORM=cambricon_mlu --entrypoint /bin/bash "$IMAGE" --norc
 ```
 
-进入容器后执行以下命令。使用厂商基础镜像时，再按 [README 安装 UP](../../README.md#安装)。使用项目镜像时直接[验证环境](#验证环境)。
+进入容器后执行以下命令，再按 [README 的厂商基础镜像步骤安装 UP](../../README.md#安装)。
 
 ```bash
 # 激活镜像内的 PyTorch 环境。
@@ -116,14 +101,10 @@ PY
 
 应显示 `cambricon_mlu`、`prepare` 帮助及 9 个扩展的加载提示。从源码构建时需配套的 `torch_mlu`、cncc、CNNL、CNRT 和 MLU-OPS。SDK 默认目录为 `/usr/local/neuware`，其他位置请设置 `NEUWARE_HOME`。
 
-使用项目镜像时，在容器内核对权重和示例图片。训练前按[已有数据](DATA.md#已有数据)检查所选模型。
-
-```bash
-(cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
-```
+检查通过后使用[外部权重推理](../../README.md#推理)，或[检查数据](DATA.md#已有数据)并[训练](../../README.md#训练)。
 
 <details>
-<summary>从源码重建镜像</summary>
+<summary>可选，用仓库中的 Dockerfile 构建包含 UP 的开发镜像</summary>
 
 在已有厂商基础镜像的服务器，从仓库根目录执行。
 

@@ -140,24 +140,127 @@ COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用
 
 ## Quickstart
 
-以下以 **DETR-R50** 为例。安装后可直接用已有权重或官方示例[推理](#推理)，无需训练或下载完整数据集。[训练](#训练) DETR-R50、[用 PAP 训练 Faster R-CNN](#用-pap-训练-faster-r-cnn) 和 [PPO 搜索](#ppo-搜索-pap-参数)都需要先[下载数据与初始权重](#下载数据与初始权重)。
+已有服务器数据和权重时，按下面的步骤启动环境、安装 UP，随后可直接[推理](#推理)或[检查数据并训练](#下载数据与初始权重)。单张图片推理无需下载完整数据集。
 
 ### 准备环境
 
-从已安装驱动的 Linux 服务器开始。首次使用按第二列操作。已有项目环境或镜像包时，按第三列进入环境。训练或验证集推理还需挂载数据。使用 Docker 时，在启动容器前按平台指南配置挂载。
-
-| 平台 | 新机器：准备运行环境 | 可选：复用项目环境 |
+| 平台 | 在新服务器上安装 | 复用已有环境 |
 | --- | --- | --- |
 | NVIDIA | [CUDA 与 PyTorch](docs/platform/NVIDIA.md) | [A100 预装环境 `nvidia-20261226`](docs/platform/NVIDIA.md#复用预装环境) |
-| 沐曦 C500 | [沐曦开发者平台：登录与拉取](docs/platform/METAX_C500.md) | [UP 镜像 `c500-20261226.1`](docs/platform/METAX_C500.md#复用预装镜像) |
-| 寒武纪 MLU590 | [寒武纪开发者社区：获取与导入](docs/platform/CAMBRICON_MLU590.md) | [UP 镜像 `mlu590-20261226.1`](docs/platform/CAMBRICON_MLU590.md#复用预装镜像) |
+| 沐曦 C500 | [沐曦开发者平台](docs/platform/METAX_C500.md) | [环境镜像 `c500-20261228.1`](#使用环境镜像) |
+| 寒武纪 MLU590 | [寒武纪开发者社区](docs/platform/CAMBRICON_MLU590.md) | [环境镜像 `mlu590-20261228.1`](#使用环境镜像) |
 | 昇腾 910B | [CANN 与 torch-npu](docs/platform/ASCEND_910B.md) | [预装 Python 环境](docs/platform/ASCEND_910B.md#复用预装环境) |
+
+### 使用环境镜像
+
+C500 和 MLU590 镜像只提供运行、编译和开发环境，包含 PyTorch、平台 SDK、Python 依赖、Vim 和 Git。UP 源码、数据和权重从服务器只读挂载。其他环境直接跳到[安装](#安装)。
+
+**1. 选择设备。** 在装有驱动和 Docker 的服务器上打开 Bash，下面两段只执行对应平台的一段。按实际分配填写物理卡号，后续步骤都在同一终端执行。
+
+**沐曦 C500**
+
+```bash
+mx-smi
+TARGET=c500
+CARDS=0,1,2,3  # 单卡推理可改为 0
+DEVICES=(--device=/dev/dri --device=/dev/mxcd --group-add video
+         -e CUDA_VISIBLE_DEVICES="$CARDS" --shm-size=16g)
+```
+
+**寒武纪 MLU590**
+
+```bash
+cnmon
+TARGET=mlu590
+CARDS=(0 1 2 3)  # 单卡推理可改为 (0)
+DEVICES=(--device /dev/cambricon_ctl --shm-size=64g --ulimit nofile=65536:65536)
+for i in "${!CARDS[@]}"; do
+  physical=${CARDS[$i]}
+  DEVICES+=(--device "/dev/cambricon_dev$physical:/dev/cambricon_dev$i"
+            --device "/dev/cambricon_ipcm$physical:/dev/cambricon_ipcm$i")
+done
+```
+
+**2. 导入镜像。** 以下使用项目共享盘上的镜像和 [UP `8309db7`](https://github.com/jingfengou/UP-MultiVendor/tree/8309db798f8adfdea35992c97eba65a590e45d26) 源码。已有同名镜像时可跳过导入。
+
+```bash
+DOCKER=(docker)
+if ! docker info >/dev/null 2>&1; then DOCKER=(sudo docker); fi
+PROJECT=/mnt/afs/oujingfeng/up
+BUNDLE="$PROJECT/images"
+IMAGE="up-runtime:$TARGET-20261228.1"
+ARCHIVE="up-runtime-$TARGET-20261228.1.tar.gz"
+if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
+  (cd "$BUNDLE" && sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE")
+fi
+"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}}'
+```
+
+**3. 选择服务器上的文件。** 共享盘已有 COCO、ImageNet、预训练骨干、YOLO26s 依赖和各平台训练的四份权重。数据中有跨目录软链接，所以将 `/mnt/afs` 只读挂载为 `/data`。
+
+```bash
+SOURCE="$PROJECT/sources/UP-MultiVendor-8309db7.tar.gz"
+HOST_DATA=/mnt/afs
+DATA_ROOT=/data/oujingfeng/up
+HOST_CKPT="$PROJECT/weights/$TARGET"
+(cd "$PROJECT/sources" && sha256sum -c UP-MultiVendor-8309db7.tar.gz.sha256)
+(cd "$HOST_CKPT" && sha256sum -c SHA256SUMS)
+```
+
+<details>
+<summary>使用自己服务器上的源码、数据和权重</summary>
+
+将 `BUNDLE` 改为镜像和校验文件所在目录。用下面的路径替换第 3 步。`HOST_DATA` 直接包含 [`datasets/` 和 `pretrained/`](docs/platform/DATA.md#已有数据)，确保软链接也能在容器里解析。`HOST_CKPT` 放置需要的 `detr-r50.pth`、`resnet50.pth`、`yolo26s.pth` 或 `pap.pth`。只训练时可以挂载空权重目录。
+
+```bash
+SOURCE=/path/to/UP-MultiVendor-8309db7.tar.gz
+HOST_DATA=/path/to/up-data
+DATA_ROOT=/data
+HOST_CKPT=/path/to/checkpoints
+```
+
+服务器已有 Git 仓库时，可用下面的命令从指定提交导出源码包。也可在联网机器上[下载该提交的源码包](https://github.com/jingfengou/UP-MultiVendor/archive/8309db798f8adfdea35992c97eba65a590e45d26.tar.gz)并传到 `$SOURCE`。
+
+```bash
+git -C /path/to/UP-MultiVendor archive --format=tar.gz --prefix=UP-MultiVendor/ \
+  -o "$SOURCE" 8309db798f8adfdea35992c97eba65a590e45d26
+```
+
+</details>
+
+**4. 启动容器。** 训练日志、检查点和推理结果写入服务器的 `$WORK/runs/`。修改挂载路径后需重新创建容器。全程离线时可在 `run` 后加 `--network=none`。
+
+```bash
+WORK="$HOME/up-work-$TARGET"
+mkdir -p "$WORK"
+"${DOCKER[@]}" run --rm --pull=never -it "${DEVICES[@]}" \
+  --mount "type=bind,src=$SOURCE,dst=/src/UP-MultiVendor.tar.gz,readonly" \
+  --mount "type=bind,src=$HOST_DATA,dst=/data,readonly" \
+  --mount "type=bind,src=$HOST_CKPT,dst=/checkpoints,readonly" \
+  --mount "type=bind,src=$WORK,dst=/work" \
+  -e DATA_ROOT="$DATA_ROOT" -e CKPT_DIR=/checkpoints \
+  -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
+  -w /work "$IMAGE" /bin/bash --norc
+```
 
 ### 安装
 
-A100 预装环境、C500 和 MLU590 项目镜像均已安装 [UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4) 和本平台扩展，可直接[推理](#推理)。[昇腾预装环境](docs/platform/ASCEND_910B.md#复用预装环境)请先按平台指南更新 UP。
+**C500 和 MLU590 环境镜像**在新容器的 `/work` 中离线安装 UP。安装时自动编译本平台的专用扩展。
 
-新环境只需安装一次。保留平台指南设置的 `PLATFORM`，在**同一可写工作目录**执行以下命令，不要进入源码目录。已解压源码包到 `./UP-MultiVendor/` 时跳过 `git clone`。
+```bash
+python -m pip install --no-index --no-build-isolation /src/UP-MultiVendor.tar.gz
+python -m up prepare --help
+python -c 'from up.runtime import setup_runtime; print(setup_runtime({}, purpose="inference").platform)'
+```
+
+应显示 `metax_cuda` 或 `cambricon_mlu`。扩展检查见[沐曦](docs/platform/METAX_C500.md#验证环境)和[寒武纪](docs/platform/CAMBRICON_MLU590.md#验证环境)指南。
+
+<details>
+<summary>A100、昇腾和从厂商基础镜像安装</summary>
+
+[A100 预装环境](docs/platform/NVIDIA.md#复用预装环境)已安装 [UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4)，可直接推理。[昇腾预装环境](docs/platform/ASCEND_910B.md#复用预装环境)先按平台指南更新 UP。
+
+新环境请保留平台指南设置的 `PLATFORM`，在可写工作目录执行，不要进入源码目录。已有 `./UP-MultiVendor/` 时跳过 `git clone`。
 
 ```bash
 git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
@@ -166,40 +269,20 @@ python -m pip install ./UP-MultiVendor --no-build-isolation
 python -m up prepare --help
 ```
 
-安装时按 `PLATFORM` 编译本平台扩展。沐曦 C500 和寒武纪 MLU590 的验证命令见[沐曦](docs/platform/METAX_C500.md#验证环境)和[寒武纪](docs/platform/CAMBRICON_MLU590.md#验证环境)指南。
+</details>
 
 ### 推理
 
-**使用内置权重**时，激活 [A100 预装环境](docs/platform/NVIDIA.md#复用预装环境)，或进入 [C500 镜像](docs/platform/METAX_C500.md#复用预装镜像)、[MLU590 镜像](docs/platform/CAMBRICON_MLU590.md#复用预装镜像)。三者都提供本平台训练的四份权重和示例图片。换用自己的图片时，只需修改 `--img_path`。
+**使用服务器已有的权重和图片。** 环境镜像已将本平台的权重目录挂载为 `/checkpoints`。`MODEL` 可换成 `resnet50`、`yolo26s` 或 `pap`。YOLO26s 还需[指定版本的源码](docs/platform/DATA.md#已有数据)。
 
 ```bash
-DEMO="${UP_ASSETS:-/opt/up}"
-python -m up inference --model detr-r50 \
-  --img_path "$DEMO/example.jpg" \
-  --ckpt "$DEMO/checkpoints/detr-r50.pth"
+MODEL=detr-r50
+python -m up inference --model "$MODEL" \
+  --img_path "$DATA_ROOT/datasets/coco/val2017/000000039769.jpg" \
+  --ckpt "$CKPT_DIR/$MODEL.pth"
 ```
 
-<details>
-<summary>使用内置的 ResNet50、YOLO26s 或 Faster R-CNN + PAP 权重</summary>
-
-```bash
-DEMO="${UP_ASSETS:-/opt/up}"
-python -m up inference --model resnet50 \
-  --img_path "$DEMO/example.jpg" \
-  --ckpt "$DEMO/checkpoints/resnet50.pth"
-
-python -m up inference --model yolo26s \
-  --img_path "$DEMO/example.jpg" \
-  --ckpt "$DEMO/checkpoints/yolo26s.pth"
-
-python -m up inference --model pap \
-  --img_path "$DEMO/example.jpg" \
-  --ckpt "$DEMO/checkpoints/pap.pth"
-```
-
-</details>
-
-**服务器已有权重和图片**时，替换下面的两个路径即可。`--ckpt` 支持 UP 训练的完整 DETR-R50 检测权重（如 `ckpt_best.pth`）和官方 COCO 权重。`--img_path` 可指定图片或目录。使用 Docker 时请填写容器内的路径。
+**自选图片和权重**时，将下面两处路径换成当前环境能访问的实际路径。`--img_path` 可指定图片或目录。DETR-R50 支持 UP 训练的完整权重（如 `ckpt_best.pth`）和官方 COCO 权重。
 
 ```bash
 python -m up inference --model detr-r50 \
@@ -207,7 +290,7 @@ python -m up inference --model detr-r50 \
   --img_path /path/to/image.jpg
 ```
 
-每次推理在 `./runs/<模型名>/` 下创建独立目录，可用 `UP_ROOT` 修改输出根目录。按终端打印的 `Run directory` 打开 `predictions.jsonl` 和 `vis/`。检测图默认只标注置信度达到 0.5 的框。
+每次推理在 `./runs/<模型名>/` 下创建独立目录，可用 `UP_ROOT` 修改输出根目录。在终端打印的 `Run directory` 下，`predictions.jsonl` 每行对应一张输入图。`vis/` 保存分类结果图和检测标注 PDF。默认只有存在置信度不低于 0.5 的框时，才会为该图生成 PDF。
 
 <details>
 <summary>在终端查看检测框或分类 Top-5</summary>
@@ -249,20 +332,6 @@ PY
 </details>
 
 <details>
-<summary>使用共享目录中的权重和 COCO 图片</summary>
-
-已按平台指南设置 `DATA_ROOT`，且共享目录中有训练好的权重时，可用下面的示例。也可将模型换成 `resnet50` 或 `yolo26s`。
-
-```bash
-MODEL=detr-r50
-python -m up inference --model "$MODEL" \
-  --img_path "$DATA_ROOT/datasets/coco/val2017/000000039769.jpg" \
-  --ckpt "$DATA_ROOT/checkpoints/$MODEL.pth"
-```
-
-</details>
-
-<details>
 <summary>下载官方权重和示例图片并推理</summary>
 
 [DETR 官方 COCO 权重](https://github.com/facebookresearch/detr#model-zoo)约 159 MiB。已有同名文件可跳过对应的下载命令。下面的 SHA-256 仅用于校验这份官方权重。
@@ -283,26 +352,26 @@ python -m up inference --model detr-r50 \
 
 先按[数据准备](#下载数据与初始权重)配置验证集。`resnet50` 使用 ImageNet-1K，`yolo26s`、`detr-r50` 和 `pap` 使用 COCO 2017。
 
-以下示例使用 A100 预装环境、C500 或 MLU590 镜像的内置权重，一次推理验证集的前 8 张图。切换模型只需修改 `MODEL`。
+下例用挂载的权重推理验证集前 8 张图。切换模型只需修改 `MODEL`。
 
 ```bash
 MODEL=yolo26s
-DEMO="${UP_ASSETS:-/opt/up}"
 python -m up inference --model "$MODEL" \
-  --ckpt "$DEMO/checkpoints/$MODEL.pth" \
+  --ckpt "$CKPT_DIR/$MODEL.pth" \
   --split val --limit 8 --batch-size 8
 ```
-
-使用服务器上的其他权重时，将 `--ckpt` 后的路径改为实际文件路径，例如 `"$DATA_ROOT/checkpoints/$MODEL.pth"`。在容器中运行时，填写容器内路径。
 
 </details>
 
 ### 下载数据与初始权重
 
-**已有数据**时，按[平台路径表](docs/platform/DATA.md#已有数据)设置 `DATA_ROOT`，在运行 UP 的终端检查所选模型。以下以 DETR-R50 为例，ResNet50 和 YOLO26s 分别换成 `resnet50` 和 `yolo26s`。
+**服务器已有数据**时，环境镜像已设置 `DATA_ROOT`。其他环境按[平台路径表](docs/platform/DATA.md#已有数据)设置。按需执行对应模型的检查，通过后即可训练。
 
 ```bash
 python -m up prepare --model detr-r50 --root "$DATA_ROOT"
+python -m up prepare --model resnet50 --root "$DATA_ROOT"
+python -m up prepare --model yolo26s --root "$DATA_ROOT"
+python -m up prepare --model pap --root "$DATA_ROOT"
 ```
 
 **首次下载 DETR-R50 或 PAP 的训练数据**时，选择可写目录。以下命令下载 COCO 2017 训练集、验证集、实例标注和 ResNet-50 骨干。
@@ -327,13 +396,17 @@ MODEL=detr-r50
 
 ### 训练
 
-#### DETR-R50、ResNet50 和 YOLO26s
+#### 先训练一轮
+
+四个模型共用以下命令。将 `MODEL` 设为上表中的模型名。`pap` 默认使用作者参数。`run_epochs 1` 只限制本次运行的轮数，保留完整训练的学习率计划。请确保启动时已分配四张卡。
 
 ```bash
-python -m up train --model "$MODEL" --ng 1 --opts trainer.run_epochs 1
+python -m up train --model "$MODEL" --ng 4 --opts trainer.run_epochs 1
 ```
 
-要从头正式训练 DETR-R50，下面的命令会新建运行目录，训练 150 个 epoch。示例使用 **4 张可见卡，每卡 8 张图，全局 batch 32**。只有一张卡时改为 `--ng 1`，全局 batch 变为 8。
+#### DETR-R50、ResNet50 和 YOLO26s
+
+完整训练会新建运行目录。以 `MODEL=detr-r50` 为例，训练 150 轮，每卡 8 张图，四卡全局 batch 为 32。只有一张卡时可将 `--ng 4` 改为 `--ng 1`，全局 batch 变为 8。
 
 ```bash
 python -m up train --model "$MODEL" --ng 4

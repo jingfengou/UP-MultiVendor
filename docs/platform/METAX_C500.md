@@ -2,7 +2,13 @@
 
 ## 环境要求
 
-需要 Linux、沐曦驱动和 Docker。默认使用沐曦提供的 PyTorch 基础镜像；已取得项目镜像包时，改用[复用预装镜像](#复用预装镜像)。请在服务器的同一个 Bash 终端中准备并启动镜像。
+需要 Linux、沐曦驱动和 Docker。已有项目环境镜像时，按[复用预装镜像](#复用预装镜像)操作。从厂商基础镜像安装时，在服务器的同一 Bash 终端执行下方步骤。
+
+## 复用预装镜像
+
+`up-runtime:c500-20261228.1` 提供 PyTorch、平台 SDK、Python 依赖、Vim 和 Git。请按 [Quickstart](../../README.md#使用环境镜像) 选择 C500，依次导入镜像，挂载服务器上的 UP 源码、数据和权重，启动容器，再[离线安装 UP](../../README.md#安装)。安装后可[检查 4 个扩展](#验证环境)。
+
+共享盘上的本平台权重在 `/mnt/afs/oujingfeng/up/weights/c500`，容器内对应 `$CKPT_DIR`。后面的厂商镜像步骤可跳过。
 
 ## 设置路径
 
@@ -28,48 +34,27 @@ IMAGE=cr.metax-tech.com/public-library/maca-pytorch:3.8.1.2-torch2.10-py312-ubun
 "${DOCKER[@]}" image inspect "$IMAGE" --format '{{json .RepoDigests}}'
 ```
 
-原实验的仓库摘要为 `sha256:1a10a6cc56741f5e84da5dd6f0aa9dc4cfd420d66188e43983c9a3efd9d85ab0`。若出现 `pull access denied` 或 `token is expired`，回到下载页更新凭据，再登录拉取。成功后直接[启动容器](#选卡并启动容器)。
-
-## 复用预装镜像
-
-<details>
-<summary>可选：导入项目提供的 C500 镜像，替代上面的厂商拉取步骤</summary>
-
-项目镜像包含 [UP `00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4)、4 个 C500 专用扩展、YOLO26s 源码、示例图片和四份 C500 训练权重。已在该镜像的容器内时，直接[验证环境](#验证环境)。
-
-在装有 Docker 的服务器上先执行[设置路径](#设置路径)。首次导入时，将 `BUNDLE` 设为存放镜像包和同名 `.sha256` 文件的目录。已导入镜像时，下列命令只检查版本。
-
-```bash
-BUNDLE=/mnt/afs/oujingfeng/up/images
-IMAGE=up-multivendor:c500-20261226.1
-ARCHIVE=up-multivendor-c500-20261226.1.tar.gz
-if ! "${DOCKER[@]}" image inspect "$IMAGE" >/dev/null 2>&1; then
-  (cd "$BUNDLE" && sha256sum -c "$ARCHIVE.sha256" && "${DOCKER[@]}" load -i "$ARCHIVE")
-fi
-"${DOCKER[@]}" image inspect "$IMAGE" --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}'
-```
-
-输出的提交号应为 `00f5e12b4f03f2550fbc503a2fa42220993819f4`。训练或批量推理前先[挂载已有数据](#挂载已有数据)，再[选卡并启动容器](#选卡并启动容器)。单图推理可直接启动容器，运行[内置权重示例](../../README.md#推理)。结果保存在服务器的 `$HOME/up-work/runs/` 下。
-
-</details>
+原实验的仓库摘要为 `sha256:1a10a6cc56741f5e84da5dd6f0aa9dc4cfd420d66188e43983c9a3efd9d85ab0`。若出现 `pull access denied` 或 `token is expired`，回到下载页更新凭据，再登录拉取。训练或推理前按需[挂载已有数据和权重](#挂载已有数据)。
 
 ## 挂载已有数据
 
-只用单张图片和现有权重推理时，可跳过这一步。要训练或使用验证集，在**启动容器前**选择下列一种挂载方式。已启动的容器需要重新创建，先保存容器内未放在 `/work` 下的文件。
-
-已有项目共享盘访问权限时，在服务器上运行以下命令。数据目录包含指向同一共享盘其他目录的软链接，因此把共享盘只读挂到容器的 `/data`。
+使用厂商基础镜像时，启动容器前设置下面的挂载参数。共享盘含跨目录软链接，请保留 `/mnt/afs` 的目录结构。使用环境镜像时按 [Quickstart](../../README.md#使用环境镜像) 设置即可。
 
 ```bash
+HOST_CKPT=/mnt/afs/oujingfeng/up/weights/c500
 DATA_ARGS=(--mount "type=bind,src=/mnt/afs,dst=/data,readonly"
-           -e DATA_ROOT=/data/oujingfeng/up)
+           --mount "type=bind,src=$HOST_CKPT,dst=/checkpoints,readonly"
+           -e DATA_ROOT=/data/oujingfeng/up -e CKPT_DIR=/checkpoints)
 ```
 
-使用[自备数据](DATA.md#已有数据)时，改用下面的命令。将 `HOST_DATA` 换成包含 `datasets/` 和 `pretrained/` 的目录，确保软链接目标也在容器内可读。
+[自备数据](DATA.md#已有数据)时，改用下面的命令。将 `HOST_DATA` 换成包含 `datasets/` 和 `pretrained/` 的目录，`HOST_CKPT` 指向训练好的权重目录。只训练时可以挂载空权重目录。
 
 ```bash
 HOST_DATA=/path/to/up-data
-DATA_ARGS=(--mount "type=bind,src=$HOST_DATA,dst=/data/up,readonly"
-           -e DATA_ROOT=/data/up)
+HOST_CKPT=/path/to/checkpoints
+DATA_ARGS=(--mount "type=bind,src=$HOST_DATA,dst=/data,readonly"
+           --mount "type=bind,src=$HOST_CKPT,dst=/checkpoints,readonly"
+           -e DATA_ROOT=/data -e CKPT_DIR=/checkpoints)
 ```
 
 ## 选卡并启动容器
@@ -82,7 +67,7 @@ CARDS=0  # 四卡用 0,1,2,3
   -e PLATFORM=metax_cuda --entrypoint /bin/bash "$IMAGE"
 ```
 
-厂商基础镜像：在容器里执行以下命令，再按 [README 安装 UP](../../README.md#安装)。预装镜像直接[验证环境](#验证环境)。已挂载数据时，在容器内按[已有数据](DATA.md#已有数据)检查所选模型。
+在容器里执行以下命令，再按 [README 的厂商基础镜像步骤安装 UP](../../README.md#安装)。
 
 ```bash
 # 安装系统库并启用 MACA 编译工具。
@@ -102,14 +87,10 @@ python -c 'import torch; from up.platform.metax_cuda import _C, _fusion, _fpn, _
 
 应显示 `metax_cuda` 和 `prepare` 帮助，且 4 个扩展均导入成功。从源码构建时需按上文设置 MACA cuBridge 的 `CUDA_HOME`。
 
-使用项目镜像时，在容器内核对权重和示例图片。训练前按[已有数据](DATA.md#已有数据)检查所选模型。
-
-```bash
-(cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
-```
+检查通过后使用[外部权重推理](../../README.md#推理)，或[检查数据](DATA.md#已有数据)并[训练](../../README.md#训练)。
 
 <details>
-<summary>从源码重建镜像</summary>
+<summary>可选，用仓库中的 Dockerfile 构建包含 UP 的开发镜像</summary>
 
 在已有厂商基础镜像的服务器，从仓库根目录执行。
 

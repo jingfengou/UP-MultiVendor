@@ -78,7 +78,16 @@ python -c 'import json, os; print(json.load(open(os.environ["UP_ASSETS"] + "/man
 (cd "$UP_ASSETS" && sha256sum -c SHA256SUMS)
 ```
 
-已有分配的 A100 时，直接[使用内置权重推理](../../README.md#推理)。退出环境执行 `deactivate`。
+已有分配的 A100 时，可直接在预装环境中推理。下面的权重和图片由 A100 预装环境提供。
+
+```bash
+export CKPT_DIR="$UP_ASSETS/checkpoints"
+MODEL=detr-r50
+python -m up inference --model "$MODEL" \
+  --ckpt "$CKPT_DIR/$MODEL.pth" --img_path "$UP_ASSETS/example.jpg"
+```
+
+[检查共享数据](#检查共享数据)后也可按 [Quickstart](../../README.md#推理) 使用验证集。退出环境执行 `deactivate`。
 
 ### 检查共享数据
 
