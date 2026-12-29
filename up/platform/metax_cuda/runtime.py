@@ -43,7 +43,10 @@ class Backend(RuntimeBackend):
         if (
             self.use_fused_inference
             and not model.training
-            and any(hasattr(head, "predictor") for head in model.modules())
+            and any(
+                hasattr(head, "predictor") or hasattr(head, "test_predictor")
+                for head in model.modules()
+            )
         ):
             from .detection import optimize_detection
 

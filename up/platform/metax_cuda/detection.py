@@ -3,7 +3,11 @@
 import torch
 
 from up.tasks.det.models.utils.bbox_helper import offset2bbox
-from up.tasks.det.plugins.faster_rcnn.postprocess import BboxPost, BboxPredictor
+from up.tasks.det.plugins.faster_rcnn.postprocess import (
+    BboxPost,
+    BboxPredictor,
+    RPNPost,
+)
 from up.utils.general.global_flag import ALIGNED_FLAG
 
 
@@ -120,6 +124,10 @@ class _GroupedPredictor(BboxPredictor):
 
 def optimize_detection(model, native_ops):
     for head in model.modules():
+        if isinstance(head, RPNPost) and not head.training:
+            from .proposals import aligned_proposals
+
+            native_ops.rpn_proposals_aligned = aligned_proposals
         if not isinstance(head, BboxPost) or head.training:
             continue
         p = head.predictor
