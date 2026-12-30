@@ -228,14 +228,50 @@ jobs:
           cd /tmp
           export PYTHONPATH=/tmp/up-wheel-install
           python - <<'PY'
+          import os
+          from pathlib import Path
+          from tempfile import TemporaryDirectory
           from types import SimpleNamespace
 
           import torch
 
-          from up.commands.quickstart import MODELS
+          from up.commands.quickstart import CONFIG_ROOT, MODELS
+          from up.search.devices import candidate_devices
+          from up.search.ppo import TruncatedNormalPolicy, _load_uniforms
+          from up.utils.general.yaml_loader import load_yaml
           from up.utils.general.registry_factory import BATCH_SAMPLER_REGISTRY, WARM_LR_REGISTRY
 
           assert MODELS["pap-search"]["search_options"]["gpus_per_candidate"] == 1
+          batch_key = "dataset.train.batch_sampler.kwargs.batch_size"
+          assert MODELS["pap-search"]["candidate_options"][batch_key] == 8
+          os.environ["RESNET50_PRETRAINED"] = "/tmp/up-config/resnet50.pth"
+          spec = load_yaml(CONFIG_ROOT / MODELS["pap-search"]["config"])["search"]["kwargs"]
+          assert spec["candidate"][batch_key] == 16 and spec["policy_device"] == "accelerator"
+          assert (spec["workers"], spec["gpus_per_candidate"]) == (2, 4)
+          for platform, name in (("metax_cuda", "CUDA_VISIBLE_DEVICES"), ("cambricon_mlu", "MLU_VISIBLE_DEVICES")):
+              os.environ.pop(name, None)
+              groups = candidate_devices(platform, 8, 2, 4)
+              assert groups == [({name: "0,1,2,3"}, 4), ({name: "4,5,6,7"}, 4)]
+          with TemporaryDirectory() as directory:
+              path = Path(directory) / "uniforms.f32"
+              draws = torch.tensor([[0.1, 0.3], [0.6, 0.9]])
+              path.write_bytes(draws.numpy().tobytes())
+              supplied, digest = _load_uniforms(path, 1, 2, 2)
+              assert len(digest) == 64 and torch.equal(supplied[0], draws)
+              pol = TruncatedNormalPolicy([0.2, 0.5], [0.2, 0.2])
+              state = pol.state_dict()
+              x = pol.sample(2, supplied[0])
+              pol.update(x, [0.08, 0.12], pol.sigma, lr=0.01, clip_eps=0.1, steps=3, warmup_steps=1)
+              assert not torch.equal(state["mu_logits"], pol.mu_logits)
+              pol.load_state_dict(state)
+              assert torch.equal(pol.sample(2, supplied[0]), x)
+              path.write_bytes(torch.tensor([0.0, float("nan"), 0.3, 0.5]).numpy().tobytes())
+              try:
+                  _load_uniforms(path, 1, 2, 2)
+              except ValueError:
+                  pass
+              else:
+                  raise AssertionError("non-finite uniform input accepted")
           images = {i: {"id": i, "width": 1 + i % 2, "height": 1} for i in range(135)}
           dataset = SimpleNamespace(img_ids=list(reversed(images)), coco=SimpleNamespace(imgs=images))
 
