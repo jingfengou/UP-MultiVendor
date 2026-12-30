@@ -49,4 +49,6 @@ pap-search:
     samples: 2
     gpus_per_candidate: 1
     retrain: false
+  candidate_options:
+    dataset.train.batch_sampler.kwargs.batch_size: 8
   subset: {train: 64, val: 32, seed: 0}
