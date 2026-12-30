@@ -2,9 +2,11 @@ from functools import partial
 from pkgutil import resolve_name
 
 from up.utils.general.registry_factory import (
+    BATCH_SAMPLER_REGISTRY,
     INFERENCER_REGISTRY,
     MODULE_PROCESS_REGISTRY,
     SEARCH_REGISTRY,
+    WARM_LR_REGISTRY,
 )
 
 from .detr import *  # noqa
@@ -19,6 +21,12 @@ def _build_pap(component, *args, **kwargs):
     return resolve_name(f"{__name__}.pap.{component}")(*args, **kwargs)
 
 
+BATCH_SAMPLER_REGISTRY.register(
+    "pap_candidate", partial(_build_pap, "candidates:CandidateBatchSampler")
+)
+WARM_LR_REGISTRY.register(
+    "pap_candidate", partial(_build_pap, "candidates:CandidateWarmup")
+)
 SEARCH_REGISTRY.register("pap_ppo", partial(_build_pap, "search:PAPSearch"))
 INFERENCER_REGISTRY.register("pap", partial(_build_pap, "inference:PAPInference"))
 MODULE_PROCESS_REGISTRY.register(

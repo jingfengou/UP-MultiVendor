@@ -47,5 +47,6 @@ pap-search:
   search_options:
     rounds: 1
     samples: 2
+    gpus_per_candidate: 1
     retrain: false
   subset: {train: 64, val: 32, seed: 0}
