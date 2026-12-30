@@ -128,9 +128,13 @@ PAP_CFG=$(python -c 'from up.commands.quickstart import CONFIG_ROOT; print(CONFI
 python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM"
 ```
 
-默认 40 轮，每轮 8 个候选，每个候选训练 1 轮，用验证 bbox AP 作为奖励。结束后导出 `runs/pap/final_policy.yaml`，自动用 8 卡复训 100 轮。每卡 8 张图，学习率按各阶段实际总批量计算。
+完整搜索默认运行 40 轮。每轮依次训练 8 个候选，每个候选用 8 张卡训练 1 轮，每卡 8 张图，总批量 64，基础学习率 0.024。前 500 步线性预热，按从 0 开始的步号计算学习率。训练图像先按宽高比分组，再按每组 16 张打乱，分给相邻的两张卡。
 
-在单机上执行一次命令。`--ng` 表示可用总卡数，`workers` 限制同时运行的候选数，`gpus_per_candidate` 指定每个候选占用的卡数。按平台的可见卡顺序分配互不重叠的组，卡数不足时分批运行。
+每个候选在留出的图片上验证一次，检测框置信度阈值为 0.05。`metrics.json` 保存原始 bbox AP，`reward.json` 保存保留三位小数的奖励（0–1）。PPO 每轮使用这 8 个奖励更新 100 次。
+
+搜索结束后，UP 导出 `runs/pap/final_policy.yaml`，默认用 8 卡复训 100 轮。只搜索时，在上述命令末尾追加 `search.kwargs.retrain False`。四卡复训可按[使用自己搜索的参数](#使用自己搜索的参数)加载 `final_policy.json`。
+
+`--ng` 指定单机可用总卡数，至少要满足一个候选需要的 `gpus_per_candidate`。`workers` 限制同时运行的候选数。UP 将可见卡划分为互不重叠的设备组，每组依次执行分配给它的候选。双卡试跑使用单独的快捷配置。
 
 ### 搜索配置与输出
 
@@ -138,6 +142,8 @@ python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM
 | --- | --- |
 | `base` 和 `override@` | 复用基础模型，定义两个阶段共用的 PAP 训练设置 |
 | `search.kwargs.candidate` | 只覆盖候选的 UP 配置。可在此修改数据路径、每卡批量、学习率里程碑和评分阈值 |
+| `search.kwargs.seed_per_round` 和 `search.kwargs.trial_seed` | 完整搜索按种子加轮次采样，按候选初始种子加全局候选序号训练。两个种子默认均为 42，轮次和序号从 0 开始 |
+| `search.kwargs.reward_decimals` | 控制 PPO 奖励的小数位数，设为 `null` 时保留评测原值 |
 | `search.kwargs.metric` | 从 `auto_save_metric` 保存的最后一次验证结果中取奖励，默认为 `bbox.AP` |
 | `search.kwargs.outputs` | 设置轮次、候选、复训目录和搜索产物名。目录模板分别用 `{round:03d}`、`{candidate:02d}` 区分轮次和候选 |
 | `saver.save_dir` 和 `saver.results_dir` | 每个候选和复训各自工作目录内的权重、结果子目录 |
