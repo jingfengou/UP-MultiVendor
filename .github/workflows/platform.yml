@@ -236,6 +236,7 @@ jobs:
           import torch
 
           from up.commands.quickstart import CONFIG_ROOT, MODELS
+          from up.data.samplers.batch_sampler import InfiniteBatchSampler
           from up.search.devices import candidate_devices
           from up.search.ppo import TruncatedNormalPolicy, _load_uniforms
           from up.utils.general.yaml_loader import load_yaml
@@ -262,12 +263,23 @@ jobs:
               outcome = spec["outputs"]["rejection"]
               assert candidate["hooks.pap_candidate_guard-kwargs.rejection_file"] == outcome
               guard = HOOK_REGISTRY.get(candidate["hooks.pap_candidate_guard-type"])(runner, outcome)
+              # Reject with prefetched CPU batches still in flight.
+              batches = torch.utils.data.BatchSampler(range(32), 2, False)
+              loader = torch.utils.data.DataLoader(
+                  range(32), batch_sampler=InfiniteBatchSampler(batches), num_workers=2
+              )
+              iterator = iter(loader)
+              runner.data_iterators = {"train": iterator}
+              assert next(iterator).tolist() == [0, 1]
+              workers = list(iterator._workers)
+              sent = iterator._send_idx
               # Only the 51st local hit ends this candidate. A clean step does not reset the count.
               values = [float("nan"), 1.5] + [1.] * 49
               for i, value in enumerate(values):
                   guard.before_train_step(i)
                   guard.after_forward(i, {"loss": torch.tensor(value)})
               assert not (Path(directory) / outcome).exists()
+              assert iterator._rcvd_idx == 1 and iterator._send_idx == sent
               guard.before_train_step(len(values))
               try:
                   guard.after_forward(len(values), {"loss": torch.tensor(1.)})
@@ -275,6 +287,8 @@ jobs:
                   assert exc.code == 0 and (Path(directory) / outcome).is_file()
               else:
                   raise AssertionError("PAP did not reject the failed trial")
+              assert iterator._rcvd_idx == iterator._send_idx == sent
+              assert all(worker.exitcode == 0 for worker in workers)
           with TemporaryDirectory() as directory:
               path = Path(directory) / "uniforms.f32"
               draws = torch.tensor([[0.1, 0.3], [0.6, 0.9]])
