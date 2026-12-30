@@ -128,9 +128,9 @@ PAP_CFG=$(python -c 'from up.commands.quickstart import CONFIG_ROOT; print(CONFI
 python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM"
 ```
 
-完整搜索默认运行 40 轮。每轮依次训练 8 个候选，每个候选用 8 张卡训练 1 轮，每卡 8 张图，总批量 64，基础学习率 0.024。前 500 步线性预热，按从 0 开始的步号计算学习率。训练图像先按宽高比分组，再按每组 16 张打乱，分给相邻的两张卡。
+完整搜索默认运行 40 轮，每轮评估 8 个候选。上面的命令将 8 张卡分为 0–3 和 4–7 两组，每组依次训练 4 个候选。每个候选训练 1 轮，每卡 16 张图，总批量 64，基础学习率 0.024。训练图像按宽高比分组，再打乱每组内的 16 张图像块。前 500 步从第 0 步开始线性预热。
 
-每个候选在留出的图片上验证一次，检测框置信度阈值为 0.05。`metrics.json` 保存原始 bbox AP，`reward.json` 保存保留三位小数的奖励（0–1）。PPO 每轮使用这 8 个奖励更新 100 次。
+每个候选在留出的图片上验证一次，检测框置信度阈值为 0.05。`metrics.json` 保存原始 bbox AP，`reward.json` 保存保留三位小数的奖励（0–1）。主进程在第一张可见卡上采样，等两个组都完成后，按候选序号汇总 8 个奖励，在同一张卡上执行 100 次 PPO 更新。
 
 搜索结束后，UP 导出 `runs/pap/final_policy.yaml`，默认用 8 卡复训 100 轮。只搜索时，在上述命令末尾追加 `search.kwargs.retrain False`。四卡复训可按[使用自己搜索的参数](#使用自己搜索的参数)加载 `final_policy.json`。
 
@@ -143,6 +143,8 @@ python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM
 | `base` 和 `override@` | 复用基础模型，定义两个阶段共用的 PAP 训练设置 |
 | `search.kwargs.candidate` | 只覆盖候选的 UP 配置。可在此修改数据路径、每卡批量、学习率里程碑和评分阈值 |
 | `search.kwargs.seed_per_round` 和 `search.kwargs.trial_seed` | 完整搜索按种子加轮次采样，按候选初始种子加全局候选序号训练。两个种子默认均为 42，轮次和序号从 0 开始 |
+| `search.kwargs.policy_device` | `accelerator` 在第一张可见卡上运行策略，`cpu` 在处理器上运行策略。此设置不改变候选训练的设备分组 |
+| `search.kwargs.uniform_file` | 可选的跨设备采样输入。按轮次、候选、参数顺序存放无文件头的 float32 均匀随机数，取值范围为 `[0, 1)`。默认 40 × 8 × 82 个数。恢复时核对文件内容的 SHA-256 |
 | `search.kwargs.reward_decimals` | 控制 PPO 奖励的小数位数，设为 `null` 时保留评测原值 |
 | `search.kwargs.metric` | 从 `auto_save_metric` 保存的最后一次验证结果中取奖励，默认为 `bbox.AP` |
 | `search.kwargs.outputs` | 设置轮次、候选、复训目录和搜索产物名。目录模板分别用 `{round:03d}`、`{candidate:02d}` 区分轮次和候选 |
@@ -163,6 +165,8 @@ python -m up train --config "$PAP_CFG" --ng 8 --opts runtime.platform "$PLATFORM
   search.kwargs.candidate.hooks.auto_save_metric-kwargs.metric_json eval/ap.json \
   search.kwargs.outputs.checkpoint state/ppo.pt
 ```
+
+跨平台对照时可在 `--opts` 后追加 `search.kwargs.uniform_file /data/uniforms.f32`。共用随机数时，每个平台仍根据自己的验证 AP 更新策略，后续轮次的候选参数可能不同。留空时使用本机的随机数生成器。
 
 恢复搜索时保留原配置和覆盖项，给 `search.kwargs.resume` 传入实际的搜索状态路径，默认是 `runs/pap/search_state.pt`。中断轮次会复用已完成且设置匹配的候选。每次独立实验使用新的 `work_dir`。推理请给 `--config` 传入复训时的 `final_policy.yaml`，并加载对应的检测器权重。
 
