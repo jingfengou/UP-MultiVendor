@@ -2,6 +2,8 @@
 
 from bisect import bisect_left
 from pathlib import Path
+from time import monotonic
+from types import GeneratorType
 
 import torch
 from torch.utils.data import BatchSampler
@@ -35,8 +37,37 @@ class CandidateGuard(Hook):
         if env.is_master():
             write_json(self.outcome, {"step": self.step, "reason": "loss_one_or_nan"})
             print(f"PAP candidate rejected at step {self.step}", flush=True)
+        self._finish_prefetch()
         # End just this candidate's training subprocess. There is no validation AP.
         raise SystemExit(0)
+
+    def _finish_prefetch(self):
+        # UP's InfiniteBatchSampler yields indices on the parent process. Close
+        # its generator first, so consuming pending CPU batches cannot enqueue
+        # replacements. Otherwise workers may abort while sharing tensors.
+        batches = getattr(self.runner_ref(), "data_iterators", {}).get("train")
+        indices = getattr(batches, "_sampler_iter", None)
+        if not isinstance(indices, GeneratorType) or not getattr(
+            batches, "_num_workers", 0
+        ):
+            return
+        indices.close()
+        # A failed, discarded read must not overwrite the search outcome. If
+        # the queue stops advancing, give control back to the runner cleanup.
+        deadline = monotonic() + 10
+        while (remaining := deadline - monotonic()) > 0:
+            position = getattr(batches, "_rcvd_idx", None)
+            batches._timeout = min(
+                getattr(batches, "_timeout", 0) or remaining, remaining
+            )
+            try:
+                next(batches)
+            except StopIteration:
+                return
+            except Exception as exc:
+                print(f"PAP prefetch cleanup after rejection: {exc}", flush=True)
+                if getattr(batches, "_rcvd_idx", None) == position:
+                    return
 
 
 class CandidateBatchSampler(BatchSampler):
