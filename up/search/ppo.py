@@ -1,11 +1,14 @@
 """PPO over independent truncated-normal coordinates in the unit hypercube."""
 
+import hashlib
 import math
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import uuid4
 
 import torch
+
+from up.runtime.backend import RuntimeBackend
 
 from .trials import Trials, output_path, write_json, write_recipe
 
@@ -27,8 +30,21 @@ def truncated_normal_log_prob(value, mean, sigma):
     )
 
 
+def _load_uniforms(path, rounds, samples, dim):
+    # Hash the bytes we actually sample from, independently of mount paths.
+    data = bytearray(Path(path).read_bytes())
+    if len(data) != rounds * samples * dim * 4:
+        raise ValueError(
+            "Expected one float32 uniform per round, sample and coordinate"
+        )
+    draws = torch.frombuffer(data, dtype=torch.float32).reshape(rounds, samples, dim)
+    if not ((draws >= 0) & (draws < 1)).all():
+        raise ValueError("Policy uniforms must be in [0, 1)")
+    return draws, hashlib.sha256(data).hexdigest()
+
+
 class TruncatedNormalPolicy:
-    def __init__(self, mean, sigma):
+    def __init__(self, mean, sigma, *, device="cpu"):
         self.dim = len(mean)
         mean = torch.as_tensor(mean, dtype=torch.float32)
         sigma = torch.as_tensor(sigma, dtype=torch.float32)
@@ -38,18 +54,22 @@ class TruncatedNormalPolicy:
             raise ValueError("Policy parameters must be finite")
         if (sigma <= 0).any():
             raise ValueError("Policy standard deviations must be positive")
-        self.mu_logits = torch.nn.Parameter(torch.logit(mean, eps=1e-6))
-        self.sigma = sigma
+        self.mu_logits = torch.nn.Parameter(torch.logit(mean.to(device), eps=1e-6))
+        self.sigma = sigma.to(device)
 
     @property
     def mean(self):
         return self.mu_logits.sigmoid()
 
-    def sample(self, count):
+    def sample(self, count, uniforms=None):
         mean = self.mean.detach()
         alpha = _cdf(-mean / self.sigma)
         beta = _cdf((1.0 - mean) / self.sigma)
-        probability = alpha + torch.rand(count, self.dim) * (beta - alpha)
+        if uniforms is None:
+            uniforms = torch.rand(count, self.dim, device=mean.device)
+        elif uniforms.shape != (count, self.dim):
+            raise ValueError("Invalid shape for policy uniforms")
+        probability = alpha + uniforms.to(mean) * (beta - alpha)
         eps = torch.finfo(probability.dtype).eps
         normal_sample = math.sqrt(2.0) * torch.erfinv(
             (2.0 * probability - 1.0).clamp(-1.0 + eps, 1.0 - eps)
@@ -59,7 +79,11 @@ class TruncatedNormalPolicy:
     def update(self, samples, rewards, sigma, *, lr, clip_eps, steps, warmup_steps):
         if samples.ndim != 2 or samples.shape[1] != self.dim:
             raise ValueError(f"PPO samples must have shape [N, {self.dim}]")
-        rewards = torch.as_tensor(rewards, dtype=torch.float32).reshape(-1)
+        device = self.mu_logits.device
+        samples = samples.to(device=device, dtype=torch.float32)
+        rewards = torch.as_tensor(rewards, dtype=torch.float32, device=device).reshape(
+            -1
+        )
         if len(rewards) != len(samples):
             raise ValueError("Each candidate must have one reward")
         if not torch.isfinite(rewards).all():
@@ -68,7 +92,7 @@ class TruncatedNormalPolicy:
             raise ValueError("Invalid PPO update settings")
         old_mean = self.mean.detach()
         old_sigma = self.sigma.clone()
-        new_sigma = torch.as_tensor(sigma, dtype=torch.float32)
+        new_sigma = torch.as_tensor(sigma, dtype=torch.float32, device=device)
         if new_sigma.shape != old_sigma.shape or (new_sigma <= 0).any():
             raise ValueError("PPO update sigma has an invalid shape or value")
         old_log_prob = truncated_normal_log_prob(samples, old_mean, old_sigma).detach()
@@ -91,14 +115,19 @@ class TruncatedNormalPolicy:
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
-            final_loss = float(loss.detach())
+            final_loss = loss.detach()
         self.sigma = new_sigma.clone()
-        return {"policy_loss": final_loss, "mean_reward": float(rewards.mean())}
+        return {
+            "policy_loss": float(final_loss),
+            "mean_reward": float(rewards.mean()),
+            "device": str(device),
+            "steps": steps,
+        }
 
     def state_dict(self):
         return {
-            "mu_logits": self.mu_logits.detach().clone(),
-            "sigma": self.sigma.clone(),
+            "mu_logits": self.mu_logits.detach().to("cpu", copy=True),
+            "sigma": self.sigma.to("cpu", copy=True),
         }
 
     def load_state_dict(self, state):
@@ -108,7 +137,7 @@ class TruncatedNormalPolicy:
             raise ValueError("Saved policy has an invalid dimension")
         with torch.no_grad():
             self.mu_logits.copy_(mean_logits)
-        self.sigma = sigma
+        self.sigma = sigma.to(self.mu_logits)
 
 
 @dataclass(kw_only=True)
@@ -136,6 +165,8 @@ class PPOSearch:
     seed_per_round: bool = False
     trial_seed: int | None = None
     reward_decimals: int | None = None
+    policy_device: str = "cpu"
+    uniform_file: str | None = None
 
     def run(self, base, args):
         root = Path(self.work_dir).expanduser().resolve()
@@ -162,18 +193,36 @@ class PPOSearch:
 
     def optimize(self, root, trials):
         mean = self.initial_mean()
-        policy = TruncatedNormalPolicy(mean, [self.sigma] * len(mean))
+        if self.policy_device == "accelerator":
+            backend = RuntimeBackend(trials.base["runtime"]["platform"])
+            backend.set_device(0)
+            device, rng = backend.device, backend.module
+        elif self.policy_device == "cpu":
+            device, rng = torch.device("cpu"), torch
+        else:
+            raise ValueError("policy_device must be cpu or accelerator")
+        policy = TruncatedNormalPolicy(mean, [self.sigma] * len(mean), device=device)
         torch.manual_seed(self.seed)
         settings = asdict(self)
-        for key in ("resume", "work_dir", "outputs", "retrain"):
+        for key in ("resume", "work_dir", "outputs", "retrain", "uniform_file"):
             settings.pop(key)
-        # Do not invalidate earlier searches that left all three options disabled.
+        uniforms = None
+        if self.uniform_file:
+            uniforms, settings["uniform_sha256"] = _load_uniforms(
+                self.uniform_file, self.rounds, self.samples, len(mean)
+            )
+        print(
+            f"PPO device={device}, uniforms={settings.get('uniform_sha256', 'native')}",
+            flush=True,
+        )
+        # Preserve checkpoint compatibility when optional settings are disabled.
         for key, default in (
+            ("policy_device", "cpu"),
             ("seed_per_round", False),
             ("trial_seed", None),
             ("reward_decimals", None),
         ):
-            if settings[key] is default:
+            if settings[key] == default:
                 settings.pop(key)
         settings["base"] = trials.base
         settings["world_sizes"] = [size for _, size in trials.groups]
@@ -186,11 +235,13 @@ class PPOSearch:
                     "Search checkpoint does not match the effective recipe"
                 )
             policy.load_state_dict(state["policy"])
-            torch.set_rng_state(state["torch_rng_state"])
+            if uniforms is None:
+                rng.set_rng_state(state["torch_rng_state"])
 
         def save():
             state.update(
-                policy=policy.state_dict(), torch_rng_state=torch.get_rng_state()
+                policy=policy.state_dict(),
+                torch_rng_state=rng.get_rng_state() if uniforms is None else None,
             )
             tmp = checkpoint.with_name(checkpoint.name + ".tmp")
             torch.save(state, tmp)
@@ -202,7 +253,8 @@ class PPOSearch:
                 state["trial_id"] = uuid4().hex
                 if self.seed_per_round:
                     torch.manual_seed(self.seed + index)
-                state["pending"] = policy.sample(self.samples).tolist()
+                draws = None if uniforms is None else uniforms[index]
+                state["pending"] = policy.sample(self.samples, draws).cpu().tolist()
                 save()
             samples = state["pending"]
             folder = output_path(root, self.outputs["round_dir"].format(round=index))
@@ -233,8 +285,8 @@ class PPOSearch:
                 round=index,
                 samples=entries,
                 mean_ap=sum(rewards) / len(rewards),
-                policy_mean_after_update=policy.mean.detach().tolist(),
-                sigma_after_update=policy.sigma.tolist(),
+                policy_mean_after_update=policy.mean.detach().cpu().tolist(),
+                sigma_after_update=policy.sigma.cpu().tolist(),
                 ppo=update,
             )
             history.append(record)
@@ -247,7 +299,7 @@ class PPOSearch:
                 flush=True,
             )
 
-        theta = policy.mean.detach().tolist()
+        theta = policy.mean.detach().cpu().tolist()
         final = self.payload(
             theta, kind="final_policy_center", completed_rounds=len(history)
         )
