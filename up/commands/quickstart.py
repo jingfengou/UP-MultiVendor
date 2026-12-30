@@ -109,6 +109,7 @@ def configure_pap(cfg, model, run):
         annotations = Path(dataset["train"]["dataset"]["kwargs"]["meta_file"])
         prepare_pap_subset(annotations, run, model["subset"])
         candidate = search["candidate"]
+        candidate.update(model.get("candidate_options", {}))
         for key, path in candidate.items():
             if key.endswith((".meta_file", ".gt_file")):
                 candidate[key] = str(run / Path(path).name)
