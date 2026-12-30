@@ -1,9 +1,42 @@
 """Batch ordering and warmup for one-epoch PAP candidate training."""
 
 from bisect import bisect_left
+from pathlib import Path
 
 import torch
 from torch.utils.data import BatchSampler
+
+from up.search.trials import output_path, write_json
+from up.utils.env.dist_helper import allreduce, env
+from up.utils.general.hook_helper import Hook
+
+
+class CandidateGuard(Hook):
+    """Apply the PAP authors' per-rank failure counter to one search trial."""
+
+    def __init__(self, runner, rejection_file):
+        super().__init__(runner)
+        self.outcome = output_path(Path(runner.work_dir), rejection_file)
+        self.hits = torch.zeros(1, dtype=torch.int32, device=runner.device)
+
+    def before_train_step(self, cur_iter):
+        self.step = cur_iter
+
+    @torch.no_grad()
+    def after_forward(self, cur_iter, output):
+        # Match train_iters in fundamentalvision/Parameterized-AP-Loss/tools/search.py.
+        loss = sum(v for k, v in output.items() if "loss" in k).reshape(())
+        self.hits.add_(((loss - 1).abs() < 1e-6) | torch.isnan(loss))
+        # Only reduce the stop decision. Hits on different ranks do not add up.
+        stop = (self.hits > 50).float()
+        allreduce(stop)
+        if not stop.item():
+            return
+        if env.is_master():
+            write_json(self.outcome, {"step": self.step, "reason": "loss_one_or_nan"})
+            print(f"PAP candidate rejected at step {self.step}", flush=True)
+        # End just this candidate's training subprocess. There is no validation AP.
+        raise SystemExit(0)
 
 
 class CandidateBatchSampler(BatchSampler):

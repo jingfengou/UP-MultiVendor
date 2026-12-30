@@ -108,12 +108,31 @@ class Trials:
         hook = next(h for h in config["hooks"] if h["type"] == "auto_save_metric")
         metrics = output_path(directory, hook["kwargs"]["metric_json"])
         hook["kwargs"]["metric_json"] = str(metrics)
+        rejected = None
+        if "rejection" in self.outputs:
+            rejected = output_path(directory, self.outputs["rejection"])
+            rejected.unlink(missing_ok=True)
         metrics.unlink(missing_ok=True)
         path = output_path(directory, self.outputs["candidate_config"])
         write_recipe(config, directory, size, path)
         log = output_path(directory, self.outputs["log"])
         _train(self.args, path, devices, size, log, self.search.timeout)
 
+        if rejected is not None and rejected.is_file():
+            if metrics.exists():
+                raise RuntimeError(f"Conflicting candidate outcomes in {directory}")
+            failure = json.loads(rejected.read_text(encoding="utf-8"))
+            write_json(
+                result,
+                dict(
+                    trial_id=trial_id,
+                    theta=theta,
+                    ap=0.0,
+                    trained=False,
+                    rejection=failure,
+                ),
+            )
+            return 0.0
         records = json.loads(metrics.read_text(encoding="utf-8"))
         reward = float(records[-1]["metrics"][self.search.metric])
         # The evaluator keeps its full-precision metric. PPO may consume a rounded reward.

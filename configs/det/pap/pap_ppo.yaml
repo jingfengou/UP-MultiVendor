@@ -20,6 +20,7 @@ search:
       candidate_config: candidate.yaml
       log: train.log
       reward: reward.json
+      rejection: &rejection candidate_rejected.json
     metric: bbox.AP
     policy: null                 # author, exported policy JSON, or null for PPO
     policies:
@@ -51,6 +52,8 @@ search:
     # Candidate-only UP overrides. The final run uses the full dataset below.
     epochs: 1
     candidate:
+      hooks.pap_candidate_guard-type: pap_candidate_guard
+      hooks.pap_candidate_guard-kwargs.rejection_file: *rejection
       hooks.auto_save_metric-type: auto_save_metric
       hooks.auto_save_metric-kwargs.metric_json: metrics.json
       dataset.train.dataset.kwargs.meta_file: coco/annotations/search_train2017.json

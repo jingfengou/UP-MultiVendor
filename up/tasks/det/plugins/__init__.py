@@ -3,6 +3,7 @@ from pkgutil import resolve_name
 
 from up.utils.general.registry_factory import (
     BATCH_SAMPLER_REGISTRY,
+    HOOK_REGISTRY,
     INFERENCER_REGISTRY,
     MODULE_PROCESS_REGISTRY,
     SEARCH_REGISTRY,
@@ -21,6 +22,9 @@ def _build_pap(component, *args, **kwargs):
     return resolve_name(f"{__name__}.pap.{component}")(*args, **kwargs)
 
 
+HOOK_REGISTRY.register(
+    "pap_candidate_guard", partial(_build_pap, "candidates:CandidateGuard")
+)
 BATCH_SAMPLER_REGISTRY.register(
     "pap_candidate", partial(_build_pap, "candidates:CandidateBatchSampler")
 )
