@@ -239,7 +239,7 @@ jobs:
           from up.search.devices import candidate_devices
           from up.search.ppo import TruncatedNormalPolicy, _load_uniforms
           from up.utils.general.yaml_loader import load_yaml
-          from up.utils.general.registry_factory import BATCH_SAMPLER_REGISTRY, WARM_LR_REGISTRY
+          from up.utils.general.registry_factory import BATCH_SAMPLER_REGISTRY, HOOK_REGISTRY, WARM_LR_REGISTRY
 
           assert MODELS["pap-search"]["search_options"]["gpus_per_candidate"] == 1
           batch_key = "dataset.train.batch_sampler.kwargs.batch_size"
@@ -252,6 +252,29 @@ jobs:
               os.environ.pop(name, None)
               groups = candidate_devices(platform, 8, 2, 4)
               assert groups == [({name: "0,1,2,3"}, 4), ({name: "4,5,6,7"}, 4)]
+          with TemporaryDirectory() as directory:
+              class Runner:
+                  work_dir = directory
+                  device = torch.device("cpu")
+
+              runner = Runner()
+              candidate = spec["candidate"]
+              outcome = spec["outputs"]["rejection"]
+              assert candidate["hooks.pap_candidate_guard-kwargs.rejection_file"] == outcome
+              guard = HOOK_REGISTRY.get(candidate["hooks.pap_candidate_guard-type"])(runner, outcome)
+              # Only the 51st local hit ends this candidate. A clean step does not reset the count.
+              values = [float("nan"), 1.5] + [1.] * 49
+              for i, value in enumerate(values):
+                  guard.before_train_step(i)
+                  guard.after_forward(i, {"loss": torch.tensor(value)})
+              assert not (Path(directory) / outcome).exists()
+              guard.before_train_step(len(values))
+              try:
+                  guard.after_forward(len(values), {"loss": torch.tensor(1.)})
+              except SystemExit as exc:
+                  assert exc.code == 0 and (Path(directory) / outcome).is_file()
+              else:
+                  raise AssertionError("PAP did not reject the failed trial")
           with TemporaryDirectory() as directory:
               path = Path(directory) / "uniforms.f32"
               draws = torch.tensor([[0.1, 0.3], [0.6, 0.9]])
