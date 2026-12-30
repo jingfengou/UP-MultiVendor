@@ -567,7 +567,11 @@ html{box-sizing:border-box}*,:after,:before{box-sizing:inherit}article,aside,det
 <h3 id="install-images">国产卡环境<a href="#install-images" title="本节链接" class="headerlink" aria-label="本节链接"></a></h3>
 <p><a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/METAX_C500.md">沐曦 C500</a> · <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/CAMBRICON_MLU590.md">寒武纪 MLU590</a> · <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/ASCEND_910B.md">昇腾 910B</a></p>
 <h2 id="install-up">安装 UP-MultiVendor<a href="#install-up" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
-<p>A100 预装环境、C500 和 MLU590 项目镜像均已安装 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4">UP 00f5e12</a> 和本平台扩展，可直接推理。</p>
+<p>沐曦 C500 和寒武纪 MLU590 的 <code>up-runtime</code> 镜像只提供环境。请按 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/README.md#使用环境镜像">Quickstart</a> 选择设备，从服务器挂载源码、数据和权重，启动容器。在容器的 <code>/work</code> 目录离线安装 UP。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>python -m pip install --no-index --no-build-isolation /src/UP-MultiVendor.tar.gz
+python -m up prepare --help
+python -c 'from up.runtime import setup_runtime; print(setup_runtime({}, purpose="inference").platform)'</pre></div></div>
+<p><a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/NVIDIA.md#复用预装环境">A100 预装环境</a>已安装 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4">UP 00f5e12</a> 和本平台扩展，可直接推理。</p>
 <p>使用基础环境时，在可写目录下执行。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre>git clone --depth 1 https://github.com/jingfengou/UP-MultiVendor.git
 python -m pip install 'setuptools&gt;=64,&lt;81' wheel ninja
@@ -580,8 +584,8 @@ python -m up prepare --help
 <h2 id="quick-model">选择模型<a href="#quick-model" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
 <p>按<a class="reference internal" href="#installation">安装说明</a>进入环境。已有 DETR-R50 权重和图片时，可直接<a class="reference internal" href="#quick-predict">推理</a>。训练时可使用共享数据或<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/DATA.md">准备自己的数据和权重</a>。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre># 选择模型和训练卡数。
-MODEL=detr-r50  # detr-r50、resnet50 或 yolo26s
-NG=1            # 四卡用 4，先在平台指南中开放四张卡
+MODEL=detr-r50  # detr-r50、resnet50、yolo26s 或 pap
+NG=4            # 按实际分配的卡数设置
 </pre></div></div>
 <h2 id="quick-prepare">准备数据和权重<a href="#quick-prepare" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
 <p><a class="reference internal" href="#src-up-commands-prepare-py"><code>python -m up prepare</code></a> 检查数据和预训练权重。首次准备 DETR-R50 或 PAP 时，可下载 COCO 2017 和 ResNet-50 骨干。已有数据时，先按<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/DATA.md#已有数据">平台路径表</a>设置 <code>DATA_ROOT</code>，检查所选模型。</p>
@@ -592,6 +596,8 @@ python -m up prepare --model detr-r50 --root "$DATA_ROOT" --download</pre></div>
 <p>可选的 <code>--init-weights</code> 在 CPU 上保存训练开始前的模型参数和缓冲区。多平台对比时，只生成一次，复制到各平台后用 <code>saver.pretrain_model</code> 加载。详见<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/DATA.md#跨平台复用初始权重">跨平台复用初始权重</a>。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up prepare --model resnet50 --init-weights shared/resnet50.pth</pre></div></div>
 <h2 id="quick-train">训练<a href="#quick-train" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
+<p>首次运行可用四张卡训练一轮，检查训练、验证和权重保存。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up train --model "$MODEL" --ng 4 --opts trainer.run_epochs 1</pre></div></div>
 <div class="highlight-bash notranslate"><div class="highlight"><pre># 按模型的完整训练配置启动。
 python -m up train --model "$MODEL" --ng "$NG"
 </pre></div></div>
@@ -605,25 +611,23 @@ python -m up train --model "$MODEL" --ng "$NG"
     /path/to/final_policy.json</pre></div></div>
 <p>运行目录中的 <code>final_policy.yaml</code> 记录生效的训练配置，检测器权重保存在 <code>final_policy_retrain/checkpoints/</code>。详见<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/FASTER_RCNN.md#用-pap-训练-faster-r-cnn">PAP 训练指南</a>。</p>
 <h2 id="quick-predict">推理<a href="#quick-predict" title="本节链接" class="headerlink" aria-label="本节链接"></a></h2>
-<p>激活 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/NVIDIA.md#复用预装环境">A100 预装环境</a>，或进入 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/METAX_C500.md#复用预装镜像">C500 镜像</a>、<a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/docs/platform/CAMBRICON_MLU590.md#复用预装镜像">MLU590 镜像</a>，即可用内置权重和示例图片推理。换用其他模型时，将命令中的两处 <code>detr-r50</code> 同时改为 <code>resnet50</code>、<code>yolo26s</code> 或 <code>pap</code>。</p>
-<div class="highlight-bash notranslate"><div class="highlight"><pre>DEMO="${UP_ASSETS:-/opt/up}"
-python -m up inference --model detr-r50 \
-  --img_path "$DEMO/example.jpg" \
-  --ckpt "$DEMO/checkpoints/detr-r50.pth"</pre></div></div>
+<p>使用服务器上的图片和权重。C500 和 MLU590 环境镜像按 <a class="reference external" href="https://github.com/jingfengou/UP-MultiVendor/blob/main/README.md#使用环境镜像">Quickstart</a> 挂载后，<code>DATA_ROOT</code> 指向数据目录，<code>CKPT_DIR</code> 指向本平台的权重目录。可将 <code>MODEL</code> 改为 <code>resnet50</code>、<code>yolo26s</code> 或 <code>pap</code>。</p>
+<div class="highlight-bash notranslate"><div class="highlight"><pre>MODEL=detr-r50
+python -m up inference --model "$MODEL" \
+  --img_path "$DATA_ROOT/datasets/coco/val2017/000000039769.jpg" \
+  --ckpt "$CKPT_DIR/$MODEL.pth"</pre></div></div>
 <p>将下面的路径换成已有的 DETR-R50 检测权重和图片或目录。支持 UP 训练的完整权重和官方 COCO 权重。使用 Docker 时请填写容器内的路径。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre>python -m up inference --model detr-r50 \
   --ckpt /path/to/detr-r50.pth \
   --img_path /path/to/image.jpg</pre></div></div>
 <p><strong>用验证集批量推理（四个模型通用）</strong></p>
 <p>先按<a href="#quick-prepare">数据准备</a>配置验证集。<code>resnet50</code> 使用 ImageNet-1K，<code>yolo26s</code>、<code>detr-r50</code> 和 <code>pap</code> 使用 COCO 2017。</p>
-<p>以下示例使用 A100 预装环境、C500 或 MLU590 镜像的内置权重，一次推理验证集的前 8 张图。切换模型只需修改 <code>MODEL</code>。</p>
+<p>用服务器已有的权重推理验证集的前 8 张图。切换模型只需修改 <code>MODEL</code>。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre>MODEL=yolo26s
-DEMO="${UP_ASSETS:-/opt/up}"
 python -m up inference --model "$MODEL" \
-  --ckpt "$DEMO/checkpoints/$MODEL.pth" \
+  --ckpt "$CKPT_DIR/$MODEL.pth" \
   --split val --limit 8 --batch-size 8</pre></div></div>
-<p>使用服务器上的其他权重时，将 <code>--ckpt</code> 后的路径改为实际文件路径，例如 <code>"$DATA_ROOT/checkpoints/$MODEL.pth"</code>。在容器中运行时，填写容器内路径。</p>
-<p>每次运行在 <code>$UP_ROOT/runs/$MODEL/</code> 下创建独立目录。训练权重写入 <code>checkpoints/</code>，推理结果写入 <code>predictions.jsonl</code> 和 <code>vis/</code>。</p>
+<p>每次运行在 <code>$UP_ROOT/runs/$MODEL/</code> 下创建独立目录。推理结果 <code>predictions.jsonl</code> 每行对应一张输入图。<code>vis/</code> 保存分类结果图和检测标注 PDF。默认只有存在置信度不低于 0.5 的框时，才会为该图生成 PDF。</p>
 <details><summary>在终端查看检测框或分类 Top-5</summary>
 <p>在推理时的工作目录执行，将 MODEL 设为刚运行的模型。示例读取该模型最近一个非空预测文件的第一张图。检测统计置信度达到 0.5 的框，并列出得分最高的 5 个。分类显示 Top-5 类别编号和名称。单图置信度与验证集精度含义不同。</p>
 <div class="highlight-bash notranslate"><div class="highlight"><pre>MODEL=detr-r50

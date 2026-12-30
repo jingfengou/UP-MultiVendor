@@ -40,6 +40,18 @@ class Backend(RuntimeBackend):
         return None
 
     def optimize_model(self, model):
+        if (
+            self.use_fused_inference
+            and not model.training
+            and any(
+                hasattr(head, "predictor") or hasattr(head, "test_predictor")
+                for head in model.modules()
+            )
+        ):
+            from .detection import optimize_detection
+
+            optimize_detection(model, self.native_ops)
+
         if self.is_c500 and find_spec(__package__ + "._fusion") is not None:
             from .detr import optimize_detr
             from .yolo26 import optimize_yolo_model

@@ -133,6 +133,9 @@ class PPOSearch:
     policy: str | None = None
     device_groups: str | None = None
     timeout: int | None = None
+    seed_per_round: bool = False
+    trial_seed: int | None = None
+    reward_decimals: int | None = None
 
     def run(self, base, args):
         root = Path(self.work_dir).expanduser().resolve()
@@ -164,6 +167,14 @@ class PPOSearch:
         settings = asdict(self)
         for key in ("resume", "work_dir", "outputs", "retrain"):
             settings.pop(key)
+        # Do not invalidate earlier searches that left all three options disabled.
+        for key, default in (
+            ("seed_per_round", False),
+            ("trial_seed", None),
+            ("reward_decimals", None),
+        ):
+            if settings[key] is default:
+                settings.pop(key)
         settings["base"] = trials.base
         settings["world_sizes"] = [size for _, size in trials.groups]
         state = dict(settings=settings, history=[], best=None, pending=None)
@@ -189,11 +200,15 @@ class PPOSearch:
         for index in range(len(history), self.rounds):
             if state["pending"] is None:
                 state["trial_id"] = uuid4().hex
+                if self.seed_per_round:
+                    torch.manual_seed(self.seed + index)
                 state["pending"] = policy.sample(self.samples).tolist()
                 save()
             samples = state["pending"]
             folder = output_path(root, self.outputs["round_dir"].format(round=index))
-            rewards = trials(folder, samples, trial_id=state["trial_id"])
+            rewards = trials(
+                folder, samples, trial_id=state["trial_id"], round_index=index
+            )
             remaining = self.rounds - index
             sigma = policy.sigma
             if remaining > 1:

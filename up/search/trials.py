@@ -94,7 +94,7 @@ class Trials:
             search.device_groups,
         )
 
-    def evaluate(self, directory, theta, group, trial_id):
+    def evaluate(self, directory, theta, group, trial_id, *, index=0):
         result = output_path(directory, self.outputs["reward"])
         if result.exists():
             saved = json.loads(result.read_text(encoding="utf-8"))
@@ -103,6 +103,8 @@ class Trials:
 
         devices, size = group
         config = self.search.recipe(self.base, theta, size, candidate=True)
+        if self.search.trial_seed is not None:
+            config["runtime"]["random_seed"] = self.search.trial_seed + index
         hook = next(h for h in config["hooks"] if h["type"] == "auto_save_metric")
         metrics = output_path(directory, hook["kwargs"]["metric_json"])
         hook["kwargs"]["metric_json"] = str(metrics)
@@ -114,10 +116,13 @@ class Trials:
 
         records = json.loads(metrics.read_text(encoding="utf-8"))
         reward = float(records[-1]["metrics"][self.search.metric])
+        # The evaluator keeps its full-precision metric. PPO may consume a rounded reward.
+        if self.search.reward_decimals is not None:
+            reward = round(reward, self.search.reward_decimals)
         write_json(result, {"trial_id": trial_id, "theta": theta, "ap": reward})
         return reward
 
-    def __call__(self, folder, samples, *, trial_id):
+    def __call__(self, folder, samples, *, trial_id, round_index=0):
         # One sequential queue per disjoint device group. Preserve sample order.
         rewards = [None] * len(samples)
         directories = [
@@ -136,6 +141,7 @@ class Trials:
                     samples[i],
                     self.groups[slot],
                     trial_id,
+                    index=round_index * len(samples) + i,
                 )
 
         with ThreadPoolExecutor(len(self.groups)) as pool:

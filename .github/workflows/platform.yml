@@ -223,3 +223,39 @@ jobs:
               assert cfg["trainer"]["max_epoch"] == 100
               assert any(h["type"] == "pap_overlap" for h in cfg["hooks"]) == (platform == "cambricon_mlu")
           PY
+      - name: Check PAP search batch ordering and warmup on CPU
+        run: |
+          cd /tmp
+          export PYTHONPATH=/tmp/up-wheel-install
+          python - <<'PY'
+          from types import SimpleNamespace
+
+          import torch
+
+          from up.commands.quickstart import MODELS
+          from up.utils.general.registry_factory import BATCH_SAMPLER_REGISTRY, WARM_LR_REGISTRY
+
+          assert MODELS["pap-search"]["search_options"]["gpus_per_candidate"] == 1
+          images = {i: {"id": i, "width": 1 + i % 2, "height": 1} for i in range(135)}
+          dataset = SimpleNamespace(img_ids=list(reversed(images)), coco=SimpleNamespace(imgs=images))
+
+          def global_batches(world, batch):
+              shards = []
+              for rank in range(world):
+                  sampler = SimpleNamespace(dataset=dataset, num_replicas=world, rank=rank, epoch=0)
+                  factory = BATCH_SAMPLER_REGISTRY.get("pap_candidate")
+                  grouped = factory(sampler=sampler, batch_size=batch, aspect_grouping=[1])
+                  assert len(grouped) == 4
+                  shards.append(list(grouped))
+              return [sum(row, []) for row in zip(*shards, strict=True)]
+
+          steps = global_batches(8, 8)
+          assert steps == global_batches(4, 16)
+          assert all(len(batch) == 64 for batch in steps)
+          assert set(sum(steps, [])) == set(range(len(images)))
+          warmup = WARM_LR_REGISTRY.get("pap_candidate")(warmup_iter=500, init_lr=[0.000024], target_lr=[0.024])
+          for i, expected in ((0, 0.000024), (499, 0.023952048)):
+              actual, = warmup.get_lr(i, None, None)
+              assert abs(actual - expected) < 1e-12
+          assert not torch.cuda.is_initialized()
+          PY
