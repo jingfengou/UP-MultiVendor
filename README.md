@@ -8,133 +8,371 @@ UP-MultiVendor 是基于 [United Perception（UP）](https://github.com/ModelTC/
 
 ## 适配结果
 
-### 验证精度
+UP 通过 [BaseRunner](up/runner/base_runner.py) 训练 [ResNet50](configs/cls/resnet/res50.yaml)、[YOLO26s](configs/det/yolo26/yolo26s.yaml) 和 [DETR-R50](configs/det/detr/detr_r50.yaml)。强化学习任务用 [PPO](#ppo-搜索-pap-参数) 为 Faster R-CNN R50-FPN 选择 PAP 损失参数，每个候选检测器也由 BaseRunner 训练。
 
-| 模型 | 验证指标 | NVIDIA 源码 | 沐曦 C500 | 寒武纪 MLU590 | 昇腾 910B2C |
-| --- | --- | ---: | ---: | ---: | ---: |
-| ResNet50（FAIR） | ImageNet-1K Top-1 | [75.746%](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73)（A800） | [75.432%](https://github.com/jingfengou/UP-MultiVendor/tree/5326832f9f66b8b94bf1edbabf0d30eb9a6d5e01) | [75.382%](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/7835d4fafdd19a6ce130118ed9ab8a6c101c80db) | 75.524%† |
-| YOLO26s | COCO AP | [47.308](https://github.com/ultralytics/ultralytics/tree/557e95b99c24c5b0d4eb5973d5d54a20a799566a)（A100） | [47.189](https://github.com/jingfengou/UP-MultiVendor/tree/275e6cb6c90e2b09cb6a4a97378ef90581716dc8) | [47.230](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/6ffb496fdaf6c6d48e399000ea6f89390d519518) | 47.432† |
-| DETR-R50 | COCO AP | [39.819](https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0)（A800） | [39.628](https://github.com/jingfengou/UP-MultiVendor/tree/d29b41148bd84f356cb792563d35891332221569) | [39.188](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/7835d4fafdd19a6ce130118ed9ab8a6c101c80db) | 39.511† |
-| Faster R-CNN R50-FPN + [PAP](#用-pap-训练-faster-r-cnn) | COCO AP | [41.2](https://github.com/fundamentalvision/Parameterized-AP-Loss/tree/e0ab2ff12d1e15809b1f9334e8025cac2d0651a2)（A100） | [40.302](https://github.com/jingfengou/UP-MultiVendor/tree/a05befe1c6b9fe096f95543a7bccc4f0c9263b35) | [40.144](https://github.com/jingfengou/UP-MultiVendor/tree/d0744713e4e7ad9b5ed6ad0f7d545ec7179f16e7) | — |
+<a name="训练与推理性能"></a>
 
-COCO AP 为 val2017 上的 bbox AP（IoU 0.50–0.95，百分制）。PAP 使用[作者固定参数](configs/det/pap/author_parameters.json)，取第 100 轮在全部 5,000 张图上的结果，未使用 PPO 搜索。
+### 训练结果
 
-精度链接指向整仓源码。寒武纪前三个模型附[验收源码快照](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/7835d4fafdd19a6ce130118ed9ab8a6c101c80db)，其中 YOLO26s 用第 69 轮权重[独立评测](https://github.com/UPC2024ZQ/UP-MultiVendor/tree/6ffb496fdaf6c6d48e399000ea6f89390d519518)。† 表示历史验证结果，— 表示暂无结果。
-
-### 训练与推理性能
+前三个模型的平均 Loss 取自 1,200 次参数更新中的最后 500 次，末轮精度来自另一次完整训练。PAP 的平均 Reward 衡量搜索过程，耗时和 MFU 对应单个候选的四卡训练。
 
 <table>
   <thead>
-    <tr>
-      <th>模型</th>
-      <th>指标</th>
-      <th align="right">NVIDIA 源码</th>
-      <th align="right">沐曦 C500</th>
-      <th align="right">寒武纪 MLU590</th>
-      <th align="right">昇腾 910B2C</th>
-    </tr>
+    <tr><th rowspan="2">模型</th><th rowspan="2">指标</th><th rowspan="2">NVIDIA 源码</th><th colspan="2">沐曦 C500</th><th colspan="2">寒武纪 MLU590</th></tr>
+    <tr><th>实测值</th><th>对比值</th><th>实测值</th><th>对比值</th></tr>
   </thead>
   <tbody>
     <tr>
-      <th scope="rowgroup" rowspan="4" align="center" valign="middle">ResNet50（FAIR）</th>
-      <td>训练效率</td>
-      <td align="right">100%（A800）</td><td align="right">93.96%</td><td align="right">83.19%</td><td align="right">—</td>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">ResNet50</th>
+      <td align="left">平均 Loss</td><td align="right">6.90234 (A100)</td>
+      <td align="right">6.58486</td><td align="right">平均误差 4.600%</td>
+      <td align="right">6.64097</td><td align="right">平均误差 3.787%</td>
     </tr>
     <tr>
-      <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">92.93%</td><td align="right">80.76%</td><td align="right">—</td>
+      <td align="left">末轮 Top-1</td><td align="right">75.592% (A800)</td>
+      <td align="right">75.774%</td><td align="right">误差 0.241%</td>
+      <td align="right">74.736%</td><td align="right">误差 1.132%</td>
     </tr>
     <tr>
-      <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">83.78%</td><td align="right">—</td>
+      <td align="left">单步耗时 (ms)</td><td align="right">165.935 (A100)</td>
+      <td align="right">118.269</td><td align="right">等效效率 182.394%</td>
+      <td align="right">62.757</td><td align="right">等效效率 294.628%</td>
     </tr>
     <tr>
-      <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">101.08%</td><td align="right">83.78%</td><td align="right">—</td>
-    </tr>
-  </tbody>
-  <tbody>
-    <tr>
-      <th scope="rowgroup" rowspan="4" align="center" valign="middle">YOLO26s</th>
-      <td>训练效率</td>
-      <td align="right">100%（A800）</td><td align="right">92.28%</td><td align="right">62.48%</td><td align="right">—</td>
+      <td align="left">训练 MFU</td><td align="right">3.004% (A100)</td>
+      <td align="right">5.479%</td><td align="right">对齐比 182.394%</td>
+      <td align="right">8.850%</td><td align="right">对齐比 294.628%</td>
     </tr>
     <tr>
-      <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">317.34%</td><td align="right">206.01%</td><td align="right">—</td>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">YOLO26s</th>
+      <td align="left">平均 Loss</td><td align="right">3.60692 (A100)</td>
+      <td align="right">3.59499</td><td align="right">平均误差 3.072%</td>
+      <td align="right">3.60796</td><td align="right">平均误差 0.207%</td>
     </tr>
     <tr>
-      <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">67.88%</td><td align="right">63.34%</td><td align="right">—</td>
+      <td align="left">末轮 mAP50–95</td><td align="right">47.2790 (A100)</td>
+      <td align="right">47.2590</td><td align="right">误差 0.042%</td>
+      <td align="right">47.3920</td><td align="right">误差 0.239%</td>
     </tr>
     <tr>
-      <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">110.20%</td><td align="right">138.87%</td><td align="right">—</td>
-    </tr>
-  </tbody>
-  <tbody>
-    <tr>
-      <th scope="rowgroup" rowspan="4" align="center" valign="middle">DETR-R50</th>
-      <td>训练效率</td>
-      <td align="right">100%（A800）</td><td align="right">95.41%</td><td align="right">62.51%</td><td align="right">—</td>
+      <td align="left">单步耗时 (ms)</td><td align="right">464.775 (A100)</td>
+      <td align="right">246.056</td><td align="right">等效效率 245.556%</td>
+      <td align="right">252.765</td><td align="right">等效效率 204.890%</td>
     </tr>
     <tr>
-      <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">117.69%</td><td align="right">91.68%</td><td align="right">—</td>
+      <td align="left">训练 MFU</td><td align="right">1.485% (A100)</td>
+      <td align="right">3.647%</td><td align="right">对齐比 245.556%</td>
+      <td align="right">3.043%</td><td align="right">对齐比 204.890%</td>
     </tr>
     <tr>
-      <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">117.46%</td><td align="right">85.94%</td><td align="right">—</td>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">DETR-R50</th>
+      <td align="left">平均 Loss</td><td align="right">26.58919 (A100)</td>
+      <td align="right">26.55475</td><td align="right">平均误差 1.472%</td>
+      <td align="right">26.56202</td><td align="right">平均误差 1.450%</td>
     </tr>
     <tr>
-      <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">136.29%</td><td align="right">124.29%</td><td align="right">—</td>
-    </tr>
-  </tbody>
-  <tbody>
-    <tr>
-      <th scope="rowgroup" rowspan="4" align="center" valign="middle">Faster R-CNN <br>R50-FPN + <a href="#用-pap-训练-faster-r-cnn">PAP</a></th>
-      <td>训练效率</td>
-      <td align="right">100%（A100）</td><td align="right">88.42%</td><td align="right">80.67%</td><td align="right">—</td>
+      <td align="left">末轮 bbox AP</td><td align="right">39.8194 (A800)</td>
+      <td align="right">39.3648</td><td align="right">误差 1.142%</td>
+      <td align="right">39.1929</td><td align="right">误差 1.573%</td>
     </tr>
     <tr>
-      <td>相对训练 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">93.17%</td><td align="right">90.18%</td><td align="right">—</td>
+      <td align="left">单步耗时 (ms)</td><td align="right">341.248 (A100)</td>
+      <td align="right">254.982</td><td align="right">等效效率 173.982%</td>
+      <td align="right">220.845</td><td align="right">等效效率 172.179%</td>
     </tr>
     <tr>
-      <td>推理效率</td>
-      <td align="right">100%（A100）</td><td align="right">295.29%</td><td align="right">170.17%</td><td align="right">—</td>
+      <td align="left">训练 MFU</td><td align="right">3.725% (A100)</td>
+      <td align="right">6.480%</td><td align="right">对齐比 173.982%</td>
+      <td align="right">6.413%</td><td align="right">对齐比 172.179%</td>
     </tr>
     <tr>
-      <td>相对推理 MFU</td>
-      <td align="right">100%（A100）</td><td align="right">295.28%</td><td align="right">170.17%</td><td align="right">—</td>
+      <th align="center" scope="rowgroup" rowspan="3" valign="middle">PAP</th>
+      <td align="left">平均 Reward</td><td align="right">0.168525 (A100)</td>
+      <td align="right">0.167775</td><td align="right">平均误差 1.818%</td>
+      <td align="right">0.159850</td><td align="right">平均误差 5.148%</td>
+    </tr>
+    <tr>
+      <td align="left">单步耗时 (ms)</td><td align="right">581.995 (A100)</td>
+      <td align="right">420.068</td><td align="right">等效效率 180.112%</td>
+      <td align="right">210.552</td><td align="right">等效效率 308.004%</td>
+    </tr>
+    <tr>
+      <td align="left">训练 MFU</td><td align="right">3.172% (A100)</td>
+      <td align="right">5.714%</td><td align="right">对齐比 180.112%</td>
+      <td align="right">9.771%</td><td align="right">对齐比 308.004%</td>
     </tr>
   </tbody>
 </table>
 
-每行以同模型的 NVIDIA 源码为 100%。相对 MFU 为本平台与 NVIDIA 的模型算力利用率之比，可超过 100%。
+**过程误差**　Loss 取第 701–1,200 次参数更新。Reward 取第 3,501–4,000 次 PPO 调用，按 0–1 原值显示。实测值是这 500 步的均值。误差按同一步与 A100 比较，再对 500 个绝对相对误差取平均。
+
+**训练短测**　四卡独立运行 30 步，取第 6–30 步。从输入上卡后的前向开始，计至优化器处理和已启用的 EMA 完成。取四卡中最大的累计耗时除以 25。
+
+<a name="验证精度"></a>
+
+### 推理结果
+
+同一模型在三端使用相同权重。单卡 FP32，每批 8 张，并发 1。独立运行 3 轮，每轮重新预热，精度取首轮，性能取三轮均值。
+
+<table>
+  <thead>
+    <tr><th rowspan="2">模型</th><th rowspan="2">指标</th><th rowspan="2">NVIDIA 源码</th><th colspan="2">沐曦 C500</th><th colspan="2">寒武纪 MLU590</th></tr>
+    <tr><th>实测值</th><th>对比值</th><th>实测值</th><th>对比值</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">ResNet50</th>
+      <td align="left">Top-1</td><td align="right">75.532% (A100)</td>
+      <td align="right">75.532%</td><td align="right">误差 0.000%</td>
+      <td align="right">75.532%</td><td align="right">误差 0.000%</td>
+    </tr>
+    <tr>
+      <td align="left">前向耗时 (ms)</td><td align="right">9.882 (A100)</td>
+      <td align="right">4.560</td><td align="right">等效效率 281.702%</td>
+      <td align="right">2.957</td><td align="right">等效效率 372.356%</td>
+    </tr>
+    <tr>
+      <td align="left">Pipeline (ms)</td><td align="right">28.534 (A100)</td>
+      <td align="right">22.885</td><td align="right">等效效率 162.089%</td>
+      <td align="right">23.228</td><td align="right">等效效率 136.881%</td>
+    </tr>
+    <tr>
+      <td align="left">推理 MFU</td><td align="right">2.122% (A100)</td>
+      <td align="right">5.978%</td><td align="right">对齐比 281.689%</td>
+      <td align="right">7.902%</td><td align="right">对齐比 372.340%</td>
+    </tr>
+    <tr>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">YOLO26s</th>
+      <td align="left">mAP50–95</td><td align="right">47.3561 (A100)</td>
+      <td align="right">47.3567</td><td align="right">误差 0.001%</td>
+      <td align="right">47.3540</td><td align="right">误差 0.004%</td>
+    </tr>
+    <tr>
+      <td align="left">前向耗时 (ms)</td><td align="right">10.588 (A100)</td>
+      <td align="right">13.740</td><td align="right">等效效率 100.180%</td>
+      <td align="right">8.122</td><td align="right">等效效率 145.256%</td>
+    </tr>
+    <tr>
+      <td align="left">Pipeline (ms)</td><td align="right">28.843 (A100)</td>
+      <td align="right">31.475</td><td align="right">等效效率 119.131%</td>
+      <td align="right">29.064</td><td align="right">等效效率 110.580%</td>
+    </tr>
+    <tr>
+      <td align="left">推理 MFU</td><td align="right">5.070% (A100)</td>
+      <td align="right">5.079%</td><td align="right">对齐比 100.174%</td>
+      <td align="right">7.364%</td><td align="right">对齐比 145.248%</td>
+    </tr>
+    <tr>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">DETR-R50</th>
+      <td align="left">bbox AP</td><td align="right">39.6321 (A100)</td>
+      <td align="right">39.6168</td><td align="right">误差 0.038%</td>
+      <td align="right">39.6316</td><td align="right">误差 0.001%</td>
+    </tr>
+    <tr>
+      <td align="left">前向耗时 (ms)</td><td align="right">141.323 (A100)</td>
+      <td align="right">95.706</td><td align="right">等效效率 191.961%</td>
+      <td align="right">67.917</td><td align="right">等效效率 231.863%</td>
+    </tr>
+    <tr>
+      <td align="left">Pipeline (ms)</td><td align="right">253.847 (A100)</td>
+      <td align="right">255.528</td><td align="right">等效效率 129.145%</td>
+      <td align="right">232.222</td><td align="right">等效效率 121.805%</td>
+    </tr>
+    <tr>
+      <td align="left">推理 MFU</td><td align="right">4.961% (A100)</td>
+      <td align="right">9.524%</td><td align="right">对齐比 191.961%</td>
+      <td align="right">11.504%</td><td align="right">对齐比 231.863%</td>
+    </tr>
+    <tr>
+      <th align="center" scope="rowgroup" rowspan="4" valign="middle">PAP</th>
+      <td align="left">bbox AP</td><td align="right">41.2084 (A100)</td>
+      <td align="right">41.2215</td><td align="right">误差 0.032%</td>
+      <td align="right">41.2216</td><td align="right">误差 0.032%</td>
+    </tr>
+    <tr>
+      <td align="left">前向耗时 (ms)</td><td align="right">150.922 (A100)</td>
+      <td align="right">121.657</td><td align="right">等效效率 161.272%</td>
+      <td align="right">101.628</td><td align="right">等效效率 165.476%</td>
+    </tr>
+    <tr>
+      <td align="left">Pipeline (ms)</td><td align="right">202.675 (A100)</td>
+      <td align="right">204.851</td><td align="right">等效效率 128.619%</td>
+      <td align="right">236.470</td><td align="right">等效效率 95.504%</td>
+    </tr>
+    <tr>
+      <td align="left">推理 MFU</td><td align="right">4.165% (A100)</td>
+      <td align="right">6.717%</td><td align="right">对齐比 161.270%</td>
+      <td align="right">6.892%</td><td align="right">对齐比 165.474%</td>
+    </tr>
+  </tbody>
+</table>
+
+**精度**　分类取 ImageNet-1K 的 Top-1。检测取 COCO val2017 的 AP，IoU 为 0.50–0.95，按百分制显示。PAP 使用[作者固定参数](configs/det/pap/author_parameters.json)训练的第 100 轮权重。
+
+**计时**　前向从输入就绪计至模型输出。Pipeline 从客户端发出请求计至收到完整结果，包含排队、传输和前后处理。稳态计时排除文件读取、模型加载、编译和预热。
+
+### 测量明细
 
 <details>
-<summary>测量方法与代码版本</summary>
+<summary>训练配置与单卡有效算力</summary>
 
-**实测版本**　沐曦四个模型和寒武纪 PAP 使用 [`733eaf1`](https://github.com/jingfengou/UP-MultiVendor/commit/733eaf127de35023182b60edc09037befcdc8688)，寒武纪 ResNet50、YOLO26s、DETR-R50 使用 [`00f5e12`](https://github.com/jingfengou/UP-MultiVendor/commit/00f5e12b4f03f2550fbc503a2fa42220993819f4)。
+单卡有效算力（TFLOP/s）= 计时窗口内的前向与反向计算量 ÷ 窗口时长 ÷ 卡数。表中轮数对应完整训练或单个 PAP 候选。
 
-**训练**用四卡，每卡从第 1 步测到首轮结束，计入尾批及跳过参数更新的步。
+<table>
+  <thead>
+    <tr><th>模型</th><th>卡数 × 每卡批量</th><th>精度</th><th>训练轮数</th><th>A100</th><th>C500</th><th>MLU590</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left">ResNet50</td><td align="right">4 × 64</td><td align="right">FP32</td>
+      <td align="right">90</td><td align="right">9.3720</td><td align="right">13.1492</td><td align="right">24.7805</td>
+    </tr>
+    <tr>
+      <td align="left">YOLO26s</td><td align="right">4 × 32</td><td align="right">AMP</td>
+      <td align="right">70</td><td align="right">4.6335</td><td align="right">8.7522</td><td align="right">8.5199</td>
+    </tr>
+    <tr>
+      <td align="left">DETR-R50</td><td align="right">4 × 8</td><td align="right">FP32</td>
+      <td align="right">150</td><td align="right">11.6209</td><td align="right">15.5525</td><td align="right">17.9565</td>
+    </tr>
+    <tr>
+      <td align="left">PAP</td><td align="right">4 × 16</td><td align="right">FP32</td>
+      <td align="right">每个候选 1 轮</td><td align="right">9.8982</td><td align="right">13.7137</td><td align="right">27.3599</td>
+    </tr>
+  </tbody>
+</table>
 
-**推理**使用单卡，每批 8 张，预热 10 批后从验证集首批测到末批。寒武纪 ResNet50 和 YOLO26s 在图捕获前后各预热 10 批。
+YOLO26s 采用 AMP。训练时，A100 和 MLU590 关闭矩阵乘 TF32，C500 开启。出现非有限梯度时，AMP 跳过参数更新并降低缩放值。短测保留该步耗时和算量，长测按实际更新编号取 Loss。
 
-| 模型 | 每卡批量 | 首轮步数 | 推理批数 | 推理设置 |
-| --- | ---: | ---: | ---: | --- |
-| ResNet50（FAIR） | 64 | 5,005 | 6,250 | 第 90 轮权重，224 中心裁剪，关闭 TF32 |
-| YOLO26s | 32 | 925 | 625 | 仅 `one2one` 分支，允许 TF32，计入设备端归一化 |
-| DETR-R50 | 8 | 3,696 | 625 | 卷积允许 TF32，矩乘用 FP32，计入检测框后处理 |
-| Faster R-CNN R50-FPN + PAP | 16 | 1,833 | 625 | FP32，计入提议框、RoI、解码与 NMS |
+</details>
 
-- **训练效率**按卡合并重叠的计算内核时间，排除通信、独立拷贝、填充事件和内核间空档。
-- **训练 MFU** 在相同训练配置下单独测量，从输入上卡后、前向开始前计至优化器更新及已启用的 EMA 完成，保留区间内的通信、拷贝和等待。
-- **推理效率与 MFU** 均从输入上卡后、前向开始前计至模型返回，包含模型内后处理，排除取数、上卡和结果导出。
-- **效率**为 NVIDIA 实测用时除以本平台按各计算精度峰值折算的等效用时。训练效率中，前三个模型对照 A800，PAP 对照 A100。推理效率和两项相对 MFU 均对照 A100。**MFU** 为模型算量按各精度峰值换算的理论时间除以实测时间，训练算量只计前向和反向。
-- **精度版本**可查阅 [`v0.1.0`](https://github.com/jingfengou/UP-MultiVendor/releases/tag/v0.1.0) 的标签说明和上表中的源码链接。沐曦与寒武纪的 PAP 均从 [`7e5ee21`](https://github.com/jingfengou/UP-MultiVendor/tree/7e5ee21263a6f45f2623bc0ffc766f6b09e96405) 起训，精度链接指向各自的续训版本。A100 复现采用作者的 MMDetection 实现，适配了训练入口、NMS 和 RoIAlign。
+<details>
+<summary>PAP 最后五轮的验证集 Reward</summary>
+
+每轮取 8 个候选在留出的 5,000 张图上的平均奖励。提前淘汰的候选记 0。每轮的 100 次 PPO 调用共用同一组奖励。
+
+<table>
+  <thead>
+    <tr><th>搜索轮次</th><th>PPO 调用</th><th>A100</th><th>C500</th><th>C500 误差</th><th>MLU590</th><th>MLU590 误差</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td align="left">36</td><td align="right">3501–3600</td><td align="right">0.154250</td>
+      <td align="right">0.159875</td><td align="right">3.647%</td><td align="right">0.146375</td><td align="right">5.105%</td>
+    </tr>
+    <tr>
+      <td align="left">37</td><td align="right">3601–3700</td><td align="right">0.171375</td>
+      <td align="right">0.168375</td><td align="right">1.751%</td><td align="right">0.158875</td><td align="right">7.294%</td>
+    </tr>
+    <tr>
+      <td align="left">38</td><td align="right">3701–3800</td><td align="right">0.172500</td>
+      <td align="right">0.171750</td><td align="right">0.435%</td><td align="right">0.163250</td><td align="right">5.362%</td>
+    </tr>
+    <tr>
+      <td align="left">39</td><td align="right">3801–3900</td><td align="right">0.172875</td>
+      <td align="right">0.167750</td><td align="right">2.965%</td><td align="right">0.165000</td><td align="right">4.555%</td>
+    </tr>
+    <tr>
+      <td align="left">40</td><td align="right">3901–4000</td><td align="right">0.171625</td>
+      <td align="right">0.171125</td><td align="right">0.291%</td><td align="right">0.165750</td><td align="right">3.423%</td>
+    </tr>
+  </tbody>
+</table>
+
+四卡短测固定使用 A100 搜索首轮第一个候选的损失参数，每卡 16 张，输入为 512 × 512。计时范围是检测器前向至 SGD 更新，不含 PPO 策略更新。
+
+</details>
+
+<details>
+<summary>推理吞吐量、延时与稳定性</summary>
+
+FPS = 每轮成功处理的图像数 ÷ 该轮服务时间。冷启动单列。P95 为请求时延的第 95 百分位。最大 CV 取前向耗时、Pipeline、FPS 和 MFU 各自三轮变异系数中的最大值。
+
+<table>
+  <thead>
+    <tr><th>模型</th><th>平台</th><th>预热 / 正式批数</th><th>FPS (张/秒)</th><th>冷启动 (s)</th><th>P95 (ms)</th><th>最大 CV</th></tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th rowspan="3" scope="rowgroup" align="center" valign="middle">ResNet50</th>
+      <td>A100</td><td align="right" rowspan="3" valign="middle">64 / 6,250</td><td align="right">278.582</td>
+      <td align="right">2.097</td><td align="right">41.68</td><td align="right">1.79%</td>
+    </tr>
+    <tr>
+      <td>C500</td><td align="right">343.096</td><td align="right">16.952</td>
+      <td align="right">35.57</td><td align="right">0.30%</td>
+    </tr>
+    <tr>
+      <td>MLU590</td><td align="right">339.397</td><td align="right">2.101</td>
+      <td align="right">36.53</td><td align="right">0.23%</td>
+    </tr>
+    <tr>
+      <th rowspan="3" scope="rowgroup" align="center" valign="middle">YOLO26s</th>
+      <td>A100</td><td align="right" rowspan="3" valign="middle">64 / 625</td><td align="right">275.401</td>
+      <td align="right">2.387</td><td align="right">31.64</td><td align="right">2.71%</td>
+    </tr>
+    <tr>
+      <td>C500</td><td align="right">248.659</td><td align="right">22.592</td>
+      <td align="right">34.00</td><td align="right">2.49%</td>
+    </tr>
+    <tr>
+      <td>MLU590</td><td align="right">271.857</td><td align="right">3.921</td>
+      <td align="right">31.96</td><td align="right">3.99%</td>
+    </tr>
+    <tr>
+      <th rowspan="3" scope="rowgroup" align="center" valign="middle">DETR-R50</th>
+      <td>A100</td><td align="right" rowspan="3" valign="middle">625 / 625</td><td align="right">31.497</td>
+      <td align="right">4.377</td><td align="right">284.67</td><td align="right">1.76%</td>
+    </tr>
+    <tr>
+      <td>C500</td><td align="right">31.225</td><td align="right">24.493</td>
+      <td align="right">290.54</td><td align="right">0.36%</td>
+    </tr>
+    <tr>
+      <td>MLU590</td><td align="right">34.411</td><td align="right">5.724</td>
+      <td align="right">262.29</td><td align="right">3.78%</td>
+    </tr>
+    <tr>
+      <th rowspan="3" scope="rowgroup" align="center" valign="middle">PAP</th>
+      <td>A100</td><td align="right" rowspan="3" valign="middle">625 / 625</td><td align="right">39.436</td>
+      <td align="right">5.471</td><td align="right">219.43</td><td align="right">0.56%</td>
+    </tr>
+    <tr>
+      <td>C500</td><td align="right">38.924</td><td align="right">22.803</td>
+      <td align="right">275.60</td><td align="right">0.44%</td>
+    </tr>
+    <tr>
+      <td>MLU590</td><td align="right">33.763</td><td align="right">3.654</td>
+      <td align="right">386.36</td><td align="right">0.44%</td>
+    </tr>
+  </tbody>
+</table>
+
+- ResNet50 将短边缩放至 256，中心裁剪至 224 × 224，关闭 TF32。
+- YOLO26s 等比缩放并填充至 640，使用 `one2one` 分支，卷积和矩阵乘允许 TF32。
+- DETR-R50 将短边缩放至 800，长边上限为 1,333，仅卷积允许 TF32。
+- Faster R-CNN R50-FPN + PAP 将短边缩放至 500，长边上限为 833，关闭 TF32。
+
+</details>
+
+### 对比值怎么算
+
+- **相对误差** = |实测值 − NVIDIA 基线值| ÷ |NVIDIA 基线值|。
+- **时间等效效率** = (A100 耗时 × A100 总算力) ÷ (国产平台耗时 × 国产平台总算力)。训练单步、推理前向和 Pipeline 分别计算。
+- **MFU** = 有效计算量 ÷ (计时时长 × 总算力)。训练计前向与反向，推理只计前向。**MFU 对齐比** = 国产平台 MFU ÷ A100 MFU。
+
+总算力为卡数乘以单卡给定算力。A100、C500、MLU590 的单卡给定算力分别为 312、240、280 TFLOPS。比值按未舍入的原始数据计算，以百分数显示。
+
+<details>
+<summary>模型源码与实测版本</summary>
+
+NVIDIA 基线采用 [ResNet50](https://github.com/facebookarchive/fb.resnet.torch/tree/985e569d468d23baeef5b952954dcdf3c61c5e73)、[YOLO26s](https://github.com/ultralytics/ultralytics/tree/557e95b99c24c5b0d4eb5973d5d54a20a799566a)、[DETR-R50](https://github.com/facebookresearch/detr/tree/29901c51d7fe8712168b8d0d64351170bc0f83e0)、[PAP](https://github.com/fundamentalvision/Parameterized-AP-Loss/tree/e0ab2ff12d1e15809b1f9334e8025cac2d0651a2) 的作者实现。C500 和 MLU590 共用 [UP](https://github.com/jingfengou/UP-MultiVendor/tree/e8521d19852a49aeb1c136510f3827c27165dd5c)，按平台选择运行时和专用算子。
+
+- **完整训练**　两端的 DETR-R50 和 MLU590 的 ResNet50 使用 [`00f5e12`](https://github.com/jingfengou/UP-MultiVendor/tree/00f5e12b4f03f2550fbc503a2fa42220993819f4)。两端的 YOLO26s 和 C500 的 ResNet50 使用 [`8309db7`](https://github.com/jingfengou/UP-MultiVendor/tree/8309db798f8adfdea35992c97eba65a590e45d26)。
+- **训练长测、短测与推理**　前三个模型在两端均使用 [`2772119`](https://github.com/jingfengou/UP-MultiVendor/tree/2772119ad825137076d58c6cf7c92079727c8516)，MLU590 的 PAP 推理也使用此版本。C500 的 PAP 推理使用 [`948eb71`](https://github.com/jingfengou/UP-MultiVendor/tree/948eb71fd13d56f12a05d37510a66ba433fd0917)。
+- **PAP 搜索**　两端的最后五轮搜索和四卡候选短测均使用 [`e8521d1`](https://github.com/jingfengou/UP-MultiVendor/tree/e8521d19852a49aeb1c136510f3827c27165dd5c)。
+
+[历史精度版本 v0.1.0](https://github.com/jingfengou/UP-MultiVendor/tree/v0.1.0) 保留早期训练代码。
 
 </details>
 
